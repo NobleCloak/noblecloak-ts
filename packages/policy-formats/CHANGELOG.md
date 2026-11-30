@@ -1,5 +1,12 @@
 # @noblecloak/policy-formats
 
+## 0.2.6
+
+### Patch Changes
+
+- Updated dependencies [219041e]
+  - @noblecloak/client@0.15.0
+
 ## 0.2.5
 
 ### Patch Changes
