@@ -1,5 +1,12 @@
 # @noblecloak/spec
 
+## 0.12.5
+
+### Patch Changes
+
+- Updated dependencies [219041e]
+  - @noblecloak/client@0.15.0
+
 ## 0.12.4
 
 ### Patch Changes
