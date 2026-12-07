@@ -53,6 +53,8 @@ export const FEATURES = [
   'tools.facts',
   'policies.rules',
   'approvals.requirements',
+  // Rev 19: a requirement met by N distinct approvers (`approvals_needed`).
+  'approvals.quorum',
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

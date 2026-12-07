@@ -40,6 +40,8 @@ export interface PolicyRule {
   readonly then: RuleOutcome;
   /** Only with `then: ask`. */
   readonly approvers?: readonly PolicyApprover[];
+  /** Rev 19, only with `then: ask`: how many distinct approvers must approve (1 to 10; absent means 1). Used only with the rule's own `approvers`. */
+  readonly approvals_needed?: number;
 }
 
 /** A member of the configuration, read: absent, readable, or present and not the contract's shape. */
@@ -128,7 +130,7 @@ export function readRules(config: Readonly<Record<string, unknown>>): MemberRead
   for (const entry of raw as unknown[]) {
     if (
       !isRecord(entry) ||
-      hasOtherKeys(entry, ['when', 'then', 'approvers']) ||
+      hasOtherKeys(entry, ['when', 'then', 'approvers', 'approvals_needed']) ||
       !isOutcome(entry.then)
     )
       return { state: 'unreadable' };
@@ -136,9 +138,27 @@ export function readRules(config: Readonly<Record<string, unknown>>): MemberRead
     const approvers = entry.approvers === undefined ? undefined : approversOf(entry.approvers);
     if (when === undefined || (entry.approvers !== undefined && approvers === undefined))
       return { state: 'unreadable' };
-    rules.push({ when, then: entry.then, ...(approvers === undefined ? {} : { approvers }) });
+    if (entry.approvals_needed !== undefined && !Number.isInteger(entry.approvals_needed))
+      return { state: 'unreadable' };
+    rules.push({
+      when,
+      then: entry.then,
+      ...(approvers === undefined ? {} : { approvers }),
+      ...(entry.approvals_needed === undefined
+        ? {}
+        : { approvals_needed: entry.approvals_needed as number }),
+    });
   }
   return { state: 'ok', value: rules };
+}
+
+/** `config.approvals_needed` (rev 19): a whole number; a value of another shape is `unreadable`. The range is checked by `checkRules`. */
+export function readApprovalsNeeded(config: Readonly<Record<string, unknown>>): MemberRead<number> {
+  const raw = config.approvals_needed;
+  if (raw === undefined) return { state: 'absent' };
+  return typeof raw === 'number' && Number.isInteger(raw)
+    ? { state: 'ok', value: raw }
+    : { state: 'unreadable' };
 }
 
 /** `config.approvers`, read as `readRules` reads `rules`. */
@@ -209,8 +229,9 @@ export const replaceAt = <T>(list: readonly T[], index: number, item: T): T[] =>
   list.map((held, at) => (at === index ? item : held));
 
 /**
- * A rule with another outcome. `approvers` belong to an `ask` rule alone, so a rule that stops asking drops them (the
- * editor says so; the contract refuses an `always_allow` or `deny` rule that carries them).
+ * A rule with another outcome. `approvers` and `approvals_needed` belong to an `ask` rule alone, so a rule that
+ * stops asking drops them (the editor says so for the approvers; the contract refuses an `always_allow` or `deny`
+ * rule that carries either).
  */
 export function withOutcome(rule: PolicyRule, then: RuleOutcome): PolicyRule {
   if (then === 'ask') return { ...rule, then };
@@ -298,14 +319,26 @@ export const withoutValue = (condition: RuleCondition): RuleCondition => ({
   op: condition.op,
 });
 
-/** A rule with its approvers set, or, with none, removed. */
+/** A rule with its approvers set, or, with none, removed. Its `approvals_needed` stays either way. */
 export function withRuleApprovers(
   rule: PolicyRule,
   approvers: readonly PolicyApprover[]
 ): PolicyRule {
+  const count =
+    rule.approvals_needed === undefined ? {} : { approvals_needed: rule.approvals_needed };
   return approvers.length === 0
-    ? { when: rule.when, then: rule.then }
-    : { when: rule.when, then: rule.then, approvers };
+    ? { when: rule.when, then: rule.then, ...count }
+    : { when: rule.when, then: rule.then, approvers, ...count };
+}
+
+/** A rule with its `approvals_needed` set; 1 (the default) or none removes the member. */
+export function withRuleApprovalsNeeded(rule: PolicyRule, count: number | undefined): PolicyRule {
+  const base: PolicyRule = {
+    when: rule.when,
+    then: rule.then,
+    ...(rule.approvers === undefined ? {} : { approvers: rule.approvers }),
+  };
+  return count === undefined || count === 1 ? base : { ...base, approvals_needed: count };
 }
 
 /** `exclude` with `requester` in it or out; any other value it holds stays. */
@@ -471,6 +504,8 @@ export interface RuleProblem {
     | 'approvers_too_many'
     | 'approvers_with_outcome'
     | 'approver_id_missing'
+    | 'approvals_needed_range'
+    | 'approvals_needed_with_outcome'
     /** Only where every target is a registered tool (`FactCatalog.registered`). */
     | 'fact_not_declared'
     | 'op_not_for_type';
@@ -484,7 +519,11 @@ export interface RuleProblem {
 export interface RuleWarning {
   readonly path: string;
   readonly code:
-    'fact_not_declared' | 'op_not_for_type' | 'approvers_unreachable' | 'exclude_unreachable';
+    | 'fact_not_declared'
+    | 'op_not_for_type'
+    | 'approvers_unreachable'
+    | 'exclude_unreachable'
+    | 'approvals_needed_unused';
 }
 
 export interface RuleChecks {
@@ -532,6 +571,9 @@ function checkWhen(
     }
   });
 }
+
+const countInRange = (count: number): boolean =>
+  count >= RULE_LIMITS.approvalsNeeded.min && count <= RULE_LIMITS.approvalsNeeded.max;
 
 function checkApprovers(
   path: string,
@@ -608,8 +650,19 @@ export function checkRules(
           out.problems.push({ path: `${at}.approvers`, code: 'approvers_with_outcome' });
         checkApprovers(`${at}.approvers`, rule.approvers, catalog, out);
       }
+      if (rule.approvals_needed !== undefined) {
+        const path = `${at}.approvals_needed`;
+        if (rule.then !== 'ask') out.problems.push({ path, code: 'approvals_needed_with_outcome' });
+        if (!countInRange(rule.approvals_needed))
+          out.problems.push({ path, code: 'approvals_needed_range' });
+        if (rule.then === 'ask' && (rule.approvers === undefined || rule.approvers.length === 0))
+          out.warnings.push({ path, code: 'approvals_needed_unused' });
+      }
     });
   }
+  const needed = readApprovalsNeeded(config);
+  if (needed.state === 'ok' && !countInRange(needed.value))
+    out.problems.push({ path: 'approvals_needed', code: 'approvals_needed_range' });
   const ruleList = rules.state === 'ok' ? rules.value : [];
   if (approvers.state === 'ok') {
     checkApprovers('approvers', approvers.value, catalog, out);

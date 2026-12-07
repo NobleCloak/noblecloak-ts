@@ -603,6 +603,8 @@ export interface PolicyEditorStore {
   setApprovers(approvers: readonly PolicyApprover[] | undefined): void;
   /** Rev 16: sets `exclude`; none (or an empty list) removes the member. */
   setExclude(exclude: readonly string[] | undefined): void;
+  /** Rev 19: sets the policy's `approvals_needed`; none or 1 (the default) removes the member. A member the editor could not read is never replaced. */
+  setApprovalsNeeded(count: number | undefined): void;
   save(): Promise<PolicyWriteResult>;
   publish(): Promise<PolicyWriteResult>;
 }
@@ -706,6 +708,7 @@ export interface PolicyEditorController extends PolicyEditorSnapshot {
   setRules: PolicyEditorStore['setRules'];
   setApprovers: PolicyEditorStore['setApprovers'];
   setExclude: PolicyEditorStore['setExclude'];
+  setApprovalsNeeded: PolicyEditorStore['setApprovalsNeeded'];
   save(): Promise<PolicyWriteResult>;
   publish(): Promise<PolicyWriteResult>;
 }

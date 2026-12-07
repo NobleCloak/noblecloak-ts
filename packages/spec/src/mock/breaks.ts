@@ -224,6 +224,10 @@ export const BREAKS = [
   'partial_approve_resolves',
   'exclude_requester_ignored',
   'break_glass_ignores_setting',
+  // Rev 19: a requirement met by N distinct approvers.
+  'quorum_count_ignored',
+  'quorum_same_approver_counts_twice',
+  'quorum_write_unchecked',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];

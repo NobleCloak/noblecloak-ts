@@ -44,15 +44,28 @@ export function approverSentence(entry: PolicyApprover, t: PermissionsTranslate)
   });
 }
 
-/** A rule: "If amount is greater than 5000, deny", with its approvers in brackets when it has any. */
+/**
+ * A rule: "If amount is greater than 5000, deny", with its approvers in brackets when it has any, and ", 2 approvals
+ * needed" when it asks, has approvers of its own and its count is above 1 (a count without the rule's own approvers
+ * is never used, so the sentence does not state it).
+ */
 export function ruleSentence(rule: PolicyRule, t: PermissionsTranslate): string {
   const when = whenSentence(rule.when, t);
   const outcome = t(`ruleOutcome_${rule.then}`);
-  if (rule.approvers === undefined || rule.approvers.length === 0)
-    return t('ruleSentence', { when, outcome });
-  return t('ruleSentenceApprovers', {
-    when,
-    outcome,
-    approvers: rule.approvers.map((entry) => approverSentence(entry, t)).join(', '),
-  });
+  const sentence =
+    rule.approvers === undefined || rule.approvers.length === 0
+      ? t('ruleSentence', { when, outcome })
+      : t('ruleSentenceApprovers', {
+          when,
+          outcome,
+          approvers: rule.approvers.map((entry) => approverSentence(entry, t)).join(', '),
+        });
+  const count = rule.approvals_needed;
+  return rule.then === 'ask' &&
+    rule.approvers !== undefined &&
+    rule.approvers.length > 0 &&
+    count !== undefined &&
+    count > 1
+    ? t('ruleSentenceNeeded', { sentence, count })
+    : sentence;
 }

@@ -7,6 +7,7 @@ import { describe, expect, it } from 'vitest';
 import {
   approversInForce,
   conditionTruth,
+  namedUsersOnly,
   readFact,
   readFacts,
   refusedCondition,
@@ -133,6 +134,7 @@ describe('walkRules', () => {
       result: 'ask',
       rule: { index: 2, then: 'ask' },
       approvers: [{ role: 'team_lead' }],
+      needed: 1,
     });
     expect(walkRules({ mode: 'escalate', rules }, facts(1000))).toEqual({ result: 'escalate' });
     expect(walkRules({ mode: 'deny' }, facts(1))).toEqual({ result: 'deny' });
@@ -143,6 +145,7 @@ describe('walkRules', () => {
       result: 'ask',
       missing_facts: ['amount'],
       approvers: [],
+      needed: 1,
     });
   });
 
@@ -158,9 +161,68 @@ describe('walkRules', () => {
       result: 'ask',
       missing_facts: ['amount'],
       approvers: [{ role: 'cfo' }],
+      needed: 1,
     });
     const bare: Rule[] = [{ when: [{ fact: 'amount', op: 'gt', value: 1000 }], then: 'ask' }];
     expect(walkRules({ mode: 'ask', rules: bare }, facts())).toMatchObject({ approvers: [] });
+  });
+
+  it("takes the count from the rule whose approvers it uses (1 without one), never from the policy's, and 1 for the administrators", () => {
+    const withCount: Rule = {
+      when: [{ fact: 'amount', op: 'gt', value: 1000 }],
+      then: 'ask',
+      approvers: [{ role: 'cfo' }],
+      approvals_needed: 3,
+    };
+    const withApprovers: Rule = {
+      when: [{ fact: 'amount', op: 'gt', value: 100 }],
+      then: 'ask',
+      approvers: [{ role: 'lead' }],
+    };
+    const withNeither: Rule = { when: [{ fact: 'amount', op: 'gt', value: 10 }], then: 'ask' };
+    const counted: Rule[] = [withCount, withApprovers, withNeither];
+    const config = { mode: 'ask', rules: counted };
+    expect(walkRules(config, facts(5000))).toMatchObject({
+      approvers: [{ role: 'cfo' }],
+      needed: 3,
+    });
+    expect(walkRules(config, facts(500))).toMatchObject({
+      approvers: [{ role: 'lead' }],
+      needed: 1,
+    });
+    // A matching ask rule with neither approvers nor a count leaves both to the policy.
+    const result = walkRules(config, facts(50));
+    expect(result.approvers).toBeUndefined();
+    expect(result.needed).toBeUndefined();
+    // A count without the rule's own approvers is never used: both stay the policy's, and a stopped walk that falls
+    // back to the administrators gives 1.
+    const countOnly: Rule = { ...withNeither, approvals_needed: 2 };
+    const counted2 = walkRules({ mode: 'ask', rules: [countOnly] }, facts(50));
+    expect(counted2.approvers).toBeUndefined();
+    expect(counted2.needed).toBeUndefined();
+    expect(walkRules({ mode: 'ask', rules: [countOnly] }, facts())).toMatchObject({
+      approvers: [],
+      needed: 1,
+    });
+    // A stopped walk takes the stopping rule's count when its approvers are used, else 1.
+    expect(walkRules({ mode: 'ask', rules: [withCount] }, facts())).toMatchObject({
+      approvers: [{ role: 'cfo' }],
+      needed: 3,
+    });
+    expect(walkRules({ mode: 'ask', rules: [withNeither] }, facts())).toMatchObject({
+      approvers: [],
+      needed: 1,
+    });
+  });
+
+  it('counts the distinct users of a list of named users only', () => {
+    expect(namedUsersOnly([{ user: 'a' }, { user: 'b' }, { user: 'a' }])).toBe(2);
+    expect(namedUsersOnly([{ user: 'a' }, { role: 'cfo' }])).toBeUndefined();
+    expect(
+      namedUsersOnly([{ user: 'a', when: [{ fact: 'amount', op: 'gt', value: 1 }] }])
+    ).toBeUndefined();
+    expect(namedUsersOnly([])).toBeUndefined();
+    expect(namedUsersOnly(undefined)).toBeUndefined();
   });
 
   it('skips a rule with a false condition whatever its other conditions, before one it cannot evaluate', () => {
@@ -185,6 +247,7 @@ describe('walkRules', () => {
       result: 'ask',
       missing_facts: ['currency'],
       approvers: [],
+      needed: 1,
     });
   });
 
@@ -201,6 +264,7 @@ describe('walkRules', () => {
       result: 'ask',
       missing_facts: ['region', 'tier'],
       approvers: [],
+      needed: 1,
     });
   });
 });

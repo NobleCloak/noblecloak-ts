@@ -1376,6 +1376,33 @@ export const MATRIX: readonly Flip[] = [
     deployment: 'hosted',
     fails: ['rev16-break-glass-follows-the-organisation-setting'],
   },
+  {
+    // Rev 19: every requirement is written with `needed` 1, so the first approve of a 2-of requirement meets it.
+    flip: 'quorum_count_ignored',
+    deployment: 'hosted',
+    fails: [
+      'rev19-two-of-two-approvers-meet-a-requirement',
+      'rev19-role-approvers-count-is-not-checked-at-write-time',
+      'rev19-two-of-a-role-met-by-two-distinct-holders',
+    ],
+  },
+  {
+    // Rev 19: a principal that has answered a requirement answers it again, and the second answer counts.
+    flip: 'quorum_same_approver_counts_twice',
+    deployment: 'hosted',
+    fails: [
+      'rev19-two-of-two-approvers-meet-a-requirement',
+      'rev19-reject-after-a-partial-approve',
+      'rev19-role-approvers-count-is-not-checked-at-write-time',
+      'rev19-two-of-a-role-met-by-two-distinct-holders',
+    ],
+  },
+  {
+    // Rev 19: a count above the named users of its approvers is accepted when written.
+    flip: 'quorum_write_unchecked',
+    deployment: 'hosted',
+    fails: ['rev19-count-above-the-named-users-is-refused'],
+  },
 ];
 
 export interface FlipResult {

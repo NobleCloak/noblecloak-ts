@@ -98,7 +98,7 @@ describe('requirements on the card model', () => {
     const withRequirements = card(twoOfWhichOneMet());
     expect(withRequirements.status.line).toBe(without.status.line);
     expect(withRequirements.actions).toEqual(without.actions);
-    expect(withRequirements.version).toBe(3);
+    expect(withRequirements.version).toBe(4);
   });
 });
 
@@ -121,6 +121,82 @@ describe('requirementsLine', () => {
   it('says not met, not pending, once the approval is closed', () => {
     const closed = card(full({ ...priyaResolved('rejected', 'rejected'), requirements: [open] }));
     expect(requirementsLine(closed)).toBe('0 of 1 met — legal, u-sam: not met');
+  });
+
+  describe('quorum (rev 19)', () => {
+    const answer = (
+      by: { id: string; kind: 'user'; display_name: string },
+      basis: 'listed' | 'break_glass' = 'listed'
+    ) => ({
+      by,
+      at: '2026-10-30T09:30:00Z',
+      basis,
+    });
+    const SAM = { id: 'u-sam', kind: 'user', display_name: 'S. Sam' } as const;
+    const line = (over: Partial<WireRequirement>, approval: Partial<Approval> = {}) =>
+      requirementsLine(card(full({ requirements: [requirement(over)], ...approval })));
+
+    it('shows k of N on a requirement that needs more than one approval', () => {
+      expect(line({ needed: 2, approvals: [answer(LEE)] })).toBe(
+        '0 of 1 met — finance: pending (1 of 2 approvals)'
+      );
+      expect(line({ needed: 3 })).toBe('0 of 1 met — finance: pending (0 of 3 approvals)');
+    });
+
+    it('shows no progress for a requirement that needs one approval', () => {
+      expect(line({ needed: 1 })).toBe('0 of 1 met — finance: pending');
+    });
+
+    it('keeps the progress on a met requirement and on a closed approval', () => {
+      const both = [answer(LEE), answer(SAM)];
+      expect(line({ needed: 2, approvals: both, met: true })).toBe(
+        '1 of 1 met — finance: met by S. Sam (u-sam) (2 of 2 approvals)'
+      );
+      const closed = priyaResolved('rejected', 'rejected');
+      expect(line({ needed: 2, approvals: [answer(LEE)] }, closed)).toBe(
+        '0 of 1 met — finance: not met (1 of 2 approvals)'
+      );
+    });
+
+    it('names the administrator override of a recorded approval, with one approval or more', () => {
+      expect(line({ needed: 2, approvals: [answer(LEE, 'break_glass')] })).toBe(
+        '0 of 1 met — finance: pending (1 of 2 approvals, administrator override)'
+      );
+      expect(line({ approvals: [answer(LEE, 'break_glass')], met: true })).toBe(
+        '1 of 1 met — finance: met by A. Lee (u-lee) (administrator override)'
+      );
+      expect(line({ needed: 2, approvals: [answer(LEE, 'listed')] })).not.toContain('override');
+    });
+
+    it('says only N eligible when the read carries eligible_count, zero included', () => {
+      expect(line({ needed: 2, approvals: [answer(LEE)], eligible_count: 0 })).toBe(
+        '0 of 1 met — finance: pending (1 of 2 approvals, only 0 eligible)'
+      );
+      expect(line({ eligible_count: 1 })).toBe('0 of 1 met — finance: pending (only 1 eligible)');
+    });
+
+    it('reads eligible_count only as a whole number of at least 0', () => {
+      for (const bad of [-1, 1.5, '2', null]) {
+        const read = card(full({ requirements: [requirement({ eligible_count: bad as never })] }))
+          .status.requirements[0];
+        expect(read?.eligibleCount).toBeUndefined();
+      }
+      const ok = card(full({ requirements: [requirement({ eligible_count: 2 })] }));
+      expect(ok.status.requirements[0]?.eligibleCount).toBe(2);
+    });
+
+    it('reaches both renderers', () => {
+      const approval = full({
+        requirements: [requirement({ needed: 2, approvals: [answer(LEE)], eligible_count: 1 })],
+      });
+      const text = '0 of 1 met — finance: pending \\(1 of 2 approvals, only 1 eligible\\)';
+      const teams = toAdaptiveCard(card(approval), { sentMessageId: MESSAGE_ID });
+      expect(teams.body.map((element) => element.text)).toContain(text);
+      const slack = toBlockKit(card(approval), { sentMessageId: MESSAGE_ID });
+      const context = slack.blocks.filter((block) => block.type === 'context').at(-1);
+      const texts = (context?.elements as { text: string }[]).map((element) => element.text);
+      expect(texts).toContain('0 of 1 met — finance: pending (1 of 2 approvals, only 1 eligible)');
+    });
   });
 
   it('names a met requirement with no named approver by its label alone', () => {

@@ -48,6 +48,11 @@ export interface Rule {
   readonly when: readonly Condition[];
   readonly then: RuleThen;
   readonly approvers?: readonly Approver[];
+  /**
+   * Rev 19: legal on an `ask` rule with or without its own `approvers`; with them and no count the rule's count is 1
+   * (not the policy's), without them the count applies to the approvers the policy contributes.
+   */
+  readonly approvals_needed?: number;
 }
 
 /** The members of `ToolInvocationConfig` the walk reads. */
@@ -68,6 +73,14 @@ export interface WalkResult {
    * them, else none (an empty list: the organisation's administrators). Absent: the policy's own.
    */
   readonly approvers?: readonly Approver[];
+  /**
+   * Rev 19: the count that goes with `approvers` (`ApprovalRequirement.needed`), in place of the policy's. Present
+   * exactly when the rule's own approvers are used (its `approvals_needed`, 1 when it has none); a rule's count
+   * without its own `approvers` is never used. A stopped walk always carries it: the stopping `ask` rule's count
+   * when its approvers are used, else 1 (the organisation's administrators). Absent: the policy's own
+   * `approvals_needed`, else 1.
+   */
+  readonly needed?: number;
   /** The facts the rule that stopped the walk needed and had no value for (`ConsideredPolicy.missing_facts`). */
   readonly missing_facts?: readonly string[];
 }
@@ -178,6 +191,23 @@ const missingOf = (when: readonly Condition[], facts: Facts): string[] => [
   ...new Set(when.filter((c) => conditionTruth(c, facts) === 'unevaluable').map((c) => c.fact)),
 ];
 
+/** The count of an `ask` rule: its `approvals_needed`, 1 without one. */
+const neededOf = (rule: Rule): number => rule.approvals_needed ?? 1;
+
+/**
+ * Rev 19: the number of distinct users `approvers` names when it is a list of named users only, each without `when`,
+ * and undefined for any other list (one with a role or a `when` is checked only when an approval opens).
+ */
+export function namedUsersOnly(approvers: readonly Approver[] | undefined): number | undefined {
+  if (approvers === undefined || approvers.length === 0) return undefined;
+  const users = new Set<string>();
+  for (const a of approvers) {
+    if (!('user' in a) || a.when !== undefined) return undefined;
+    users.add(a.user);
+  }
+  return users.size;
+}
+
 /**
  * The result of one policy for one call: walk `rules` in order; a rule with a false condition is skipped whatever
  * its other conditions, otherwise one with an unevaluable condition stops the walk with `ask`, the facts it missed,
@@ -193,11 +223,13 @@ export function walkRules(config: RuleConfig, facts: Facts): WalkResult {
         result: 'ask',
         missing_facts: missingOf(rule.when, facts),
         approvers: rule.then === 'ask' && rule.approvers !== undefined ? rule.approvers : [],
+        needed: rule.then === 'ask' && rule.approvers !== undefined ? neededOf(rule) : 1,
       };
+    const own = rule.then === 'ask' && rule.approvers !== undefined;
     return {
       result: rule.then,
       rule: { index, then: rule.then },
-      ...(rule.then === 'ask' && rule.approvers !== undefined ? { approvers: rule.approvers } : {}),
+      ...(own ? { approvers: rule.approvers, needed: neededOf(rule) } : {}),
     };
   }
   return { result: config.mode };

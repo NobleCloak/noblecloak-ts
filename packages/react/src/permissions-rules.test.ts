@@ -12,6 +12,7 @@ import {
   opsFor,
   parseScalar,
   parseScalarLines,
+  readApprovalsNeeded,
   readApprovers,
   readExclude,
   readRules,
@@ -23,6 +24,8 @@ import {
   withFact,
   withOp,
   withOutcome,
+  withRuleApprovalsNeeded,
+  withRuleApprovers,
 } from './permissions-rules.js';
 import type { FactCatalog, PolicyRule, RuleCondition } from './permissions-rules.js';
 
@@ -507,6 +510,96 @@ describe('checkRules: what the contract refuses', () => {
 
   it('does not check a member it could not read', () => {
     expect(codes({ mode: 'ask', rules: 'x', approvers: [3], exclude: 'x' })).toEqual({
+      problems: [],
+      warnings: [],
+    });
+  });
+});
+
+describe('approvals_needed (rev 19)', () => {
+  it('reads the count of a rule and of the policy, and keeps it on the rule', () => {
+    const asking = {
+      when: [amountGt(1)],
+      then: 'ask',
+      approvers: [{ role: 'lead' }],
+      approvals_needed: 2,
+    };
+    expect(readRules({ rules: [asking] })).toEqual({ state: 'ok', value: [asking] });
+    expect(readApprovalsNeeded({ approvals_needed: 3 })).toEqual({ state: 'ok', value: 3 });
+    expect(readApprovalsNeeded({})).toEqual({ state: 'absent' });
+  });
+
+  it('says unreadable for a count that is not a whole number, on a rule or on the policy', () => {
+    for (const bad of ['2', 1.5, null, true]) {
+      expect(readApprovalsNeeded({ approvals_needed: bad })).toEqual({ state: 'unreadable' });
+      expect(readRules({ rules: [{ ...rule(), approvals_needed: bad }] })).toEqual({
+        state: 'unreadable',
+      });
+    }
+  });
+
+  it('keeps the count when the approvers of a rule change or go, and sets or removes it', () => {
+    const counted = rule({ then: 'ask', approvers: [{ role: 'a' }], approvals_needed: 2 });
+    expect(withRuleApprovers(counted, [{ role: 'b' }])).toEqual({
+      ...counted,
+      approvers: [{ role: 'b' }],
+    });
+    expect(withRuleApprovers(counted, [])).toEqual({
+      when: counted.when,
+      then: 'ask',
+      approvals_needed: 2,
+    });
+    expect(withRuleApprovalsNeeded(counted, 4)).toEqual({ ...counted, approvals_needed: 4 });
+    expect(withRuleApprovalsNeeded(counted, 1)).not.toHaveProperty('approvals_needed');
+    expect(withRuleApprovalsNeeded(counted, undefined)).toEqual({
+      when: counted.when,
+      then: 'ask',
+      approvers: [{ role: 'a' }],
+    });
+    expect(withRuleApprovalsNeeded(rule({ then: 'ask' }), 2)).toEqual({
+      ...rule({ then: 'ask' }),
+      approvals_needed: 2,
+    });
+  });
+
+  it('drops the count of a rule that stops asking, and keeps it while it asks', () => {
+    const counted = rule({ then: 'ask', approvers: [{ role: 'a' }], approvals_needed: 2 });
+    expect(withOutcome(counted, 'deny')).toEqual({ when: counted.when, then: 'deny' });
+    expect(withOutcome(counted, 'ask')).toEqual(counted);
+  });
+
+  it('flags a count outside 1 to 10 on the policy and on a rule, and a count on a rule that does not ask', () => {
+    expect(codes({ mode: 'ask', approvals_needed: 0 }).problems).toEqual([
+      'approvals_needed:approvals_needed_range',
+    ]);
+    expect(codes({ mode: 'ask', approvals_needed: 11 }).problems).toEqual([
+      'approvals_needed:approvals_needed_range',
+    ]);
+    expect(codes({ mode: 'ask', approvals_needed: 10 }).problems).toEqual([]);
+    expect(codes({ mode: 'ask', approvals_needed: 1 }).problems).toEqual([]);
+    const ask = (over: Partial<PolicyRule>) =>
+      codes({ mode: 'ask', rules: [rule({ then: 'ask', approvers: [{ role: 'a' }], ...over })] });
+    expect(ask({ approvals_needed: 11 }).problems).toEqual([
+      'rules[0].approvals_needed:approvals_needed_range',
+    ]);
+    expect(ask({ approvals_needed: 10 }).problems).toEqual([]);
+    expect(
+      codes({ mode: 'ask', rules: [rule({ then: 'deny', approvals_needed: 2 })] }).problems
+    ).toEqual(['rules[0].approvals_needed:approvals_needed_with_outcome']);
+  });
+
+  it('warns that a rule count is unused when the rule has no approvers of its own', () => {
+    const ask = (over: Partial<PolicyRule>) =>
+      codes({ mode: 'ask', rules: [rule({ then: 'ask', ...over })] }).warnings;
+    expect(ask({ approvals_needed: 2 })).toEqual([
+      'rules[0].approvals_needed:approvals_needed_unused',
+    ]);
+    expect(ask({ approvals_needed: 2, approvers: [{ role: 'a' }] })).toEqual([]);
+    expect(ask({})).toEqual([]);
+  });
+
+  it('does not check a count it could not read', () => {
+    expect(codes({ mode: 'ask', approvals_needed: 'many' })).toEqual({
       problems: [],
       warnings: [],
     });

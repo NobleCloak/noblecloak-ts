@@ -193,8 +193,11 @@ export const DEFAULT_LABELS = {
   requirementPending: 'Pending',
   requirementNotMet: 'Not met',
   requirementNeeded: '{count} approvals needed',
+  requirementEligible: 'only {count} eligible',
   requirementMetBy: 'Met by {by}',
   requirementMetByBreakGlass: 'Met by {by} (administrator override)',
+  requirementApprovedBy: 'Approved by {by}',
+  requirementApprovedByBreakGlass: 'Approved by {by} (administrator override)',
   historyHeading: 'History',
   historyEntry: '{resolution} by {by}',
 

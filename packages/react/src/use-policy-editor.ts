@@ -57,6 +57,12 @@ export function usePolicyEditor(policies: PoliciesController, id: string): Polic
     },
     [editor]
   );
+  const setApprovalsNeeded = useCallback<PolicyEditorStore['setApprovalsNeeded']>(
+    (count) => {
+      editor.setApprovalsNeeded(count);
+    },
+    [editor]
+  );
   const save = useCallback(() => editor.save(), [editor]);
   const publish = useCallback(() => editor.publish(), [editor]);
 
@@ -71,6 +77,7 @@ export function usePolicyEditor(policies: PoliciesController, id: string): Polic
       setRules,
       setApprovers,
       setExclude,
+      setApprovalsNeeded,
       save,
       publish,
     }),
@@ -84,6 +91,7 @@ export function usePolicyEditor(policies: PoliciesController, id: string): Polic
       setRules,
       setApprovers,
       setExclude,
+      setApprovalsNeeded,
       save,
       publish,
     ]

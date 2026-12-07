@@ -109,10 +109,41 @@ it is met, and who met it.
   whatever has been met.
 - A person eligible for none of the unmet requirements is refused with `403 not_eligible`.
 
+### Quorum: N of the approvers (revision 19)
+
+On a deployment that lists `approvals.quorum`, a policy can ask for more than one approval. `approvals_needed`
+(a whole number from 1 to 10, absent means 1) sits beside `approvers`, on the policy and on a rule that asks:
+`approvers: [{ role: 'risk-committee' }]` with `approvals_needed: 2` is "two of the holders of `risk-committee`".
+Without `approvers` it asks for that many of the organisation's administrators.
+
+- **The count goes with the approvers it applies to.** A rule that asks and names its own `approvers` contributes
+  its own `approvals_needed` (1 when it has none, not the policy's); otherwise the policy's count applies. A rule's
+  count does nothing without the rule's own approvers.
+- **Distinct people.** The requirement is met once that many different principals have approved it. A person who
+  has answered a requirement, by approving or rejecting, is not eligible for it again.
+- **It is part of the requirement.** Two policies with the same approvers and exclusion but different counts give two
+  requirements. One approve answers every requirement the approver is eligible for, so it moves a 2-of requirement
+  from 0 to 1 and meets a 1-of requirement in the same act.
+- **A reject still rejects.** One eligible reject rejects the approval, whatever has been approved so far.
+- **An administrator's break-glass approve counts as one answer** (`basis: break_glass`), never as meeting a
+  requirement that needs more.
+- **A requirement nobody can meet does not refuse the write or the call.** Roles change, so the approval opens and
+  waits. When the deployment can tell that fewer principals could still answer than the answers outstanding, the
+  requirement carries `eligible_count`, and the cards and the React detail read "only 1 eligible". The only write-time
+  refusal is a list of named users alone (no role, no `when`) with a count above the number of distinct users: 400
+  `invalid_request`.
+
+The Permissions editor shows the count at the policy level, under "Approvals needed", and on every rule that asks,
+where the service lists `approvals_needed` in `policy_forms.tool_invocation.config_members`. A deployment that does
+not list `approvals.quorum` refuses `approvals_needed` with 422 `unsupported_policy_form` and keeps every requirement
+at one approval. Cedar and AGT have no approval count, so an export carries it in an annotation and reports it lossy
+([`@noblecloak/policy-formats`](../packages/policy-formats/README.md)).
+
 ### The break-glass setting
 
 By default an organisation administrator may satisfy **every** requirement in one act, whether or not they are
-listed. The approval records that as `basis: break_glass`, not `listed`. An organisation can turn this off: the
+listed. The approval records that as `basis: break_glass`, not `listed`. Where a requirement needs more than one
+approval, that act counts as one answer. An organisation can turn this off: the
 `approval_routing` policy carries the setting, `org_admin_break_glass`, and the most recently published one is in
 force. With none published it is on. `exclude: requester` still applies: break-glass never lets the requester approve their
 own call.
@@ -237,8 +268,8 @@ to be met. A person holding both roles could meet both at once.
 
 ## Where each piece comes from
 
-`Tool.facts` and `FactBinding`; `ToolInvocationConfig` (`rules`, `approvers`, `exclude`), `PolicyRule`,
-`PolicyCondition` and `PolicyApprover`; `Action` (`arguments` or `arg_digest`); `Decision.missing_facts`;
-`Approval.requirements` and `ApprovalRequirement`; `ApprovalRoutingConfig`; and the capabilities `tools.facts`,
-`policies.rules` and `approvals.requirements`. A deployment that does not list a capability refuses its members with
-422 `unsupported_policy_form`.
+`Tool.facts` and `FactBinding`; `ToolInvocationConfig` (`rules`, `approvers`, `exclude`, `approvals_needed`),
+`PolicyRule`, `PolicyCondition` and `PolicyApprover`; `Action` (`arguments` or `arg_digest`); `Decision.missing_facts`;
+`Approval.requirements` and `ApprovalRequirement` (`needed`, `eligible_count`); `ApprovalRoutingConfig`; and the
+capabilities `tools.facts`, `policies.rules`, `approvals.requirements` and `approvals.quorum`. A deployment that does
+not list a capability refuses its members with 422 `unsupported_policy_form`.

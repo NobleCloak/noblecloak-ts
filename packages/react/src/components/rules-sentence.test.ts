@@ -30,6 +30,29 @@ describe('a rule as a sentence', () => {
       expect(conditionSentence(condition, t)).toBe(sentence);
   });
 
+  it('adds the count of an ask rule when it has its own approvers and the count is above 1, and only then', () => {
+    const asking: PolicyRule = {
+      when: [{ fact: 'amount', op: 'gt', value: 5 }],
+      then: 'ask',
+      approvers: [{ role: 'lead' }],
+    };
+    expect(ruleSentence({ ...asking, approvals_needed: 2 }, t)).toBe(
+      'If amount is greater than 5, ask (role lead), 2 approvals needed'
+    );
+    expect(ruleSentence({ when: asking.when, then: 'ask', approvals_needed: 3 }, t)).toBe(
+      'If amount is greater than 5, ask'
+    );
+    expect(ruleSentence({ ...asking, approvers: [], approvals_needed: 3 }, t)).toBe(
+      'If amount is greater than 5, ask'
+    );
+    expect(ruleSentence({ ...asking, approvals_needed: 1 }, t)).toBe(
+      'If amount is greater than 5, ask (role lead)'
+    );
+    expect(ruleSentence({ ...asking, then: 'deny', approvals_needed: 2 }, t)).toBe(
+      'If amount is greater than 5, deny (role lead)'
+    );
+  });
+
   it('has an opWord for every test the contract has', () => {
     for (const op of ['eq', 'ne', 'in', 'not_in', 'gt', 'gte', 'lt', 'lte', 'exists'])
       expect(PERMISSIONS_DEFAULT_LABELS).toHaveProperty(`opWord_${op}`);

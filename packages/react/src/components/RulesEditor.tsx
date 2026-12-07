@@ -15,6 +15,7 @@ import {
   opsFor,
   parseScalar,
   parseScalarLines,
+  readApprovalsNeeded,
   readApprovers,
   readExclude,
   readRules,
@@ -28,6 +29,7 @@ import {
   withFact,
   withOp,
   withOutcome,
+  withRuleApprovalsNeeded,
   withRuleApprovers,
   withoutValue,
 } from '../permissions-rules.js';
@@ -51,18 +53,32 @@ import type { PermissionsTranslate } from './permissions-labels.js';
 import { approverSentence, ruleSentence } from './rules-sentence.js';
 import { useNc } from './slots.js';
 
-/** The refused member of the last write, by what it names: a rule (and the condition or approver in it), approvers, exclude. */
+/** The refused member of the last write, by what it names: a rule (and the condition, approver or count in it), approvers, exclude, approvals_needed. */
 export interface RuleRefusal {
   /** The path as the contract writes it without the leading `config.`, for example `rules[0].when[1].fact`. */
   readonly path: string;
   readonly detail: string | undefined;
 }
 
-/** The `config.`-relative path a refused member names, or `undefined` when it names no rule, approver or exclusion. */
-export function refusalOf(error: PermissionsError | undefined): RuleRefusal | undefined {
+/**
+ * The `config.`-relative path a refused member names, or `undefined` when it names no rule, approver, exclusion or
+ * count, or names a count the editor shows no field for. `countsShown` says which counts have a field: the policy's
+ * (its own section) and a rule's (a field in the rules section, shown only when both sections are). A refusal of a
+ * count without a field is left to the top-level alert, since no row would show it.
+ */
+export function refusalOf(
+  error: PermissionsError | undefined,
+  countsShown: { readonly policy: boolean; readonly rule: boolean } = { policy: true, rule: true }
+): RuleRefusal | undefined {
   if (error?.kind !== 'unprocessable' && error?.kind !== 'invalid_request') return undefined;
-  const match = /^config\.((?:rules|approvers|exclude)\b.*)$/.exec(error.member ?? '');
-  return match?.[1] === undefined ? undefined : { path: match[1], detail: error.detail };
+  const match = /^config\.((?:rules|approvers|exclude|approvals_needed)\b.*)$/.exec(
+    error.member ?? ''
+  );
+  const path = match?.[1];
+  if (path === undefined) return undefined;
+  if (/^approvals_needed\b/.test(path) && !countsShown.policy) return undefined;
+  if (/^rules\[\d+\]\.approvals_needed\b/.test(path) && !countsShown.rule) return undefined;
+  return { path, detail: error.detail };
 }
 
 interface SharedProps {
@@ -458,24 +474,74 @@ function ApproverList({
   );
 }
 
+/**
+ * The count of approvals a requirement needs: a whole number, 1 by default. Empty or 1 is "no count" (the member is
+ * left out); a value that is not a whole number is ignored. The text is kept as typed while it still reads as the
+ * count the working copy holds, so an emptied field stays empty until the next digit instead of snapping back to 1.
+ * The range is the contract's: `checkRules` marks a count outside it once a save was refused, as for every other row
+ * (the field carries no `min` or `max`, so the browser does not block the save before the editor can say why).
+ */
+function ApprovalsNeededInput({
+  label,
+  value,
+  readOnly,
+  onChange,
+}: {
+  readonly label: string;
+  readonly value: number | undefined;
+  readonly readOnly: boolean;
+  readonly onChange: (count: number | undefined) => void;
+}) {
+  const { Input } = useNc();
+  const [text, setText] = useState<string | undefined>(undefined);
+  const held = String(value ?? 1);
+  const shown =
+    text !== undefined && (text === '' ? value === undefined : Number(text) === (value ?? 1))
+      ? text
+      : held;
+  return (
+    <Input
+      type="number"
+      inputMode="numeric"
+      step={1}
+      aria-label={label}
+      readOnly={readOnly}
+      value={shown}
+      onChange={(event) => {
+        const raw = event.currentTarget.value;
+        setText(raw);
+        if (raw === '') {
+          onChange(undefined);
+          return;
+        }
+        const count = Number(raw);
+        if (Number.isInteger(count)) onChange(count);
+      }}
+    />
+  );
+}
+
 export interface RuleSections {
   readonly rules: boolean;
   readonly approvers: boolean;
   readonly exclude: boolean;
+  /** Rev 19: the policy's count and each `ask` rule's. */
+  readonly approvalsNeeded: boolean;
 }
 
-/** Which of the rev 16 members the service lists in `policy_forms.tool_invocation.config_members`. */
+/** Which of the rev 16 members, and `approvals_needed` (rev 19), the service lists in `policy_forms.tool_invocation.config_members`. */
 export function ruleSectionsOf(controller: PoliciesController): RuleSections {
   const members = controller.facts?.policyForms?.toolInvocation?.configMembers ?? [];
   return {
     rules: members.includes('rules'),
     approvers: members.includes('approvers'),
     exclude: members.includes('exclude'),
+    approvalsNeeded: members.includes('approvals_needed'),
   };
 }
 
 /**
- * The rules, the approvers and the exclusion of a `tool_invocation` policy. Each section is shown only where the
+ * The rules, the approvers, the approval count and the exclusion of a `tool_invocation` policy. Each section is shown only where the
  * service lists its member. Every control edits the working copy through the editor's own actions; nothing is sent
  * until Save. A member the editor could not read is shown as such and left exactly as it is.
  */
@@ -498,7 +564,7 @@ export function RulesSections({
   readonly refusal: RuleRefusal | undefined;
 }) {
   const { Button, Checkbox, Label } = useNc();
-  const ids = { rules: useId(), approvers: useId(), exclude: useId() };
+  const ids = { rules: useId(), approvers: useId(), needed: useId(), exclude: useId() };
   // The rule whose approvers a change of outcome just removed (by its place in the list), so the person is told. A
   // move or a removal changes which rule sits at a place, so it clears the note.
   const [droppedAt, setDroppedAt] = useState<number | undefined>(undefined);
@@ -516,6 +582,7 @@ export function RulesSections({
   const rules = readRules(config);
   const approvers = readApprovers(config);
   const exclude = readExclude(config);
+  const needed = readApprovalsNeeded(config);
   const ruleList = rules.state === 'ok' ? rules.value : [];
   const firstFact = [...catalog.facts.keys()][0];
   const addDisabled =
@@ -541,6 +608,7 @@ export function RulesSections({
                 index={index}
                 count={ruleList.length}
                 shared={shared}
+                countShown={sections.approvalsNeeded}
                 dropped={droppedAt === index}
                 onDropped={(dropped) => {
                   setDroppedAt(dropped ? index : undefined);
@@ -604,6 +672,27 @@ export function RulesSections({
         </fieldset>
       )}
 
+      {!sections.approvalsNeeded ? null : (
+        <fieldset aria-labelledby={ids.needed}>
+          <legend id={ids.needed}>{t('fieldApprovalsNeeded')}</legend>
+          <p className="nc-muted">{t('approvalsNeededExplain')}</p>
+          {needed.state === 'unreadable' ? (
+            <p role="alert">{t('rulesUnreadable')}</p>
+          ) : (
+            <ApprovalsNeededInput
+              label={t('approvalsNeededOf', { where: t('scopePolicy') })}
+              value={needed.state === 'ok' ? needed.value : undefined}
+              readOnly={readOnly}
+              onChange={(count) => {
+                editor.setApprovalsNeeded(count);
+              }}
+            />
+          )}
+          <Problem shared={shared} path="approvals_needed" />
+          {refusedAt(refusal, 'approvals_needed') ? <Refused shared={shared} /> : null}
+        </fieldset>
+      )}
+
       {!sections.exclude ? null : (
         <fieldset aria-labelledby={ids.exclude}>
           <legend id={ids.exclude}>{t('fieldExclude')}</legend>
@@ -640,6 +729,7 @@ function RuleItem({
   index,
   count,
   shared,
+  countShown,
   dropped,
   onDropped,
   onChange,
@@ -650,6 +740,8 @@ function RuleItem({
   readonly index: number;
   readonly count: number;
   readonly shared: SharedProps;
+  /** Whether the service lists `approvals_needed`, so a rule that asks shows its count. */
+  readonly countShown: boolean;
   /** True when a change of outcome removed this rule's approvers; kept by the list, since a place can change rule. */
   readonly dropped: boolean;
   readonly onDropped: (dropped: boolean) => void;
@@ -718,9 +810,27 @@ function RuleItem({
               onChange(withRuleApprovers(rule, approvers));
             }}
           />
+          {!countShown ? null : (
+            <>
+              <ApprovalsNeededInput
+                label={t('approvalsNeededOf', { where: scope })}
+                value={rule.approvals_needed}
+                readOnly={readOnly}
+                onChange={(count) => {
+                  onChange(withRuleApprovalsNeeded(rule, count));
+                }}
+              />
+              <p className="nc-muted">{t('ruleApprovalsNeededNote')}</p>
+              <Problem shared={shared} path={`${at}.approvals_needed`} />
+              {refusedAt(shared.refusal, `${at}.approvals_needed`) ? (
+                <Refused shared={shared} />
+              ) : null}
+              <Warnings shared={shared} within={`${at}.approvals_needed`} />
+            </>
+          )}
         </div>
       )}
-      {refusedExcept(shared.refusal, at, '.when[', '.approvers[') ? (
+      {refusedExcept(shared.refusal, at, '.when[', '.approvers[', '.approvals_needed') ? (
         <Refused shared={shared} />
       ) : null}
       {readOnly ? null : (
