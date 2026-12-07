@@ -1,5 +1,34 @@
 # @noblecloak/cards
 
+## 0.3.0
+
+### Minor Changes
+
+- a0c1d1e: Quorum (contract rev 19) in the modules.
+
+  `@noblecloak/react`: the rules and approvers editor gains the approval count, `approvals_needed` (a whole number from 1 to 10, 1 by default and then left out of the policy). It is shown for the policy ("Approvals needed") and for each rule that asks, only where `policy_forms.tool_invocation.config_members` lists `approvals_needed`; a rule's sentence ends ", 2 approvals needed" when it asks, names approvers of its own and its count is above 1. A rule's count is kept through a change of its approvers and dropped with them when the rule stops asking; it is only used when the rule names approvers of its own, and the editor warns, without blocking, when it names none. A count outside 1 to 10 is marked once a save is refused and nothing is sent; a refusal of the service names the count it refers to. A count the editor cannot read is left as it is. `usePolicyEditor` and the editor store gain `setApprovalsNeeded(count)`; `PolicyRule` gains `approvals_needed`; `readApprovalsNeeded` and `withRuleApprovalsNeeded` are exported from `@noblecloak/react/permissions`; `RULE_LIMITS` gains `approvalsNeeded`. The approval detail renders `eligible_count` as "only N eligible" next to the count a requirement needs (`ApprovalRequirementView.eligibleCount`, present only for a whole number of at least 0). The detail labels the recorded approvals of a requirement "Met by" once it is met and "Approved by" while it is not.
+
+  `@noblecloak/cards`: the requirements line of the Slack and Teams cards now ends a requirement in brackets with the quorum progress ("1 of 2 approvals", the approvals the read records, which may include one from a principal the service does not count) when it needs more than one approval, "administrator override" when a recorded approval has the `break_glass` basis, and "only N eligible" when the read carries `eligible_count`, for example "0 of 1 met — legal: pending (1 of 2 approvals, only 1 eligible)". A requirement that needs one approval, has no `break_glass` approval and carries no `eligible_count` reads as before. `CardRequirement` gains `eligibleCount`, `CARD_TEXT` gains the strings, and `CARD_MODEL_VERSION` is 4.
+
+### Patch Changes
+
+- Updated dependencies [a0c1d1e]
+  - @noblecloak/client@0.16.0
+
+## 0.2.5
+
+### Patch Changes
+
+- Updated dependencies [219041e]
+  - @noblecloak/client@0.15.0
+
+## 0.2.4
+
+### Patch Changes
+
+- Updated dependencies [6d265a1]
+  - @noblecloak/client@0.14.2
+
 ## 0.2.3
 
 ### Patch Changes
