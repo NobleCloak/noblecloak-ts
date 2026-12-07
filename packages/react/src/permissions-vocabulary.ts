@@ -84,15 +84,24 @@ export type RuleOutcome = (typeof RULE_OUTCOMES)[number];
 /** The only value of `ToolInvocationConfig.exclude`. */
 export const EXCLUDE_VALUES = Object.freeze(['requester'] as const);
 
-/** The members rev 16 adds to a `tool_invocation` configuration, as `policy_forms.tool_invocation.config_members` names them. */
-export const RULE_CONFIG_MEMBERS = Object.freeze(['rules', 'approvers', 'exclude'] as const);
+/**
+ * The members rev 16 adds to a `tool_invocation` configuration, and `approvals_needed` (rev 19), as
+ * `policy_forms.tool_invocation.config_members` names them.
+ */
+export const RULE_CONFIG_MEMBERS = Object.freeze([
+  'rules',
+  'approvers',
+  'exclude',
+  'approvals_needed',
+] as const);
 
-/** The limits of the contract: rules, conditions of a `when`, values of `in`/`not_in`, and approver entries. */
+/** The limits of the contract: rules, conditions of a `when`, values of `in`/`not_in`, approver entries, and the `approvals_needed` range. */
 export const RULE_LIMITS = Object.freeze({
   rules: 32,
   conditions: 8,
   listValues: 100,
   approvers: 32,
+  approvalsNeeded: Object.freeze({ min: 1, max: 10 }),
 });
 
 /** The members of an `approval_routing` policy's configuration. */

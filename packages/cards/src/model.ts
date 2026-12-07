@@ -19,7 +19,7 @@ export type JsonObject = NonNullable<Approval['arguments']>;
  * what a card shows: a field, a fixed string in `CARD_TEXT`, a rule that decides whether the call or an action
  * appears.
  */
-export const CARD_MODEL_VERSION = 3 as const;
+export const CARD_MODEL_VERSION = 4 as const;
 
 /**
  * The resolutions a chat card may offer. An allowlist: every other value (any the contract adds later, and any
@@ -149,7 +149,9 @@ export interface CardRequirement {
   readonly approvers?: readonly string[];
   /** From the read: how many eligible principals must approve to meet it. */
   readonly needed?: number;
-  /** From the read: the approvals that count toward it, oldest first. */
+  /** From the read (rev 19, `eligible_count`): how many principals could still answer, when the deployment says it is fewer than the answers outstanding. Absent otherwise, and for a value that is not a whole number of at least 0. */
+  readonly eligibleCount?: number;
+  /** From the read: the approvals recorded for it, oldest first (a rejection is not listed). An approval from a principal no longer eligible stays recorded and the service may not count it. */
   readonly approvals?: readonly CardRequirementApproval[];
 }
 
@@ -503,12 +505,18 @@ function wireRequirements(
     const approvals = approvalsOf(entry.approvals);
     const last = approvals[approvals.length - 1];
     const needed = typeof entry.needed === 'number' ? entry.needed : undefined;
+    const eligible = entry.eligible_count;
+    const eligibleCount =
+      typeof eligible === 'number' && Number.isInteger(eligible) && eligible >= 0
+        ? eligible
+        : undefined;
     out.push({
       id,
       state: entry.met === true ? 'approved' : approvalState,
       ...(last === undefined ? {} : { decidedBy: last.by, decidedAt: last.at }),
       approvers: approverKeys(entry.approvers),
       ...(needed === undefined ? {} : { needed }),
+      ...(eligibleCount === undefined ? {} : { eligibleCount }),
       approvals,
     });
   }

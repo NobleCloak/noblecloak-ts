@@ -89,9 +89,20 @@ renderers draw no buttons that resolve and no inputs, only the link to Approvals
   legal: pending" (a requirement not met reads "not met" once the request is closed). A read without `requirements`,
   or with none the model can read, keeps the one entry `{ id: 'approval' }` and the renderers' output does not
   change.
+- **Quorum** (revision 19). A requirement may need more than one distinct approver (`needed`, up to 10). The
+  requirements line then ends a requirement in one pair of brackets: the progress ("1 of 2 approvals": the approvals
+  the read records in `approvals` over `needed`, a rejection not among them; an approval from a principal no longer
+  eligible stays recorded and the service may not count it, so the first number can exceed what counts) when `needed`
+  is above 1, "administrator override" when a recorded approval has the `break_glass` basis (an administrator's
+  override is one approval, never meeting the requirement outright), and "only 1 eligible" when the read
+  carries `eligible_count` (the deployment's note that fewer principals could still answer than the answers
+  outstanding; the approval stays open either way). For example "0 of 1 met — legal: pending (1 of 2 approvals, only 1
+  eligible)". The model reads `eligible_count` as `eligibleCount` on the requirement, and only as a whole number of at
+  least 0. A requirement with `needed` 1, no `break_glass` approval and no `eligible_count` reads as before.
 
 `CARD_MODEL_VERSION` is bumped on any change to what a card shows, so a caller can record which version it sent. It is
-3: the requirements line adds fields and strings to what a card shows.
+4: the quorum notes of the requirements line add a field and strings to what a card shows (3 added the requirements
+line).
 
 ## The click payload
 

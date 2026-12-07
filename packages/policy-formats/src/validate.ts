@@ -15,8 +15,11 @@ const CONFIG_MEMBERS = [
   'rules',
   'approvers',
   'exclude',
+  'approvals_needed',
 ];
 const MAX_RULES = 32;
+/** Contract rev 19: `approvals_needed` is an integer from 1 to this. */
+const MAX_APPROVALS_NEEDED = 10;
 const MAX_APPROVERS = 32;
 const MAX_CONDITIONS = 8;
 const MAX_IN_VALUES = 100;
@@ -230,7 +233,24 @@ function configProblems(policy: PolicyWrite): Problem[] {
   if (members.approvers !== undefined)
     problems.push(...approversProblems(members.approvers, '/config/approvers'));
   if (members.exclude !== undefined) problems.push(...excludeProblems(members.exclude));
+  if (members.approvals_needed !== undefined)
+    problems.push(...approvalsNeededProblems(members.approvals_needed, '/config/approvals_needed'));
   return problems;
+}
+
+/** Rev 19: `approvals_needed` is an integer from 1 to 10 (on a policy and on a rule). */
+export function approvalsNeededProblems(count: unknown, path: string): Problem[] {
+  return typeof count === 'number' &&
+    Number.isInteger(count) &&
+    count >= 1 &&
+    count <= MAX_APPROVALS_NEEDED
+    ? []
+    : [
+        {
+          path,
+          reason: `approvals_needed is an integer from 1 to ${String(MAX_APPROVALS_NEEDED)}`,
+        },
+      ];
 }
 
 function isObject(value: unknown): value is Record<string, unknown> {
@@ -355,8 +375,9 @@ export function rulesProblems(rules: unknown, path: string): Problem[] {
     return [{ path, reason: `rules is an array of 1 to ${String(MAX_RULES)} rules` }];
   return (rules as unknown[]).flatMap((rule, index) => {
     const at = `${path}${pointer(index)}`;
-    if (!isObject(rule)) return [{ path: at, reason: 'a rule is { when, then, approvers? }' }];
-    const problems = extraMembers(rule, ['when', 'then', 'approvers'], at);
+    if (!isObject(rule))
+      return [{ path: at, reason: 'a rule is { when, then, approvers?, approvals_needed? }' }];
+    const problems = extraMembers(rule, ['when', 'then', 'approvers', 'approvals_needed'], at);
     problems.push(...conditionsProblems(rule.when, `${at}/when`));
     if (typeof rule.then !== 'string' || !RULE_OUTCOMES.includes(rule.then))
       problems.push({ path: `${at}/then`, reason: `then is one of ${RULE_OUTCOMES.join(', ')}` });
@@ -367,6 +388,15 @@ export function rulesProblems(rules: unknown, path: string): Problem[] {
           reason: 'approvers applies only to a rule whose then is ask',
         });
       else problems.push(...approversProblems(rule.approvers, `${at}/approvers`));
+    }
+    // Rev 19: a rule's count is legal only with `ask`, as `approvers` is, with or without the rule's own approvers.
+    if (rule.approvals_needed !== undefined) {
+      if (rule.then !== 'ask')
+        problems.push({
+          path: `${at}/approvals_needed`,
+          reason: 'approvals_needed applies only to a rule whose then is ask',
+        });
+      problems.push(...approvalsNeededProblems(rule.approvals_needed, `${at}/approvals_needed`));
     }
     return problems;
   });

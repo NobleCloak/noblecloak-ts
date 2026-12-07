@@ -67,6 +67,7 @@ import type {
 import {
   checkRules,
   factCatalogOf,
+  readApprovalsNeeded,
   readApprovers,
   readExclude,
   readRules,
@@ -1164,26 +1165,28 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
     }
 
     /**
-     * Sets, or with none (or an empty list) removes, a rev 16 member of the configuration. A member that is there and
-     * unreadable is never replaced: what the editor could not show must not be what a save drops.
+     * Sets, or with none (or an empty list) removes, a rev 16 member of the configuration (a list), or the rev 19
+     * `approvals_needed` (a number). A member that is there and unreadable is never replaced: what the editor could
+     * not show must not be what a save drops.
      */
     function setRuleMember(
-      member: 'rules' | 'approvers' | 'exclude',
+      member: 'rules' | 'approvers' | 'exclude' | 'approvals_needed',
       read: (config: Readonly<Record<string, unknown>>) => { readonly state: string },
-      value: readonly unknown[] | undefined
+      value: readonly unknown[] | number | undefined
     ): void {
       if (state.working === undefined) return;
       if (read(state.working.config).state === 'unreadable') return;
       const config: Record<string, unknown> = { ...state.working.config };
-      if (value === undefined || value.length === 0) Reflect.deleteProperty(config, member);
-      else config[member] = [...value];
+      if (value === undefined || (typeof value !== 'number' && value.length === 0))
+        Reflect.deleteProperty(config, member);
+      else config[member] = typeof value === 'number' ? value : [...value];
       change({ ...state.working, config });
       // A refusal names a row by its index in the copy that was refused; the copy has changed, so the row it named
       // may now be another one, or gone. Clearing it keeps the message off the wrong row.
       const refused = state.error;
       if (
         (refused?.kind === 'unprocessable' || refused?.kind === 'invalid_request') &&
-        /^config\.(?:rules|approvers|exclude)\b/.test(refused.member ?? '')
+        /^config\.(?:rules|approvers|exclude|approvals_needed)\b/.test(refused.member ?? '')
       )
         set({ error: undefined });
     }
@@ -1227,6 +1230,13 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
       },
       setExclude: (exclude) => {
         setRuleMember('exclude', readExclude, exclude);
+      },
+      setApprovalsNeeded: (count) => {
+        setRuleMember(
+          'approvals_needed',
+          readApprovalsNeeded,
+          count === undefined || count === 1 ? undefined : count
+        );
       },
       async save() {
         const refused = writeRefusal();

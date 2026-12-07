@@ -146,15 +146,24 @@ name `approvers`.
 ## Requirements
 
 Since contract revision 16 an approval lists its **requirements** (`Approval.requirements`), on a deployment that
-lists `approvals.requirements`. Each policy whose result asked contributes one; two policies with the same approvers
-and the same exclusion contribute one between them. A requirement names the approvers in force when the approval
+lists `approvals.requirements`. Each policy whose result asked contributes one; two policies with the same approvers,
+the same exclusion and the same count (revision 19) contribute one between them. A requirement names the approvers in force when the approval
 opened (an empty list means the organisation's administrators), whether it is met, and who met it.
 
-- **Every requirement must be met** before the approval is `approved`. An approver satisfies every unmet requirement
-  they are eligible for, so one person may satisfy several. An approve that leaves one unmet answers 200 with the
+- **Every requirement must be met** before the approval is `approved`. An approver answers every unmet requirement
+  they are eligible for, so one person may meet several (a requirement that needs more than one approval, below, is
+  met only when enough distinct principals have approved it). An approve that leaves one unmet answers 200 with the
   approval still `pending`.
 - **Any eligible reject rejects**, whatever has been met. A person eligible for none of the unmet requirements is
   refused with `403 not_eligible`.
+- **A requirement can need more than one approval** (revision 19, on a deployment that lists `approvals.quorum`).
+  `needed` is how many distinct principals must approve it, at most 10, and `approvals` lists the answers so far. A
+  principal that has answered a requirement, by approving or rejecting, is not eligible for it again. An
+  administrator's `break_glass` approve counts as one answer, never as meeting the requirement outright, and the
+  detail marks it as an administrator override. A requirement still `pending` with some approvals is shown as such, not
+  as met, and the detail labels those approvals "Approved by", keeping "Met by" for a met requirement. When fewer principals could still answer than the answers it needs, `eligible_count` says how many, and the
+  detail and the cards read "only N eligible"; the approval stays open, because roles change. Without `approvals.quorum`
+  every `needed` is 1.
 - **A call that matches an open approval joins it.** A `pending` approval that lacks some of the call's requirements
   gains them, unmet, and the stream carries `approval.updated`. An `approved` approval that has not been consumed is
   joined as it is: its requirements are those in force when it was approved, nothing is added, and no separate

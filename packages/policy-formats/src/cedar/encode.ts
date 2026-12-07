@@ -1,7 +1,7 @@
 /**
  * NobleCloak `tool_invocation` policy → Cedar statements, one per subject. What Cedar's body can say (the
  * effect, the principal, the tools) is in the body; what it cannot (the exact mode, the name, the approval
- * settings, the rev 16 rules, approvers and exclusions) is in `@noblecloak_*` annotations, which no Cedar
+ * settings, the rev 16 rules, approvers and exclusions, the rev 19 approval count) is in `@noblecloak_*` annotations, which no Cedar
  * engine evaluates. A policy with rules is written as its tightest reachable outcome (`tightestOutcome`).
  */
 import canonicalize from 'canonicalize';
@@ -25,6 +25,7 @@ export const ANNOTATION = {
   approverGroups: 'noblecloak_approver_groups',
   approvers: 'noblecloak_approvers',
   exclude: 'noblecloak_exclude',
+  approvalsNeeded: 'noblecloak_approvals_needed',
   rules: 'noblecloak_rules',
   encoding: 'noblecloak_encoding',
   baseline: 'noblecloak_baseline',
@@ -121,6 +122,8 @@ export function encodePolicy(policy: ExportablePolicy, context: EncodeContext): 
   if (config.approvers !== undefined)
     annotations.push([ANNOTATION.approvers, jcs(config.approvers)]);
   if (config.exclude !== undefined) annotations.push([ANNOTATION.exclude, jcs(config.exclude)]);
+  if (config.approvals_needed !== undefined)
+    annotations.push([ANNOTATION.approvalsNeeded, jcs(config.approvals_needed)]);
   if (config.rules !== undefined) {
     annotations.push([ANNOTATION.rules, jcs(config.rules)]);
     annotations.push([ANNOTATION.encoding, RULES_TIGHTEST]);

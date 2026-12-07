@@ -403,6 +403,17 @@ export const PERMISSIONS_DEFAULT_LABELS = {
   approverOnlyWhen: 'Approver {n} of {where} applies only when conditions hold',
   approverSentenceRole: 'role {id}',
   approverSentenceUser: 'user {id}',
+  fieldApprovalsNeeded: 'Approvals needed',
+  approvalsNeededExplain:
+    'How many different approvers must approve, from 1 to 10. With approvers listed, that many of them; with none, that many administrators of the organisation. Nobody can approve twice.',
+  approvalsNeededOf: 'Approvals needed, {where}',
+  ruleApprovalsNeededNote:
+    "Applies when this rule lists approvers of its own. With none, the policy's approvers and count answer.",
+  ruleSentenceNeeded: '{sentence}, {count} approvals needed',
+  ruleWarning_approvals_needed_unused:
+    "This rule has no approvers of its own, so the policy's approvers and count apply and this count is not used.",
+  ruleProblem_approvals_needed_range: 'Enter a whole number from 1 to 10.',
+  ruleProblem_approvals_needed_with_outcome: 'Only a rule that asks has an approval count.',
   fieldExclude: 'Exclusions',
   excludeRequester: "The requester can't approve their own call",
   excludeNote:

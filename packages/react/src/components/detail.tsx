@@ -209,14 +209,21 @@ function Requirements({
             {requirement.needed > 1 ? (
               <> ({t('requirementNeeded', { count: requirement.needed })})</>
             ) : null}
+            {requirement.eligibleCount === undefined ? null : (
+              <> ({t('requirementEligible', { count: requirement.eligibleCount })})</>
+            )}
             {requirement.excludesRequester ? <p>{t('requirementExcludesRequester')}</p> : null}
             {requirement.approvals.map((entry, index) => (
               <p key={`${String(index)}-${entry.at}`}>
                 <bdi>
                   {t(
-                    entry.basis === 'break_glass'
-                      ? 'requirementMetByBreakGlass'
-                      : 'requirementMetBy',
+                    requirement.met
+                      ? entry.basis === 'break_glass'
+                        ? 'requirementMetByBreakGlass'
+                        : 'requirementMetBy'
+                      : entry.basis === 'break_glass'
+                        ? 'requirementApprovedByBreakGlass'
+                        : 'requirementApprovedBy',
                     {
                       by: escapeInvisible(principalText(entry.by)),
                     }

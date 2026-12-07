@@ -128,6 +128,7 @@ function editorStore(snapshot: PolicyEditorSnapshot): PolicyEditorStore {
     setRules: () => undefined,
     setApprovers: () => undefined,
     setExclude: () => undefined,
+    setApprovalsNeeded: () => undefined,
     save: () => failed,
     publish: () => failed,
   };

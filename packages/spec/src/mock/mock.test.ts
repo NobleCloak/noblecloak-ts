@@ -2495,7 +2495,8 @@ describe('rev 11 behaviours of the mock: policies', () => {
     expect(caps.features).toEqual(
       expect.arrayContaining(['policies.retire', 'policies.tightest_wins'])
     );
-    // Rev 16 adds rules, approvers and exclude to rev 11's three members, and the approval_routing kind.
+    // Rev 16 adds rules, approvers and exclude to rev 11's three members, and the approval_routing kind; rev 19 adds
+    // approvals_needed.
     expect(caps.policy_forms).toEqual({
       tool_invocation: {
         modes: ['always_allow', 'ask', 'escalate', 'deny'],
@@ -2508,6 +2509,7 @@ describe('rev 11 behaviours of the mock: policies', () => {
           'rules',
           'approvers',
           'exclude',
+          'approvals_needed',
         ],
       },
       approval_routing: { config_members: ['org_admin_break_glass'] },

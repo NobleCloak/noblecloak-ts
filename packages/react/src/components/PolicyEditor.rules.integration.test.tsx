@@ -665,8 +665,266 @@ describe('gating by what the service lists', { timeout: 30_000 }, () => {
   });
 });
 
+describe('the approvals-needed count (rev 19)', { timeout: 30_000 }, () => {
+  const askRule = {
+    when: [{ fact: 'amount', op: 'gt', value: 500 }],
+    then: 'ask',
+    approvers: [{ role: 'lead' }],
+  };
+
+  /** Types `digits` over the whole content of a number field, as a person who selects it and types. */
+  async function replace(
+    user: ReturnType<typeof userEvent.setup>,
+    field: HTMLElement,
+    digits: string
+  ) {
+    await user.click(field);
+    await user.keyboard('{Control>}a{/Control}');
+    await user.keyboard(digits);
+  }
+
+  it('sets the count of the policy, and removes it again at 1', async () => {
+    const user = userEvent.setup();
+    const { rec } = await openEditor({ mode: 'ask', approvers: [{ role: 'lead' }] });
+    const group = screen.getByRole('group', { name: 'Approvals needed' });
+    const field = within(group).getByLabelText<HTMLInputElement>('Approvals needed, the policy');
+    expect(field.value).toBe('1');
+    await replace(user, field, '2');
+    expect(field.value).toBe('2');
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => {
+      expect(puts(rec)).toHaveLength(1);
+    });
+    expect(lastBody(rec).config).toEqual({
+      mode: 'ask',
+      approvers: [{ role: 'lead' }],
+      approvals_needed: 2,
+    });
+    await replace(user, field, '1');
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => {
+      expect(puts(rec)).toHaveLength(2);
+    });
+    expect(lastBody(rec).config).toEqual({ mode: 'ask', approvers: [{ role: 'lead' }] });
+  });
+
+  it('lets the field be emptied and typed over without snapping back to 1', async () => {
+    const user = userEvent.setup();
+    await openEditor({ mode: 'ask', approvals_needed: 4 });
+    const field = screen.getByLabelText<HTMLInputElement>('Approvals needed, the policy');
+    expect(field.value).toBe('4');
+    await user.clear(field);
+    expect(field.value).toBe('');
+    await user.type(field, '3');
+    expect(field.value).toBe('3');
+  });
+
+  it('gives a rule that asks its own count, keeps it through a change of approvers, and drops it when the rule stops asking', async () => {
+    const user = userEvent.setup();
+    const { rec, rules } = await openEditor({ mode: 'deny', rules: [askRule] });
+    expect(rules.textContent).not.toContain('approvals needed');
+    const field = within(rules).getByLabelText<HTMLInputElement>('Approvals needed, rule 1');
+    await replace(user, field, '3');
+    expect(rules.textContent).toContain(
+      'If amount is greater than 500, ask (role lead), 3 approvals needed'
+    );
+    await user.click(within(rules).getByRole('button', { name: 'Add an approver to rule 1' }));
+    await user.type(
+      within(rules).getByLabelText('Role key or user id of approver 2 of rule 1'),
+      'ops'
+    );
+    expect(within(rules).getByLabelText<HTMLInputElement>('Approvals needed, rule 1').value).toBe(
+      '3'
+    );
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => {
+      expect(puts(rec)).toHaveLength(1);
+    });
+    expect(lastBody(rec).config.rules).toEqual([
+      { ...askRule, approvers: [{ role: 'lead' }, { role: 'ops' }], approvals_needed: 3 },
+    ]);
+    await user.selectOptions(within(rules).getByLabelText('Outcome of rule 1'), 'Deny');
+    expect(within(rules).queryByLabelText('Approvals needed, rule 1')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => {
+      expect(puts(rec)).toHaveLength(2);
+    });
+    expect(lastBody(rec).config.rules).toEqual([{ when: askRule.when, then: 'deny' }]);
+  });
+
+  it('warns, and does not block, that a count on a rule with no approvers of its own is not used', async () => {
+    const user = userEvent.setup();
+    const { rec, rules } = await openEditor({
+      mode: 'ask',
+      rules: [{ when: askRule.when, then: 'ask', approvals_needed: 2 }],
+    });
+    expect(within(rules).getByText(/this count is not used/)).toBeDefined();
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await user.type(screen.getByLabelText('Name'), ' x');
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    await waitFor(() => {
+      expect(puts(rec)).toHaveLength(1);
+    });
+  });
+
+  it('marks a count outside 1 to 10 once a save was refused, and sends nothing', async () => {
+    const user = userEvent.setup();
+    const { rec } = await openEditor({ mode: 'ask' });
+    const field = screen.getByLabelText<HTMLInputElement>('Approvals needed, the policy');
+    await replace(user, field, '11');
+    expect(screen.queryByText('Enter a whole number from 1 to 10.')).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    expect(await screen.findByText('Enter a whole number from 1 to 10.')).toBeDefined();
+    expect(puts(rec)).toEqual([]);
+    await replace(user, field, '10');
+    expect(screen.queryByText('Enter a whole number from 1 to 10.')).toBeNull();
+  });
+
+  it.each([
+    ['the policy count', 'config.approvals_needed', 'Approvals needed'],
+    ['the count of a rule', 'config.rules[0].approvals_needed', 'Rules'],
+  ])('shows a refusal that names %s in its section, once', async (_what, member, section) => {
+    const user = userEvent.setup();
+    const rec = recorder(inProcessFetch(h.mock));
+    rec.intercept((c) =>
+      c.method === 'PUT'
+        ? new Response(
+            JSON.stringify({
+              type: 'https://x/problems/invalid_request',
+              title: 'invalid',
+              status: 400,
+              detail: 'refused-by-the-service',
+              member,
+            }),
+            { status: 400, headers: { 'content-type': 'application/problem+json' } }
+          )
+        : undefined
+    );
+    await openEditor({ mode: 'ask', rules: [askRule], approvals_needed: 2 }, rec);
+    await user.type(screen.getByLabelText('Name'), ' x');
+    await user.click(screen.getByRole('button', { name: 'Save draft' }));
+    const message = await screen.findByText(/refused-by-the-service/);
+    expect(screen.getAllByText(/refused-by-the-service/)).toHaveLength(1);
+    expect(screen.getByRole('group', { name: section }).contains(message)).toBe(true);
+  });
+
+  it('is gone, with its rule fields, where the service does not list approvals_needed', async () => {
+    const rec = recorder(inProcessFetch(h.mock));
+    rec.intercept(async (c, request) => {
+      if (c.path !== '/v1/capabilities') return undefined;
+      const body = (await (await inProcessFetch(h.mock)(request)).json()) as {
+        data: { policy_forms: { tool_invocation: { config_members: string[] } } };
+      };
+      body.data.policy_forms.tool_invocation.config_members =
+        body.data.policy_forms.tool_invocation.config_members.filter(
+          (m) => m !== 'approvals_needed'
+        );
+      return jsonResponse(body);
+    });
+    const { rules } = await openEditor({ mode: 'deny', rules: [askRule] }, rec);
+    expect(screen.queryByRole('group', { name: 'Approvals needed' })).toBeNull();
+    expect(within(rules).queryByLabelText('Approvals needed, rule 1')).toBeNull();
+    expect(screen.getByRole('group', { name: 'Approvers' })).toBeDefined();
+  });
+
+  it.each([
+    ['the policy count', 'config.approvals_needed'],
+    ['the count of a rule', 'config.rules[0].approvals_needed'],
+  ])(
+    'shows a refusal that names %s at the top when the service does not list approvals_needed',
+    async (_what, member) => {
+      const user = userEvent.setup();
+      const rec = recorder(inProcessFetch(h.mock));
+      rec.intercept(async (c, request) => {
+        if (c.path === '/v1/capabilities') {
+          const body = (await (await inProcessFetch(h.mock)(request)).json()) as {
+            data: { policy_forms: { tool_invocation: { config_members: string[] } } };
+          };
+          body.data.policy_forms.tool_invocation.config_members =
+            body.data.policy_forms.tool_invocation.config_members.filter(
+              (m) => m !== 'approvals_needed'
+            );
+          return jsonResponse(body);
+        }
+        return c.method === 'PUT'
+          ? new Response(
+              JSON.stringify({
+                type: 'https://x/problems/invalid_request',
+                title: 'invalid',
+                status: 400,
+                detail: 'refused-by-the-service',
+                member,
+              }),
+              { status: 400, headers: { 'content-type': 'application/problem+json' } }
+            )
+          : undefined;
+      });
+      await openEditor(
+        { mode: 'ask', rules: [askRule], approvers: [{ role: 'lead' }], approvals_needed: 2 },
+        rec
+      );
+      await user.type(screen.getByLabelText('Name'), ' x');
+      await user.click(screen.getByRole('button', { name: 'Save draft' }));
+      await screen.findByText(/refused-by-the-service/);
+      expect(screen.getAllByText(/refused-by-the-service/)).toHaveLength(1);
+    }
+  );
+
+  it('is the only section shown when it is the only member listed', async () => {
+    const rec = recorder(inProcessFetch(h.mock));
+    rec.intercept(async (c, request) => {
+      if (c.path !== '/v1/capabilities') return undefined;
+      const body = (await (await inProcessFetch(h.mock)(request)).json()) as {
+        data: { policy_forms: { tool_invocation: { config_members: string[] } } };
+      };
+      body.data.policy_forms.tool_invocation.config_members = ['approvals_needed'];
+      return jsonResponse(body);
+    });
+    await openEditor({ mode: 'ask' }, rec, {}, 'Approvals needed');
+    expect(screen.queryByRole('group', { name: 'Rules' })).toBeNull();
+    expect(screen.queryByRole('group', { name: 'Approvers' })).toBeNull();
+  });
+
+  it('keeps a count it cannot read as it is, and says so', async () => {
+    const { id } = await openEditor({ mode: 'ask', approvals_needed: 2 });
+    cleanup();
+    const odd = recorder(inProcessFetch(h.mock));
+    odd.intercept(async (c, request) => {
+      if (c.method !== 'GET' || !c.path.startsWith(`/v1/policies/${id}`)) return undefined;
+      const text = await (await inProcessFetch(h.mock)(request)).text();
+      return jsonResponse(
+        JSON.parse(text.replaceAll('"approvals_needed":2', '"approvals_needed":"two"'))
+      );
+    });
+    const expose: Exposed = { current: undefined };
+    render(<Alone options={optionsOf(odd)} policyId={id} expose={expose} />);
+    const group = await screen.findByRole('group', { name: 'Approvals needed' });
+    expect(
+      within(group).getByText(/cannot show\. They are kept exactly as they are/)
+    ).toBeDefined();
+    expect(within(group).queryByRole('spinbutton')).toBeNull();
+  });
+
+  it('is read-only to a caller who cannot author', async () => {
+    const { id } = await openEditor({ mode: 'ask', rules: [askRule], approvals_needed: 2 });
+    cleanup();
+    const expose: Exposed = { current: undefined };
+    render(
+      <Alone
+        options={optionsOf(recorder(inProcessFetch(h.mock)), { readOnly: true })}
+        policyId={id}
+        expose={expose}
+      />
+    );
+    const policy = await screen.findByLabelText<HTMLInputElement>('Approvals needed, the policy');
+    expect(policy.value).toBe('2');
+    expect(policy.readOnly).toBe(true);
+    expect(screen.getByLabelText<HTMLInputElement>('Approvals needed, rule 1').readOnly).toBe(true);
+  });
+});
+
 describe('accessibility', { timeout: 30_000 }, () => {
-  it('passes axe with rules, approvers and an exclusion on screen', async () => {
+  it('passes axe with rules, approvers, approval counts and an exclusion on screen', async () => {
     const { view } = await openEditor({
       mode: 'ask',
       rules: [
@@ -677,9 +935,11 @@ describe('accessibility', { timeout: 30_000 }, () => {
           ],
           then: 'ask',
           approvers: [{ role: 'lead', when: [{ fact: 'amount', op: 'gt', value: 5 }] }],
+          approvals_needed: 2,
         },
       ],
-      approvers: [{ user: 'u-1' }],
+      approvers: [{ user: 'u-1' }, { user: 'u-2' }],
+      approvals_needed: 2,
       exclude: ['requester'],
     });
     expect((await axe(view.container)).violations).toEqual([]);

@@ -56,7 +56,16 @@ describe("the rev 16 vocabulary is the contract's", () => {
     expect(RULE_LIMITS.listValues).toBe(((list?.then.properties as Json).value as Json).maxItems);
   });
 
-  it('every rev 16 config member is a member of ToolInvocationConfig', () => {
+  it('the approvals_needed range is the contract’s, on the policy and on a rule', () => {
+    for (const owner of ['ToolInvocationConfig', 'PolicyRule']) {
+      const count = member(owner, 'approvals_needed');
+      expect(count.type).toBe('integer');
+      expect(RULE_LIMITS.approvalsNeeded.min).toBe(count.minimum);
+      expect(RULE_LIMITS.approvalsNeeded.max).toBe(count.maximum);
+    }
+  });
+
+  it('every config member the editor knows is a member of ToolInvocationConfig', () => {
     const members = Object.keys(schema('ToolInvocationConfig').properties as Json);
     for (const name of RULE_CONFIG_MEMBERS) expect(members).toContain(name);
   });
