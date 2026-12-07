@@ -715,9 +715,47 @@ The two simulations as a service principal run on hosted only, as the other simu
 and no break: the kit cannot take an entitlement away from an organisation between the open and the approval, so only the
 mock's own tests (`src/mock/rev18.test.ts`) show it, and a deployment that skips that re-check still passes the kit.
 
+## Quorum: a requirement met by N approvers (rev 19)
+
+Rev 19 lets a policy say "two of `role:risk-committee` must approve". `ToolInvocationConfig.approvals_needed` and
+`PolicyRule.approvals_needed` (an integer from 1 to 10, absent means 1) are the count of distinct eligible principals the
+requirement a policy contributes needs, and it is that requirement's `ApprovalRequirement.needed`. The count goes with the
+approvers: the matching `ask` rule's count is used when the rule's own `approvers` are used (1 if it has no count, not the
+policy's); otherwise the policy's. A stopped walk takes the stopping `ask` rule's count (1 without one) when its own
+`approvers` are used, and 1 when the requirement falls back to the organisation's administrators. A policy's count is valid
+without `approvers` (N of the administrators). A rule's count needs `then: ask`, else 400 `invalid_request`; without the
+rule's own `approvers` it is accepted and never used. The count joins
+a requirement's identity, so the same approvers with different counts are two requirements, each answered by one approve of an
+eligible principal. A principal that has answered a requirement, by approving or denying, is not eligible for it again: a
+repeat approve is 403 `not_eligible` instead of counting twice. An administrator's break-glass approve is one answer.
+
+A list of named users (each a `user`, none with `when`) shorter than the count is refused when it is written (400
+`invalid_request`, `member` `config.approvals_needed` or `config.rules[<i>].approvals_needed`); any other list is not, since
+roles change, and the approval opens anyway. `ApprovalRequirement.eligible_count` is the optional signal for that: how many
+principals could still answer, when that is fewer than the answers outstanding. It is served under the feature
+`approvals.quorum`, which a deployment lists with `approvals.requirements`; one that does not refuses `approvals_needed` with
+422 `unsupported_policy_form` and keeps every `needed` at 1.
+
+**The mock and the scenarios.** The mock advertises `approvals.quorum` where it keeps requirements (`MockOptions.quorum:
+false` starts it without), and implements all of the above. It sets `eligible_count` only for a list of named users (less the
+requester when `exclude` holds it, and less those who answered): it keeps no roster of a role's holders, so for a role or the
+administrators it sets none, as a deployment that cannot read the holders would not. The mock counts the `approvals` it keeps;
+it has no Core to re-check an earlier answerer's eligibility against, so the decay of a partial approval (an earlier answerer
+who lost the role no longer counts) is a deployment's concern and not shown by the kit. `36-rev19-quorum.yaml` has four
+scenarios, each gated on `approvals.requirements` and `approvals.quorum`; three list the approvers by name so that none needs a
+roster: two of two approvers meet a requirement (the first approve leaves it pending, the same approver is refused, a distinct
+second approves), a deny after a partial approve (the approver who answered is refused, another denies), and the write-time
+refusal (policy and rule, a user listed twice counting once). The fourth lists the administrator's role with a count of ten: the
+write is accepted whatever the role holds, one holder's approve leaves it unmet, and the same holder is refused a second time. Three breaks (`quorum_count_ignored`,
+`quorum_same_approver_counts_twice`, `quorum_write_unchecked`) fail them. `@noblecloak/policy-formats` carries the count in an
+annotation and reports it lossy.
+
 ## Versioning
 
-This version implements **contract revision 18**, released as `contract-v1-rev18`; the CHANGELOG head names it. Rev 18 adds a
+This version implements **contract revision 19**, released as `contract-v1-rev19`; the CHANGELOG head names it. Rev 19 adds the
+optional members `ToolInvocationConfig.approvals_needed`, `PolicyRule.approvals_needed` and `ApprovalRequirement.eligible_count`,
+the feature `approvals.quorum`, and lifts "always 1" from `ApprovalRequirement.needed`: a reader that assumed 1 meets a
+larger count only from a deployment that lists the feature. Rev 18 adds a
 value to the closed `PolicySetEntry.role` enum (`role`), the optional members `PolicySetProposal.tool_grants`,
 `ApprovalPreview.grants`, `ApprovalPreview.ineffective`, `ApprovalPreview.loosening[].subject` and `Capabilities.proposals`, the `proposal_refused` code
 `not_entitled`, and known values on `Capabilities.entitlements`, lists `service` among the subject types a simulation takes

@@ -26,6 +26,7 @@ import { pointer, quote, show } from '../pointer.js';
 import type { PolicySubject, PolicyWrite, ReportEntry, ToolInvocationConfig } from '../types.js';
 import {
   APPROVAL_MODES,
+  approvalsNeededProblems,
   approversProblems,
   excludeProblems,
   isMode,
@@ -80,6 +81,7 @@ const KNOWN_NOBLECLOAK = new Set<string>([
   ANNOTATION.approverGroups,
   ANNOTATION.approvers,
   ANNOTATION.exclude,
+  ANNOTATION.approvalsNeeded,
   ANNOTATION.rules,
   ANNOTATION.encoding,
   ANNOTATION.baseline,
@@ -484,6 +486,13 @@ export function decodeStatement(
     (value) => excludeProblems(value, ''),
     problems
   ) as ToolInvocationConfig['exclude'];
+  const approvalsNeeded = readMember(
+    annotations.get(ANNOTATION.approvalsNeeded),
+    at(ANNOTATION.approvalsNeeded),
+    '@noblecloak_approvals_needed',
+    (value) => approvalsNeededProblems(value, ''),
+    problems
+  ) as ToolInvocationConfig['approvals_needed'];
   const onDenyText = annotations.get(ANNOTATION.onDeny);
   const onDeny = onDenyText === 'resume' || onDenyText === 'halt' ? onDenyText : undefined;
   if (onDenyText !== undefined && onDeny === undefined)
@@ -565,6 +574,7 @@ export function decodeStatement(
     ...(rules === undefined ? {} : { rules }),
     ...(approvers === undefined ? {} : { approvers }),
     ...(exclude === undefined ? {} : { exclude }),
+    ...(approvalsNeeded === undefined ? {} : { approvals_needed: approvalsNeeded }),
   };
   const name = annotations.get(ANNOTATION.name);
   const description = annotations.get(ANNOTATION.description);

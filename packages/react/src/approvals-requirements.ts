@@ -27,6 +27,11 @@ export interface ApprovalRequirementView {
   readonly approvers: readonly RequirementApprover[];
   readonly excludesRequester: boolean;
   readonly needed: number;
+  /**
+   * Rev 19 `eligible_count`: how many principals could still answer, when the deployment says it is fewer than the
+   * answers outstanding. Absent when the member is absent or is not a whole number of at least 0.
+   */
+  readonly eligibleCount?: number;
   readonly met: boolean;
   /** Oldest first, as the service sends them. */
   readonly approvals: readonly RequirementApproval[];
@@ -67,11 +72,15 @@ function requirementOf(value: unknown): ApprovalRequirementView | undefined {
           return one === undefined ? [] : [one];
         })
       : [];
+  const eligible = value.eligible_count;
   return {
     id: value.id,
     approvers: list(value.approvers, approverOf),
     excludesRequester: Array.isArray(value.exclude) && value.exclude.includes('requester'),
     needed: typeof value.needed === 'number' && value.needed >= 1 ? value.needed : 1,
+    ...(typeof eligible === 'number' && Number.isInteger(eligible) && eligible >= 0
+      ? { eligibleCount: eligible }
+      : {}),
     met: value.met,
     approvals: list(value.approvals, approvalOf),
   };

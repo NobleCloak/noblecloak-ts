@@ -1,0 +1,534 @@
+# Contract revision 19: a requirement met by N distinct approvers (ToolInvocationConfig.approvals_needed, served under
+# the feature approvals.quorum). The first three list two approvers by name (the approver and the administrator), so that
+# they need no roster of a role's holders: the requirement needs both. The last lists a role (the administrator's) with a
+# count no roster is needed to see is unmet after one approve. Authoring needs an administrator, and each
+# scenario registers its own organisation-owned tool so that its policies meet no other policy's (tool, subject) pair.
+# A principal that has answered a requirement is not eligible for it again, for approve or for deny.
+- id: rev19-two-of-two-approvers-meet-a-requirement
+  title: A requirement that needs two approvals stays unmet after the first, the same approver is not eligible a second time, and a second distinct approver meets it and approves the approval
+  tags: [hosted]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.requirements, approvals.quorum]
+  serves_policy_subject_type: organization
+  needs: [admin, creator_user, approver]
+  steps:
+    - name: the approver opens an approval to learn its own id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'quorum approver ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approver_approval: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_approval}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the administrator opens one to learn its own id
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'quorum admin ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { admin_approval: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${admin_approval}' }
+      expect: { status: 200 }
+      save: { admin_id: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:q2:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a policy that asks the two of them by name and needs both
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:q2:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: '${approver_id}' }, { user: '${admin_id}' }]
+            approvals_needed: 2
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call opens an approval whose one requirement needs two
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:q2:${uniq}', arguments: { n: 'two ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 1 }
+          - { path: data.requirements.0.needed, equals: 2 }
+          - { path: data.requirements.0.met, equals: false }
+    - name: the first approve leaves it unmet and the approval pending
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+          - { path: data.resolution, exists: false }
+          - { path: data.requirements.0.met, equals: false }
+          - { path: data.requirements.0.approvals, length: 1 }
+    - name: the same approver is not eligible a second time, and nothing changes
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+          - { path: data.requirements.0.approvals, length: 1 }
+    - name: a second, distinct approver meets it, and the approval is approved
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: approved }
+          - { path: data.requirements.0.met, equals: true }
+          - { path: data.requirements.0.approvals, length: 2 }
+
+- id: rev19-reject-after-a-partial-approve
+  title: After a partial approve, the approver that answered may not deny it, and another eligible approver denies the approval whatever has been met
+  tags: [hosted]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.requirements, approvals.quorum]
+  serves_policy_subject_type: organization
+  needs: [admin, creator_user, approver]
+  steps:
+    - name: the approver opens an approval to learn its own id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            { tool_ref: '${proxied_tool}', arguments: { title: 'quorum deny approver ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approver_approval: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_approval}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the administrator opens one to learn its own id
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'quorum deny admin ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { admin_approval: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${admin_approval}' }
+      expect: { status: 200 }
+      save: { admin_id: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:q3:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a policy that asks the two of them by name and needs both
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:q3:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: '${approver_id}' }, { user: '${admin_id}' }]
+            approvals_needed: 2
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call opens an approval
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:q3:${uniq}', arguments: { n: 'deny ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - name: the approver approves, which leaves it pending
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+    - name: the approver has answered, so it may not deny it
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/deny
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: the other approver denies it, and the approval is rejected
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/deny
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: rejected }
+
+- id: rev19-count-above-the-named-users-is-refused
+  title: A count above the number of distinct users a list of named users holds is 400 invalid_request naming approvals_needed, on a policy and on a rule, and a count the list can meet is accepted
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.requirements, approvals.quorum]
+  serves_policy_subject_type: organization
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:q4:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - name: three approvals of two named users
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:q4:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: 'user_a_${uniq}' }, { user: 'user_b_${uniq}' }]
+            approvals_needed: 3
+      expect:
+        status: 400
+        problem: invalid_request
+        body:
+          - { path: member, equals: config.approvals_needed }
+    - name: a user listed twice is one user
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:q4:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: 'user_a_${uniq}' }, { user: 'user_a_${uniq}' }]
+            approvals_needed: 2
+      expect:
+        status: 400
+        problem: invalid_request
+    - name: two approvals of a rule's two named users and a count of three
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:q4:${uniq}'] }
+          config:
+            mode: ask
+            rules:
+              - when: [{ fact: amount, op: gt, value: 5000 }]
+                then: ask
+                approvers: [{ user: 'user_a_${uniq}' }, { user: 'user_b_${uniq}' }]
+                approvals_needed: 3
+      expect:
+        status: 400
+        problem: invalid_request
+    - name: two approvals of two named users is accepted
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:q4:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: 'user_a_${uniq}' }, { user: 'user_b_${uniq}' }]
+            approvals_needed: 2
+      expect: { status: 201 }
+
+- id: rev19-role-approvers-count-is-not-checked-at-write-time
+  title: A count on a role's approvers is accepted whatever the role holds, and the first holder's approve leaves the requirement unmet, the same holder refused a second time
+  tags: [hosted]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.requirements, approvals.quorum]
+  serves_policy_subject_type: organization
+  needs: [admin, creator_user]
+  fixtures: [admin_role]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:q5:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: ten of the holders of a role is accepted, since who holds a role changes
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:q5:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ role: '${admin_role}' }]
+            approvals_needed: 10
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call opens an approval whose one requirement lists the role and needs ten
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:q5:${uniq}', arguments: { n: 'role ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 1 }
+          - { path: data.requirements.0.needed, equals: 10 }
+          - { path: data.requirements.0.met, equals: false }
+    - name: a holder of the role approves, and the requirement stays unmet
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+          - { path: data.requirements.0.met, equals: false }
+          - { path: data.requirements.0.approvals, length: 1 }
+    - name: the same holder is not eligible a second time
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 403, problem: not_eligible }
+
+# Two of a role, with two principals that hold it: the administrator and the user of the approver-surface token (an
+# administrator, and the creator user, as `--approver-surface-token` documents). The count is 2 and no roster is read.
+- id: rev19-two-of-a-role-met-by-two-distinct-holders
+  title: Two of a role's holders meet a count of two, a second approve from the same holder is refused, and a holder's reject after another's partial approve rejects the approval
+  tags: [hosted]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.requirements, approvals.quorum]
+  serves_policy_subject_type: organization
+  self_approval_from_approver_surface: true
+  needs: [admin, creator_user, approver_surface_token]
+  fixtures: [admin_role]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:q6:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: two of the holders of the administrator role
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:q6:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ role: '${admin_role}' }]
+            approvals_needed: 2
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a first call opens an approval whose requirement needs two
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:q6:${uniq}', arguments: { n: 'role met ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 1 }
+          - { path: data.requirements.0.needed, equals: 2 }
+    - name: the first holder approves, and the requirement stays unmet
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+          - { path: data.requirements.0.met, equals: false }
+          - { path: data.requirements.0.approvals, length: 1 }
+    - name: the same holder is not eligible a second time
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: a second, distinct holder meets the requirement and approves the approval
+      as: approver_surface_token
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: approved }
+          - { path: data.requirements.0.met, equals: true }
+          - { path: data.requirements.0.approvals, length: 2 }
+    - name: a second call opens a second approval under the same policy
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:q6:${uniq}', arguments: { n: 'role rejected ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200 }
+      save: { second_id: data.approval.id, second_digest: data.action_digest }
+    - name: one holder approves, and the requirement is still unmet
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${second_id}/approve
+        body: { expected_action_digest: '${second_digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+          - { path: data.requirements.0.met, equals: false }
+    - name: another eligible holder rejects, and the approval is rejected whatever was met
+      as: approver_surface_token
+      request:
+        method: POST
+        path: /v1/approvals/${second_id}/deny
+        body: { expected_action_digest: '${second_digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: rejected }

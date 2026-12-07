@@ -107,7 +107,10 @@ export class MockIssuer {
       if (skip.expiry !== true && claims.exp * 1000 <= now.getTime()) return 'invalid_token';
       if (checkAudience && claims.aud !== aud) return 'wrong_audience';
       if (!isPrincipalKind(claims.principal_kind)) return 'invalid_token';
-      return {
+      // Typed as Principal, not returned bare: against the `Principal | TokenFailure`
+      // return type, typescript-eslint 8.74 resolves `sub` to the deprecated
+      // String.prototype.sub of the string union.
+      const principal: Principal = {
         sub: claims.sub,
         org: claims.org ?? '',
         hasOrg: typeof claims.org === 'string' && claims.org !== '',
@@ -118,6 +121,7 @@ export class MockIssuer {
         entitlementsClaimed: Array.isArray(claims.entitlements),
         ...(typeof claims.client_id === 'string' ? { clientId: claims.client_id } : {}),
       };
+      return principal;
     } catch {
       return 'invalid_token';
     }

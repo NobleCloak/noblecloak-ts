@@ -101,6 +101,37 @@ describe('the requirements block of an approval request', () => {
     expect(text).toContain('1 of 1 met');
   });
 
+  it('labels the answers of a partly met requirement "Approved by", not "Met by"', () => {
+    const answer = (basis: 'listed' | 'break_glass') => ({
+      by: { id: 'u-lee', kind: 'user' as const, display_name: 'A. Lee' },
+      at: '2026-10-05T12:30:00Z',
+      basis,
+    });
+    show([wire({ needed: 2, approvals: [answer('listed')] })]);
+    expect(document.body.textContent).toContain('Approved by A. Lee (u-lee)');
+    expect(document.body.textContent).not.toContain('Met by');
+    cleanup();
+    show([wire({ needed: 2, approvals: [answer('break_glass')] })]);
+    expect(document.body.textContent).toContain(
+      'Approved by A. Lee (u-lee) (administrator override)'
+    );
+    expect(document.body.textContent).not.toContain('Met by');
+  });
+
+  it('shows "only N eligible" next to the count when the read carries eligible_count, zero included', () => {
+    show([wire({ needed: 2, eligible_count: 1 })]);
+    expect(document.body.textContent).toContain('2 approvals needed');
+    expect(document.body.textContent).toContain('only 1 eligible');
+    cleanup();
+    show([wire({ needed: 2, eligible_count: 0 })]);
+    expect(document.body.textContent).toContain('only 0 eligible');
+  });
+
+  it('shows no eligibility note without eligible_count', () => {
+    show([wire({ needed: 2 })]);
+    expect(document.body.textContent).not.toContain('eligible');
+  });
+
   it.each([undefined, [], 'nope', [null, 4, { id: 'x' }], {}])(
     'shows no requirements block when the member is %j',
     (requirements) => {
@@ -134,6 +165,17 @@ describe('requirementsOf', () => {
     const [view] = requirementsOf({ requirements: [odd] as unknown as Wire[] }) ?? [];
     expect(view).toMatchObject({ needed: 1, approvers: [{ kind: 'user', id: 'u' }] });
     expect(view?.approvals).toEqual([{ by: { id: 'u' }, at: '', basis: '' }]);
+  });
+
+  it('reads eligible_count only as a whole number of at least 0', () => {
+    for (const bad of [-1, 1.5, '2', null]) {
+      const [view] =
+        requirementsOf({ requirements: [wire({ eligible_count: bad as never })] }) ?? [];
+      expect(view).toBeDefined();
+      expect(view?.eligibleCount).toBeUndefined();
+    }
+    const [zero] = requirementsOf({ requirements: [wire({ eligible_count: 0 })] }) ?? [];
+    expect(zero?.eligibleCount).toBe(0);
   });
 
   it('is undefined for an entry whose met is not a boolean', () => {

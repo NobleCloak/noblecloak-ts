@@ -70,6 +70,7 @@ export {
   newCondition,
   newRule,
   opsFor,
+  readApprovalsNeeded,
   readApprovers,
   readExclude,
   readRules,
@@ -80,6 +81,7 @@ export {
   withFact,
   withOp,
   withOutcome,
+  withRuleApprovalsNeeded,
 } from './permissions-rules.js';
 export type {
   FactCatalog,

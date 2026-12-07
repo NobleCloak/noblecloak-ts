@@ -20,7 +20,7 @@ It talks to the NobleCloak module API and needs nothing else of the server.
 ## Contract revision
 
 Approvals and Action status are built for **revision 8 of the module API contract**; the package's tests run against
-the mock server of this repository's `packages/spec`, which implements revision 18. Four things need a service of
+the mock server of this repository's `packages/spec`, which implements revision 19. Four things need a service of
 revision 6 or later: the stream's `approver=me` filter, the recently decided view (`state` as a set and
 `order=resolved_at`), approving several requests at once, and the names, `requester` and `arguments_state` an
 approval carries. Revision 8 adds the scope a person's token needs to resolve (`Capabilities.user_resolve_scope`,
@@ -178,9 +178,13 @@ To read the request yourself (for example to act on its status), pass the hook's
   `resolution_history`. A field the service does not send is absent, and the component leaves it out.
 - On a service that lists `approvals.requirements`, `request.approval.requirements` says what must be met before the
   request is approved. The detail lists each requirement ("1 of 2 met"): who may satisfy it (a role by its key, a user
-  by id, or the organisation's administrators when none is named), whether it is met, and who met it, an
-  administrator's override marked as such. Without the member, or with one the module cannot read, the detail shows no
-  requirements block. `requirementsOf(approval)` is the same reading without React.
+  by id, or the organisation's administrators when none is named), whether it is met, and who approved it ("Met by"
+  once it is met, "Approved by" while it is not, as with 1 of 2 approvals), an administrator's override marked as such.
+  A requirement that needs more than one approval (revision 19) says "N
+  approvals needed", and "only N eligible" when the read carries `eligible_count` (the service's note that fewer
+  principals could still answer than the answers outstanding; the request stays open). Without the member, or with one
+  the module cannot read, the detail shows no requirements block. `requirementsOf(approval)` is the same reading
+  without React; `eligibleCount` on a view is present only for a whole number of at least 0.
 - `request.arguments` is present only when the service sends the call to this person
   (`approval.arguments_state`); otherwise the component shows the digest and says the call is not shown.
 - `<ApprovalRequest />` takes either `id` with the `useApprovalRequest` options, or `request` (a hook result), plus `className`, `labels` and `onSignIn`, as `<Approvals />` does. It is
@@ -603,6 +607,15 @@ export function PolicyTable({ getToken }: { getToken: () => Promise<string> }) {
   fixed. A rules member the editor cannot read is left exactly
   as it is. `usePolicyEditor` returns `setRules`, `setApprovers` and `setExclude`; `checkRules` and the other helpers
   of `permissions-rules` are the same reading without React.
+- **Approvals needed** (revision 19). Where `config_members` also lists `approvals_needed`, the editor shows a whole
+  number from 1 to 10 (1 is the default and is left out of the policy) for the policy, under "Approvals needed", and
+  for every rule that asks, beside that rule's approvers; a rule's sentence then ends ", 2 approvals needed" when the
+  rule names approvers of its own and the count is above 1. A rule's count applies only when the rule names approvers of its own, and the editor warns, without
+  blocking, when it names none. A rule that stops asking drops its count with its approvers. A count outside 1 to 10 is
+  marked once a save is refused and nothing is sent; the service's own refusal (for example a count above the number of
+  distinct named users) is shown beside the count it names. A count the editor cannot read is left as it is.
+  `usePolicyEditor` returns `setApprovalsNeeded(count)` for the policy's count; a rule's count is set with
+  `withRuleApprovalsNeeded` and `setRules`.
 - **Approval routing.** Where `policy_forms` lists `approval_routing`, `Permissions` shows the organisation's break-glass
   setting (on unless a published `approval_routing` policy says otherwise). Changing it writes the next draft of
   the published `approval_routing` policy in force and publishes it (or creates and publishes one when none is

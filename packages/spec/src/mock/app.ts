@@ -41,7 +41,14 @@ import {
   tightnessOfMode,
 } from './proposal.js';
 import type { Proposal, ProposalsServed, Refusal, RowKind } from './proposal.js';
-import { approversInForce, pathSegments, readFacts, refusedCondition, walkRules } from './rules.js';
+import {
+  approversInForce,
+  namedUsersOnly,
+  pathSegments,
+  readFacts,
+  refusedCondition,
+  walkRules,
+} from './rules.js';
 import type {
   Approver,
   ApproverRef,
@@ -118,6 +125,12 @@ export interface MockOptions {
    * the contract (`baseline`, `tightening`, `role`; `tool_grants`).
    */
   readonly proposals?: ProposalsServed;
+  /**
+   * Rev 19: whether the mock serves `approvals.quorum` (`approvals_needed`) where it serves `approvals.requirements`.
+   * `false` starts it as a rev 16 to 18 deployment: the member is refused 422 `unsupported_policy_form`, every
+   * requirement it keeps has `needed` 1, and the feature is not advertised. Absent: served.
+   */
+  readonly quorum?: boolean;
   /**
    * The continuation deliveries the mock serves, advertised as `continuation_deliveries`. A continuation
    * whose delivery is not listed is 400 `invalid_continuation`. Absent: all three, and nothing advertised.
@@ -505,6 +518,8 @@ const TOOLS_FACTS_FEATURE = 'tools.facts';
 const POLICY_RULES_FEATURE = 'policies.rules';
 /** Rev 16: the feature that says a deployment enforces approvers, serves `approval_routing` and sets requirements. */
 const APPROVAL_REQUIREMENTS_FEATURE = 'approvals.requirements';
+/** Rev 19: the feature that says a deployment enforces `approvals_needed`: a requirement met by that many distinct approvers. */
+const APPROVAL_QUORUM_FEATURE = 'approvals.quorum';
 
 /**
  * The `tool_invocation` forms the mock enforces (rev 11, `Capabilities.policy_forms`): every mode but the
@@ -524,6 +539,7 @@ const POLICY_FORMS = {
       'rules',
       'approvers',
       'exclude',
+      'approvals_needed',
     ],
   },
   approval_routing: { config_members: ['org_admin_break_glass'] },
@@ -531,6 +547,8 @@ const POLICY_FORMS = {
 
 /** Rev 16: the members of `ToolInvocationConfig` served only under `approvals.requirements`. */
 const REQUIREMENT_MEMBERS: readonly string[] = ['approvers', 'exclude'];
+/** Rev 19: the member of `ToolInvocationConfig` (and of a rule) served only under `approvals.quorum`. */
+const QUORUM_MEMBER = 'approvals_needed';
 
 /** The families that only a hosted deployment serves. */
 const HOSTED_ONLY_FAMILIES: readonly Family[] = ['records.checkpoints', 'evidence'];
@@ -576,12 +594,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const rulesServed = (): boolean => config.deployment === 'hosted' && served.has('policies');
   /** Rev 16: `approvals.requirements` is served where rules are and the mock serves approvals too. */
   const requirementsServed = (): boolean => rulesServed() && served.has('approvals');
+  /** Rev 19: `approvals.quorum` is served where requirements are, unless `MockOptions.quorum` is `false`. */
+  const quorumServed = (): boolean => requirementsServed() && options.quorum !== false;
   /** Rev 16: the policy forms the mock advertises: without approvals, no requirement members and no routing kind. */
   const policyForms = (): Obj => {
     const toolInvocation = {
       ...POLICY_FORMS.tool_invocation,
       config_members: POLICY_FORMS.tool_invocation.config_members.filter(
-        (member) => requirementsServed() || !REQUIREMENT_MEMBERS.includes(member)
+        (member) =>
+          (requirementsServed() || !REQUIREMENT_MEMBERS.includes(member)) &&
+          (quorumServed() || member !== QUORUM_MEMBER)
       ),
       ...(options.restrictPolicyTargets === true ? { targets_all: false } : {}),
     };
@@ -1322,6 +1344,26 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return undefined;
   };
   /**
+   * Rev 19: `ApprovalRequirement.eligible_count` of `r`: how many principals could still answer it, when the mock can
+   * resolve them and they are fewer than the answers it still needs. The mock resolves the holders of a list of
+   * named users only (it keeps no roster of a role's holders): the users listed, less the requester when `exclude`
+   * holds it and less those who answered. A met requirement, an approval that is no longer pending, a list with a
+   * role or none, and a deployment without `approvals.quorum` carry none. Administrators under break-glass are not counted:
+   * the count is of the holders the requirement lists.
+   */
+  const eligibleCountOf = (o: Obligation, r: Requirement): number | undefined => {
+    if (!quorumServed() || o.state !== 'pending' || r.met || r.approvers.length === 0)
+      return undefined;
+    const holders = new Set<string>();
+    for (const a of r.approvers) {
+      if (!('user' in a)) return undefined;
+      holders.add(a.user);
+    }
+    if (r.exclude.includes('requester')) holders.delete(o.creatorSub);
+    for (const answered of r.approvals) holders.delete(answered.by.id);
+    return holders.size < r.needed - r.approvals.length ? holders.size : undefined;
+  };
+  /**
    * Whether `reader` is a principal the mock would accept as an approver of `o` while it is pending: a
    * user, not its creator unless the token was issued to the approver surface, and not the organisation's
    * `member`. With `withBreaks` the two defects that let a service principal or the creator resolve apply,
@@ -1334,12 +1376,28 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       o.requirements.some((r) => eligibleFor(reader, o, r) !== undefined));
   /**
    * Rev 16: whether `reader` may approve or reject `o` now: eligible as `isEligible` says and, on an approval with
-   * requirements, for at least one that is unmet.
+   * requirements, for at least one that is unmet (rev 19: and that it has not answered, see `answerable`).
    */
   const mayResolveNow = (reader: Principal, o: Obligation, withBreaks = false): boolean =>
     baseEligible(reader, o, withBreaks) &&
     (o.requirements === undefined ||
-      o.requirements.some((r) => !r.met && eligibleFor(reader, o, r) !== undefined));
+      o.requirements.some((r) => answerable(reader, o, r) !== undefined));
+  /**
+   * Rev 19: how `reader` may answer the unmet requirement `r` now, or undefined when it is met, when `reader` is not
+   * eligible for it (`eligibleFor`), or when `reader` has answered it already: an answer is one principal's, so a
+   * principal is not eligible twice for one requirement, for approve or for reject. The defect
+   * `quorum_same_approver_counts_twice` forgets the answers, so a second approve of the same principal counts.
+   */
+  const answerable = (
+    reader: Principal,
+    o: Obligation,
+    r: Requirement
+  ): 'listed' | 'break_glass' | undefined =>
+    r.met ||
+    (r.approvals.some((a) => a.by.id === reader.sub) &&
+      !broken('quorum_same_approver_counts_twice'))
+      ? undefined
+      : eligibleFor(reader, o, r);
   /** The rules of eligibility before rev 16's requirements (see `isEligible`). */
   const baseEligible = (reader: Principal, o: Obligation, withBreaks = false): boolean =>
     (reader.kind !== 'service' || (withBreaks && broken('allow_service_resolve'))) &&
@@ -1592,11 +1650,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         )
       : undefined;
 
-  /** Rev 16: what makes two requirements one: their approver entries in force and their `exclude`, in any order. */
-  const requirementKey = (r: Pick<Requirement, 'approvers' | 'exclude'>): string =>
+  /**
+   * Rev 16: what makes two requirements one: their approver entries in force and their `exclude`, in any order, and
+   * (rev 19) their `needed`.
+   */
+  const requirementKey = (r: Pick<Requirement, 'approvers' | 'exclude' | 'needed'>): string =>
     jcs({
       approvers: r.approvers.map((a) => jcs(a as unknown as JsonValue)).sort(),
       exclude: [...r.exclude].sort(),
+      needed: r.needed,
     });
   /**
    * Rev 16: the requirements of `wanted` (what a call sets) that `o` carries none like (by `requirementKey`), each
@@ -2185,11 +2247,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     // Rev 16: the requirements, on every representation to every reader who sees the approval, with each approval
     // that counts toward one naming its approver.
     if (o.requirements !== undefined && requirementsServed())
-      out.requirements = o.requirements.map((r) => ({
-        ...r,
-        policies: r.policies.map((policy) => ({ ...policy })),
-        approvals: r.approvals.map((a) => ({ ...a, by: refOf(a.by.id, a.by.kind) })),
-      }));
+      out.requirements = o.requirements.map((r) => {
+        const eligibleCount = eligibleCountOf(o, r);
+        return {
+          ...r,
+          policies: r.policies.map((policy) => ({ ...policy })),
+          approvals: r.approvals.map((a) => ({ ...a, by: refOf(a.by.id, a.by.kind) })),
+          ...(eligibleCount === undefined ? {} : { eligible_count: eligibleCount }),
+        };
+      });
     if (o.agentId !== undefined)
       out.agent = {
         id: o.agentId,
@@ -2655,7 +2721,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     // The defect approves the whole approval on the first approve.
     if (o.requirements !== undefined && resolution === 'approved') {
       for (const r of o.requirements) {
-        const basis = r.met ? undefined : eligibleFor(p, o, r);
+        const basis = answerable(p, o, r);
         if (basis === undefined) continue;
         r.approvals.push({ by: { id: p.sub, kind: p.kind }, at: at.toISOString(), basis });
         r.met = r.approvals.length >= r.needed;
@@ -3313,6 +3379,44 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           `${at}config.rules`
         );
     }
+    if (!quorumServed()) {
+      if (config[QUORUM_MEMBER] !== undefined)
+        return unsupportedForm(
+          c,
+          `${at}config.${QUORUM_MEMBER}`,
+          'this deployment does not count the approvals of a requirement.'
+        );
+      const ruleWithCount = rules.findIndex((rule) => rule[QUORUM_MEMBER] !== undefined);
+      if (ruleWithCount >= 0)
+        return unsupportedForm(
+          c,
+          `${at}config.rules[${String(ruleWithCount)}].${QUORUM_MEMBER}`,
+          'this deployment does not count the approvals of a requirement.',
+          `${at}config.rules`
+        );
+    } else {
+      // Rev 19: a count no list of named users can meet is refused when it is written; any other list only when an
+      // approval opens (as `eligible_count`), since roles and conditions change who is on it.
+      // A rule's count without approvers of its own is never used (the count goes with the approvers), so it has no
+      // list to be checked against.
+      const tooMany = (path: string, owner: Obj): Response | undefined => {
+        const needed = owner[QUORUM_MEMBER];
+        const named = namedUsersOnly(owner.approvers as readonly Approver[] | undefined);
+        if (typeof needed !== 'number' || named === undefined || needed <= named) return undefined;
+        return problem(
+          c,
+          400,
+          'invalid_request',
+          `${path}.${QUORUM_MEMBER}: ${String(needed)} approvals are needed but the approvers name ${String(named)} distinct users.`,
+          { member: `${path}.${QUORUM_MEMBER}` }
+        );
+      };
+      const refused = broken('quorum_write_unchecked')
+        ? undefined
+        : (tooMany(`${at}config`, config) ??
+          rules.map((rule, i) => tooMany(`${at}config.rules[${String(i)}]`, rule)).find(Boolean));
+      if (refused !== undefined) return refused;
+    }
     const refs = targetRefs(body.targets);
     const org = principalOf(c).org;
     const tools = refs.map((ref) =>
@@ -3913,13 +4017,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     ...(walk.missing_facts === undefined ? {} : { missing_facts: [...walk.missing_facts] }),
   });
   /** Rev 16: the members of a `tool_invocation` config that make its policy rule-bearing. */
-  const RULE_BEARING: readonly string[] = ['rules', 'approvers', 'exclude'];
+  const RULE_BEARING: readonly string[] = ['rules', 'approvers', 'exclude', QUORUM_MEMBER];
 
   /**
    * Rev 16: the requirements of an approval opened by `contributing` (the policies whose result asked, each once):
    * one per policy, its approver entries in force (those its walk names, see `WalkResult.approvers`, else the
-   * policy's, keeping those whose `when` holds) and its `exclude`. Two with the same entries and `exclude` are one
-   * requirement listing both policies.
+   * policy's, keeping those whose `when` holds), its `exclude` and (rev 19, where `approvals.quorum` is served) its
+   * count: the one that goes with the approvers in force (`WalkResult.needed`), else the policy's `approvals_needed`,
+   * else 1. Two with the same entries, `exclude` and count are one requirement listing both policies. The defect
+   * `quorum_count_ignored` writes every requirement with `needed` 1.
    */
   const requirementsOf = (
     contributing: readonly { id: string; version: PolicyVersion; walk: WalkResult }[],
@@ -3934,7 +4040,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         facts
       );
       const exclude = Array.isArray(config.exclude) ? config.exclude.map(String).sort() : [];
-      const key = requirementKey({ approvers, exclude });
+      const needed =
+        quorumServed() && !broken('quorum_count_ignored')
+          ? (entry.walk.needed ?? Number(config.approvals_needed ?? 1))
+          : 1;
+      const key = requirementKey({ approvers, exclude, needed });
       const ref = { id: entry.id, version: entry.version.version };
       const same = byKey.get(key);
       if (same !== undefined) {
@@ -3946,7 +4056,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         policies: [ref],
         approvers,
         exclude,
-        needed: 1,
+        needed,
         met: false,
         approvals: [],
       };
@@ -5722,6 +5832,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       TOOLS_FACTS_FEATURE,
       ...(rulesServed() ? [POLICY_RULES_FEATURE] : []),
       ...(requirementsServed() ? [APPROVAL_REQUIREMENTS_FEATURE] : []),
+      // Rev 19: and a requirement met by that many distinct approvers, where it keeps requirements.
+      ...(quorumServed() ? [APPROVAL_QUORUM_FEATURE] : []),
     ];
     return ok(c, {
       deployment: config.deployment,

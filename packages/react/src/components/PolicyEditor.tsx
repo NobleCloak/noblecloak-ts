@@ -87,7 +87,7 @@ const SUBJECT_TYPES = ['role', 'organization', 'user', 'agent', 'service', 'grou
  * The editor of one policy: its versions (draft or published, and who wrote each), and a working copy of the pending
  * draft (or of the published version) with its name, description, subjects, tools and mode; `on_deny`, approver groups
  * and expiry only for a mode that takes them, and, where the service lists the members in
- * `policy_forms.tool_invocation.config_members`, Rules, Approvers and Exclusions (see `RulesSections`). Save writes the draft; Publish publishes the draft it loaded or saved,
+ * `policy_forms.tool_invocation.config_members`, Rules, Approvers, Approvals needed and Exclusions (see `RulesSections`). Save writes the draft; Publish publishes the draft it loaded or saved,
  * where publishing is offered. A refusal from the service is shown next to the member it names, verbatim, and the
  * draft is kept.
  */
@@ -180,8 +180,14 @@ function EditorView({
   // The rev 16 sections, each only where the service lists its member. A refusal that names one of their rows is
   // shown at that row, so it is not repeated at the top.
   const sections = ruleSectionsOf(controller);
-  const ruleRefusal =
-    sections.rules || sections.approvers || sections.exclude ? refusalOf(editor.error) : undefined;
+  const anySection =
+    sections.rules || sections.approvers || sections.exclude || sections.approvalsNeeded;
+  const ruleRefusal = anySection
+    ? refusalOf(editor.error, {
+        policy: sections.approvalsNeeded,
+        rule: sections.rules && sections.approvalsNeeded,
+      })
+    : undefined;
   const rulesPresent = sections.rules && readRules(config).state !== 'absent';
   const showProblems =
     editor.error?.kind === 'precondition' && editor.error.code === 'rules_invalid';
@@ -533,8 +539,7 @@ function EditorView({
           </fieldset>
         ) : null}
 
-        {working === undefined ||
-        !(sections.rules || sections.approvers || sections.exclude) ? null : (
+        {working === undefined || !anySection ? null : (
           <RulesSections
             controller={controller}
             editor={editor}

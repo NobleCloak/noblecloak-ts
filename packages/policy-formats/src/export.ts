@@ -137,6 +137,7 @@ export function approvalSettingsLossy(
     ['on_deny', 'noblecloak_on_deny'],
     ['expires_after', 'noblecloak_expires_after'],
     ['approver_groups', 'noblecloak_approver_groups'],
+    ['approvals_needed', 'noblecloak_approvals_needed'],
   ] as const) {
     if (config[member] !== undefined)
       entries.push({

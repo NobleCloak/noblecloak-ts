@@ -5,6 +5,7 @@ import type {
   CardDegradation,
   CardInput,
   CardPrincipal,
+  CardRequirement,
   CardResolveAction,
 } from './model.js';
 import { isResolveAction } from './model.js';
@@ -68,10 +69,39 @@ export function factRows(card: ApprovalCard): FactRow[] {
 }
 
 /**
+ * What a requirement adds after its state, in one pair of brackets: the quorum progress ("1 of 2 approvals": the
+ * approvals the read records over `needed`, which may include one the service does not count; a rejection is not
+ * recorded there) when it needs more than one approval, "administrator override" when a recorded approval has the
+ * `break_glass` basis, and "only 1 eligible" when the read carries `eligible_count`. Empty when none applies.
+ */
+function requirementNotes(requirement: CardRequirement): string {
+  const notes: string[] = [];
+  if (requirement.needed !== undefined && requirement.needed > 1) {
+    notes.push(
+      fill(CARD_TEXT.requirementProgress, {
+        k: String(requirement.approvals?.length ?? 0),
+        n: String(requirement.needed),
+      })
+    );
+  }
+  if (requirement.approvals?.some((approval) => approval.basis === 'break_glass') === true) {
+    notes.push(CARD_TEXT.requirementBreakGlass);
+  }
+  if (requirement.eligibleCount !== undefined) {
+    notes.push(fill(CARD_TEXT.requirementEligible, { count: String(requirement.eligibleCount) }));
+  }
+  return notes.length === 0
+    ? ''
+    : fill(CARD_TEXT.requirementNotes, { notes: notes.join(CARD_TEXT.requirementNotesJoin) });
+}
+
+/**
  * The requirements of the approval on one line, "1 of 2 met — finance: met by Dana (u-dana); legal: pending",
  * or `undefined` when the card has only the synthetic requirement (the read carried no `requirements`). A
  * requirement is labelled by its approver entries, or "Administrators" when it has none. A requirement that is
- * not met reads "pending" while the approval is pending and "not met" once it is not.
+ * not met reads "pending" while the approval is pending and "not met" once it is not. A requirement that needs
+ * more than one approval, holds a `break_glass` approval, or carries `eligible_count` ends in brackets saying so:
+ * "legal: pending (1 of 2 approvals, only 1 eligible)".
  */
 export function requirementsLine(card: ApprovalCard): string | undefined {
   const { requirements } = card.status;
@@ -82,11 +112,14 @@ export function requirementsLine(card: ApprovalCard): string | undefined {
       requirement.approvers === undefined || requirement.approvers.length === 0
         ? CARD_TEXT.requirementAdmins
         : requirement.approvers.join(', ');
+    const notes = requirementNotes(requirement);
     if (requirement.state === 'approved') {
       const by = requirement.decidedBy?.text;
-      return by === undefined ? label : fill(CARD_TEXT.requirementMetBy, { label, by });
+      return (by === undefined ? label : fill(CARD_TEXT.requirementMetBy, { label, by })) + notes;
     }
-    return fill(pending ? CARD_TEXT.requirementPending : CARD_TEXT.requirementNotMet, { label });
+    return (
+      fill(pending ? CARD_TEXT.requirementPending : CARD_TEXT.requirementNotMet, { label }) + notes
+    );
   });
   const met = requirements.filter((requirement) => requirement.state === 'approved').length;
   const head = fill(CARD_TEXT.requirementsMet, {

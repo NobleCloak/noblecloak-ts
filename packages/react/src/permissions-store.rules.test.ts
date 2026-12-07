@@ -168,6 +168,71 @@ describe('the editor actions for rules, approvers and exclude', () => {
     expect(editor.getSnapshot().dirty).toBe(false);
   });
 
+  it('sets the policy approvals_needed, and removes it for none or 1, the default', async () => {
+    const { editor } = await withEditor();
+    editor.setApprovalsNeeded(3);
+    expect(config(editor)).toEqual({ mode: 'ask', approvals_needed: 3 });
+    expect(editor.getSnapshot().dirty).toBe(true);
+    editor.setApprovalsNeeded(1);
+    expect(config(editor)).toEqual({ mode: 'ask' });
+    expect(editor.getSnapshot().dirty).toBe(false);
+    editor.setApprovalsNeeded(2);
+    editor.setApprovalsNeeded(undefined);
+    expect(config(editor)).toEqual({ mode: 'ask' });
+  });
+
+  it('saves approvals_needed on the policy and on a rule, and reads both back from the service', async () => {
+    const rec = recorder(inProcessFetch(h.mock));
+    const { editor, id, store } = await withEditor(rec);
+    const asking: PolicyRule = {
+      when: [{ fact: 'amount', op: 'gt', value: 1 }],
+      then: 'ask',
+      approvers: [{ role: 'finance' }],
+      approvals_needed: 2,
+    };
+    editor.setRules([asking]);
+    editor.setApprovers([{ role: 'ops' }]);
+    editor.setApprovalsNeeded(3);
+    expect((await editor.save()).ok).toBe(true);
+    expect(puts(rec).at(-1)?.body).toMatchObject({
+      config: { rules: [asking], approvers: [{ role: 'ops' }], approvals_needed: 3 },
+    });
+    const again = store.editor(id);
+    const stop = again.subscribe(() => undefined);
+    await untilState(again, (x) => x.status === 'ready');
+    expect(config(again)).toMatchObject({ rules: [asking], approvals_needed: 3 });
+    stop();
+  });
+
+  it('never replaces an approvals_needed it could not read', async () => {
+    const rec = recorder(inProcessFetch(h.mock));
+    const { editor, id } = await withEditor(rec);
+    editor.setApprovalsNeeded(2);
+    expect((await editor.save()).ok).toBe(true);
+    const other = open(
+      (() => {
+        const r = recorder(inProcessFetch(h.mock));
+        r.intercept(async (c, request) => {
+          if (c.method !== 'GET' || !c.path.startsWith(`/v1/policies/${id}`)) return undefined;
+          const text = await (await inProcessFetch(h.mock)(request)).text();
+          return jsonResponse(
+            JSON.parse(text.replaceAll('"approvals_needed":2', '"approvals_needed":"two"'))
+          );
+        });
+        return r;
+      })()
+    );
+    await settled(other.store);
+    const editor2 = other.store.editor(id);
+    const stop = editor2.subscribe(() => undefined);
+    await untilState(editor2, (x) => x.status === 'ready');
+    expect(config(editor2).approvals_needed).toBe('two');
+    editor2.setApprovalsNeeded(5);
+    editor2.setApprovalsNeeded(undefined);
+    expect(config(editor2).approvals_needed).toBe('two');
+    stop();
+  });
+
   it('keeps the rules when the mode changes, and clears the ask members only', async () => {
     const { editor } = await withEditor();
     editor.setCondition('on_deny', 'halt');
