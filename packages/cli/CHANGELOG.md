@@ -1,5 +1,12 @@
 # @noblecloak/cli
 
+## 0.3.1
+
+### Patch Changes
+
+- Updated dependencies [a0c1d1e]
+  - @noblecloak/client@0.16.0
+
 ## 0.3.0
 
 ### Minor Changes
