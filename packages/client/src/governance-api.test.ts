@@ -227,6 +227,28 @@ describe('GovernanceApi getAgent and a problem’s extras', () => {
       });
     }
   });
+
+  it('adv-2: an approval_id on any other problem is not read as approvalId', async () => {
+    const { api } = harness(
+      () =>
+        new Response(
+          JSON.stringify({
+            type: 'https://govern.example.com/problems/rejected_duplicate',
+            status: 409,
+            approval_id: 'ap_other',
+          }),
+          { status: 409, headers: { 'content-type': 'application/problem+json' } }
+        )
+    );
+    const answer = await api.createApproval({
+      action: { tool_ref: 'tool:x', arguments: {} },
+      continuation: { kind: 'mcp_held', delivery: 'held' },
+    });
+    expect(answer).toEqual({
+      ok: false,
+      problem: { status: 409, code: 'rejected_duplicate' },
+    });
+  });
 });
 
 describe('GovernanceApi answers', () => {
