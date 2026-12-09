@@ -191,6 +191,64 @@ describe('GovernanceApi getAgent and a problem’s extras', () => {
       problem: { status: 409, code: 'rejected_duplicate', rejectedApprovalId: 'ap_rejected' },
     });
   });
+
+  const conflict = (extra: Record<string, unknown>): Response =>
+    new Response(
+      JSON.stringify({
+        type: 'https://govern.example.com/problems/continuation_conflict',
+        status: 409,
+        ...extra,
+      }),
+      { status: 409, headers: { 'content-type': 'application/problem+json' } }
+    );
+
+  it('a 409 continuation_conflict exposes the open approval as approvalId', async () => {
+    const { api } = harness(() => conflict({ approval_id: 'ap_open' }));
+    const answer = await api.createApproval({
+      action: { tool_ref: 'tool:x', arguments: {} },
+      continuation: { kind: 'mcp_held', delivery: 'held' },
+    });
+    expect(answer).toEqual({
+      ok: false,
+      problem: { status: 409, code: 'continuation_conflict', approvalId: 'ap_open' },
+    });
+  });
+
+  it('a 409 continuation_conflict without the member has no approvalId, and a non-string member is ignored', async () => {
+    for (const extra of [{}, { approval_id: 7 }]) {
+      const { api } = harness(() => conflict(extra));
+      const answer = await api.createApproval({
+        action: { tool_ref: 'tool:x', arguments: {} },
+        continuation: { kind: 'mcp_held', delivery: 'held' },
+      });
+      expect(answer).toEqual({
+        ok: false,
+        problem: { status: 409, code: 'continuation_conflict' },
+      });
+    }
+  });
+
+  it('adv-2: an approval_id on any other problem is not read as approvalId', async () => {
+    const { api } = harness(
+      () =>
+        new Response(
+          JSON.stringify({
+            type: 'https://govern.example.com/problems/rejected_duplicate',
+            status: 409,
+            approval_id: 'ap_other',
+          }),
+          { status: 409, headers: { 'content-type': 'application/problem+json' } }
+        )
+    );
+    const answer = await api.createApproval({
+      action: { tool_ref: 'tool:x', arguments: {} },
+      continuation: { kind: 'mcp_held', delivery: 'held' },
+    });
+    expect(answer).toEqual({
+      ok: false,
+      problem: { status: 409, code: 'rejected_duplicate' },
+    });
+  });
 });
 
 describe('GovernanceApi answers', () => {

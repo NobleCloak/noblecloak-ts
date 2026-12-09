@@ -132,6 +132,12 @@ export interface MockOptions {
    */
   readonly quorum?: boolean;
   /**
+   * Rev 20: whether the mock serves `continuations.conflict_approval_id`, where it serves approvals. `false` starts it
+   * as a rev 19 deployment: a `continuation_conflict` never carries `approval_id` and the feature is not advertised.
+   * Absent: served.
+   */
+  readonly conflictApprovalId?: boolean;
+  /**
    * The continuation deliveries the mock serves, advertised as `continuation_deliveries`. A continuation
    * whose delivery is not listed is 400 `invalid_continuation`. Absent: all three, and nothing advertised.
    */
@@ -520,6 +526,8 @@ const POLICY_RULES_FEATURE = 'policies.rules';
 const APPROVAL_REQUIREMENTS_FEATURE = 'approvals.requirements';
 /** Rev 19: the feature that says a deployment enforces `approvals_needed`: a requirement met by that many distinct approvers. */
 const APPROVAL_QUORUM_FEATURE = 'approvals.quorum';
+/** Rev 20: the feature that says a `continuation_conflict` names the open approval whose continuation differs (`approval_id`). */
+const CONFLICT_APPROVAL_ID_FEATURE = 'continuations.conflict_approval_id';
 
 /**
  * The `tool_invocation` forms the mock enforces (rev 11, `Capabilities.policy_forms`): every mode but the
@@ -596,6 +604,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const requirementsServed = (): boolean => rulesServed() && served.has('approvals');
   /** Rev 19: `approvals.quorum` is served where requirements are, unless `MockOptions.quorum` is `false`. */
   const quorumServed = (): boolean => requirementsServed() && options.quorum !== false;
+  /** Rev 20: `continuations.conflict_approval_id` is served where approvals are, unless `MockOptions.conflictApprovalId` is `false`. */
+  const conflictApprovalIdServed = (): boolean =>
+    served.has('approvals') && options.conflictApprovalId !== false;
   /** Rev 16: the policy forms the mock advertises: without approvals, no requirement members and no routing kind. */
   const policyForms = (): Obj => {
     const toolInvocation = {
@@ -1728,11 +1739,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           jcs(had as unknown as JsonValue) !== jcs(args.continuation as unknown as JsonValue) &&
           !broken('continuation_multiplicity_ignored')
         ) {
+          // Rev 20: the conflict is with this stored obligation, which its caller reads: the identity is scoped to
+          // the caller's own principal or run, and a principal always reads the approvals it created.
           return problem(
             c,
             409,
             'continuation_conflict',
-            'The open obligation already has a different continuation.'
+            'The open obligation already has a different continuation.',
+            conflictApprovalIdServed() && !broken('conflict_approval_id_omitted')
+              ? { approval_id: existing.id }
+              : {}
           );
         }
         if (!explicit) {
@@ -1950,11 +1966,94 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     );
   };
 
+  /**
+   * Rev 20: the conflict a batch carries before any element is decided, so a refusal stores nothing. Two cases:
+   * two elements that would step up offer different continuations for one identity (the same scope, tool and
+   * argument digest), which names no approval; or an element offers a continuation that differs from the explicit
+   * one of an open obligation already stored for its identity, which names that obligation as `/v1/decisions`
+   * does. Only an element that offers a continuation counts, and one the batch cannot decide (an unknown tool, a
+   * run it may not use) is left to `decide`.
+   */
+  const batchContinuationConflict = async (
+    c: Ctx,
+    items: readonly Obj[]
+  ): Promise<{ approvalId?: string } | undefined> => {
+    if (!served.has('approvals')) return undefined;
+    const seen = new Map<string, string>();
+    const p = principalOf(c);
+    for (const item of items) {
+      const continuation = continuationOf(item);
+      const action = (item.action ?? {}) as Obj;
+      const tool = callableToolOf(c, String(action.tool_ref));
+      if (continuation === undefined || tool === undefined) continue;
+      const actor = isObj(item.actor) ? item.actor : {};
+      const scope = resolveScope(c, actor.run_id);
+      if (scope instanceof Response) continue;
+      const mode = ruledDecision(c, item, tool)?.mode ?? tool.mode;
+      if (mode === 'deny' || mode === 'not_granted' || mode === 'always_allow') continue;
+      // An element `decide` refuses on its own, before it would open anything, is left to it: the batch then gets
+      // the refusal a single decision gets (the continuation guard, the approver surface, the arguments bound).
+      if (
+        guardContinuation(c, continuation) !== undefined ||
+        surfaceMayNotOpen(c) !== undefined ||
+        argumentsTooLarge(c, tool, isObj(action.arguments) ? action.arguments : undefined) !==
+          undefined
+      )
+        continue;
+      const digest = await digestOf(action);
+      const offered = jcs(continuation as unknown as JsonValue);
+      const identity = identityOf(p.org, scope.key, tool.tool_ref, digest, 'decisions');
+      const stored = findOpen(identity);
+      // An element the rejected-duplicate rule denies opens nothing, so it does not step up: `decide` answers it.
+      if (
+        stored === undefined &&
+        subjectToDuplicateRule(p, scope) &&
+        duplicateVerdict(duplicateSetting(p.org).config, identity)?.kind === 'deny'
+      )
+        continue;
+      // An element is checked against the earlier elements of the batch first, then against the stored obligation,
+      // as COO's `assertNoBatchConflict` does: a disagreement with an earlier element names no approval.
+      const key = `${scope.key}|${tool.tool_ref}|${digest}`;
+      const earlier = seen.get(key);
+      if (earlier !== undefined && earlier !== offered) return {};
+      if (
+        stored !== undefined &&
+        (stored as Obligation & { explicit?: boolean }).explicit === true &&
+        jcs(stored.continuation as unknown as JsonValue) !== offered &&
+        !broken('continuation_multiplicity_ignored')
+      ) {
+        return conflictApprovalIdServed() && !broken('conflict_approval_id_omitted')
+          ? { approvalId: stored.id }
+          : {};
+      }
+      seen.set(key, offered);
+    }
+    return undefined;
+  };
+
   app.post('/v1/decisions/batch', async (c) => {
     const parsed = await validatedBody(c);
     if ('response' in parsed) return parsed.response;
     const refusal = batchTooLarge(c, (parsed.body.requests as Obj[]).length, limits.decisions);
     if (refusal !== undefined) return refusal;
+    // Rev 20: a conflict between elements, or with an obligation already stored, refuses the batch whole before any
+    // element is decided: nothing is stored. A conflict between elements names no approval; one with a stored
+    // obligation names it. The defect decides in order instead: earlier elements are stored, a later one conflicts
+    // with the obligation an earlier one has just opened, or with a stored one after the earlier ones committed.
+    if (!broken('batch_conflict_not_prescanned')) {
+      const conflict = await batchContinuationConflict(c, parsed.body.requests as Obj[]);
+      if (conflict !== undefined) {
+        return problem(
+          c,
+          409,
+          'continuation_conflict',
+          conflict.approvalId === undefined
+            ? 'Two elements of the batch offer different continuations for one call.'
+            : 'The open obligation already has a different continuation.',
+          conflict.approvalId === undefined ? {} : { approval_id: conflict.approvalId }
+        );
+      }
+    }
     // In order, so identical elements are one obligation: the first opens or joins it, the rest join it
     // (or are denied with it under the rejected-duplicate rule). The defect opens one per element.
     const decisions: Obj[] = [];
@@ -5834,6 +5933,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(requirementsServed() ? [APPROVAL_REQUIREMENTS_FEATURE] : []),
       // Rev 19: and a requirement met by that many distinct approvers, where it keeps requirements.
       ...(quorumServed() ? [APPROVAL_QUORUM_FEATURE] : []),
+      // Rev 20: and a continuation conflict that names the open approval, wherever it serves approvals.
+      ...(conflictApprovalIdServed() ? [CONFLICT_APPROVAL_ID_FEATURE] : []),
     ];
     return ok(c, {
       deployment: config.deployment,
