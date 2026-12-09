@@ -37,12 +37,7 @@ const make = async (
 }> => {
   const mock = await createMock({ control: true, spec, ...options });
   const tokens = await mock.tokens();
-  const callAs = (
-    token: string,
-    method: string,
-    path: string,
-    body?: unknown
-  ): Promise<Response> =>
+  const callAs = (token: string, method: string, path: string, body?: unknown): Promise<Response> =>
     Promise.resolve(
       mock.app.request(path, {
         method,
