@@ -1993,7 +1993,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (mode === 'deny' || mode === 'not_granted' || mode === 'always_allow') continue;
       const digest = await digestOf(action);
       const offered = jcs(continuation as unknown as JsonValue);
-      const stored = findOpen(identityOf(p.org, scope.key, tool.tool_ref, digest, 'decisions'));
+      const identity = identityOf(p.org, scope.key, tool.tool_ref, digest, 'decisions');
+      const stored = findOpen(identity);
+      // An element the rejected-duplicate rule denies opens nothing, so it does not step up: `decide` answers it.
+      if (
+        stored === undefined &&
+        subjectToDuplicateRule(p, scope) &&
+        duplicateVerdict(duplicateSetting(p.org).config, identity)?.kind === 'deny'
+      )
+        continue;
       if (
         stored !== undefined &&
         (stored as Obligation & { explicit?: boolean }).explicit === true &&

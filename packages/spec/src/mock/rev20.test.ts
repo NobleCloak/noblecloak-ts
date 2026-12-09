@@ -32,23 +32,34 @@ const make = async (
   json: (response: Response) => Promise<Json>;
   decide: (title: string, toolUseId?: string) => Promise<Response>;
   batch: (items: readonly Json[]) => Promise<Response>;
+  callAs: (token: string, method: string, path: string, body?: unknown) => Promise<Response>;
+  tokens: Awaited<ReturnType<Awaited<ReturnType<typeof createMock>>['tokens']>>;
 }> => {
   const mock = await createMock({ control: true, spec, ...options });
   const tokens = await mock.tokens();
-  const call = (method: string, path: string, body?: unknown): Promise<Response> =>
+  const callAs = (
+    token: string,
+    method: string,
+    path: string,
+    body?: unknown
+  ): Promise<Response> =>
     Promise.resolve(
       mock.app.request(path, {
         method,
         headers: {
-          authorization: `Bearer ${tokens.creator_user}`,
+          authorization: `Bearer ${token}`,
           ...(body === undefined ? {} : { 'content-type': 'application/json' }),
         },
         ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       })
     );
+  const call = (method: string, path: string, body?: unknown): Promise<Response> =>
+    callAs(tokens.creator_user, method, path, body);
   const json = async (response: Response): Promise<Json> => (await response.json()) as Json;
   return {
     call,
+    callAs,
+    tokens,
     json,
     decide: (title, toolUseId) => call('POST', '/v1/decisions', item(title, toolUseId)),
     batch: (items) => call('POST', '/v1/decisions/batch', { requests: items }),
@@ -134,5 +145,28 @@ describe('the mock, rev 20', () => {
     expect(await m.json(answer)).toMatchObject({ approval_id: (first.approval as Json).id });
     const again = (await m.json(await m.decide('fresh-before', 't1'))).data as Json;
     expect((again.approval as Json).created).toBe(true);
+  });
+
+  it('adv-1: a batch element the rejected-duplicate rule denies does not step up, so it is no conflict', async () => {
+    const m = await make();
+    const first = (await m.json(await m.decide('denied', 't1'))).data as Json;
+    const id = (first.approval as Json).id as string;
+    const denied = await m.callAs(m.tokens.approver, 'POST', `/v1/approvals/${id}/deny`, {
+      expected_action_digest: first.action_digest,
+    });
+    expect(denied.status).toBe(200);
+    const single = (await m.json(await m.decide('denied', 't2'))).data as Json;
+    expect(single).toMatchObject({ decision: 'deny', reason: 'rejected_duplicate' });
+    const answer = await m.batch([item('denied', 't1'), item('denied', 't2')]);
+    expect(answer.status).toBe(200);
+    const decisions = ((await m.json(answer)).data as Json).decisions as Json[];
+    expect(decisions).toHaveLength(2);
+    for (const d of decisions) {
+      expect(d).toMatchObject({
+        decision: 'deny',
+        reason: 'rejected_duplicate',
+        rejected_approval_id: id,
+      });
+    }
   });
 });
