@@ -170,6 +170,17 @@ describe('the mock, rev 20', () => {
     }
   });
 
+  it('adv-4: an element that disagrees with an earlier element is refused without an approval_id, even if it also conflicts with a stored obligation', async () => {
+    const m = await make();
+    await m.decide('both', 't1');
+    // The second element differs from the stored continuation t1 and from the first element, which offers t1.
+    const answer = await m.batch([item('both', 't1'), item('both', 't2')]);
+    expect(answer.status).toBe(409);
+    const body = await m.json(answer);
+    expect(body.type).toMatch(/continuation_conflict$/);
+    expect(body).not.toHaveProperty('approval_id');
+  });
+
   it('adv-3: a batch element `decide` would refuse on its own is refused as `decide` refuses it, not as a conflict', async () => {
     // (a) A delivery the deployment does not serve: 400 invalid_continuation, as the single decision answers.
     const pull = await make({ deliveries: ['pull'] });

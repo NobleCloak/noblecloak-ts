@@ -2011,6 +2011,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         duplicateVerdict(duplicateSetting(p.org).config, identity)?.kind === 'deny'
       )
         continue;
+      // An element is checked against the earlier elements of the batch first, then against the stored obligation,
+      // as COO's `assertNoBatchConflict` does: a disagreement with an earlier element names no approval.
+      const key = `${scope.key}|${tool.tool_ref}|${digest}`;
+      const earlier = seen.get(key);
+      if (earlier !== undefined && earlier !== offered) return {};
       if (
         stored !== undefined &&
         (stored as Obligation & { explicit?: boolean }).explicit === true &&
@@ -2021,9 +2026,6 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           ? { approvalId: stored.id }
           : {};
       }
-      const key = `${scope.key}|${tool.tool_ref}|${digest}`;
-      const earlier = seen.get(key);
-      if (earlier !== undefined && earlier !== offered) return {};
       seen.set(key, offered);
     }
     return undefined;
