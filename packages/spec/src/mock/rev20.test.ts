@@ -125,4 +125,14 @@ describe('the mock, rev 20', () => {
     expect(answer.status).toBe(409);
     expect(await m.json(answer)).toMatchObject({ approval_id: (first.approval as Json).id });
   });
+
+  it('a batch refused for a stored conflict stores nothing for the elements before it', async () => {
+    const m = await make();
+    const first = (await m.json(await m.decide('stored2', 't1'))).data as Json;
+    const answer = await m.batch([item('fresh-before', 't1'), item('stored2', 't2')]);
+    expect(answer.status).toBe(409);
+    expect(await m.json(answer)).toMatchObject({ approval_id: (first.approval as Json).id });
+    const again = (await m.json(await m.decide('fresh-before', 't1'))).data as Json;
+    expect((again.approval as Json).created).toBe(true);
+  });
 });

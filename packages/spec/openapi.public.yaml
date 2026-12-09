@@ -666,8 +666,10 @@ paths:
         Rev 20: a batch whose elements that would step up offer different continuations for one identity (the
         same principal or run scope, tool and arguments) is refused whole as well, with 409 `continuation_conflict`,
         before any element is decided. Nothing is stored, so that 409 carries no `approval_id`. A batch element
-        that conflicts with an open obligation already stored refuses the batch with the 409 of `/v1/decisions`,
-        which names that obligation's approval where the feature `continuations.conflict_approval_id` is listed.
+        that conflicts with an open obligation already stored refuses the batch whole as well, with the 409 of
+        `/v1/decisions`, which names that obligation's approval where the feature `continuations.conflict_approval_id`
+        is listed. That check also runs before any element is decided, so a refused batch stores nothing: no earlier
+        element has opened an approval.
 
         At most 100 requests: a body above that is a schema violation (400 `invalid_request`). A deployment
         may accept fewer and says so in `limits.decisions_batch_max_items` on `GET /v1/capabilities`; a

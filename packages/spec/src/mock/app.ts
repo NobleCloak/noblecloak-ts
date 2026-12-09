@@ -1967,13 +1967,20 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   };
 
   /**
-   * Rev 20: whether two elements of a batch that would step up offer different continuations for one identity (the
-   * same scope, tool and argument digest). Only an element that offers a continuation counts, and one the batch
-   * cannot decide (an unknown tool, a run it may not use) is left to `decide`.
+   * Rev 20: the conflict a batch carries before any element is decided, so a refusal stores nothing. Two cases:
+   * two elements that would step up offer different continuations for one identity (the same scope, tool and
+   * argument digest), which names no approval; or an element offers a continuation that differs from the explicit
+   * one of an open obligation already stored for its identity, which names that obligation as `/v1/decisions`
+   * does. Only an element that offers a continuation counts, and one the batch cannot decide (an unknown tool, a
+   * run it may not use) is left to `decide`.
    */
-  const batchContinuationConflict = async (c: Ctx, items: readonly Obj[]): Promise<boolean> => {
-    if (!served.has('approvals')) return false;
+  const batchContinuationConflict = async (
+    c: Ctx,
+    items: readonly Obj[]
+  ): Promise<{ approvalId?: string } | undefined> => {
+    if (!served.has('approvals')) return undefined;
     const seen = new Map<string, string>();
+    const p = principalOf(c);
     for (const item of items) {
       const continuation = continuationOf(item);
       const action = (item.action ?? {}) as Obj;
@@ -1984,13 +1991,25 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (scope instanceof Response) continue;
       const mode = ruledDecision(c, item, tool)?.mode ?? tool.mode;
       if (mode === 'deny' || mode === 'not_granted' || mode === 'always_allow') continue;
-      const key = `${scope.key}|${tool.tool_ref}|${await digestOf(action)}`;
+      const digest = await digestOf(action);
       const offered = jcs(continuation as unknown as JsonValue);
+      const stored = findOpen(identityOf(p.org, scope.key, tool.tool_ref, digest, 'decisions'));
+      if (
+        stored !== undefined &&
+        (stored as Obligation & { explicit?: boolean }).explicit === true &&
+        jcs(stored.continuation as unknown as JsonValue) !== offered &&
+        !broken('continuation_multiplicity_ignored')
+      ) {
+        return conflictApprovalIdServed() && !broken('conflict_approval_id_omitted')
+          ? { approvalId: stored.id }
+          : {};
+      }
+      const key = `${scope.key}|${tool.tool_ref}|${digest}`;
       const earlier = seen.get(key);
-      if (earlier !== undefined && earlier !== offered) return true;
+      if (earlier !== undefined && earlier !== offered) return {};
       seen.set(key, offered);
     }
-    return false;
+    return undefined;
   };
 
   app.post('/v1/decisions/batch', async (c) => {
@@ -1998,17 +2017,21 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if ('response' in parsed) return parsed.response;
     const refusal = batchTooLarge(c, (parsed.body.requests as Obj[]).length, limits.decisions);
     if (refusal !== undefined) return refusal;
-    // Rev 20: elements that offer different continuations for one identity refuse the batch whole, before any
-    // element is decided: nothing is stored, so the 409 names no approval. The defect decides in order instead,
-    // and the later element conflicts with the obligation the earlier one has just opened.
+    // Rev 20: a conflict between elements, or with an obligation already stored, refuses the batch whole before any
+    // element is decided: nothing is stored. A conflict between elements names no approval; one with a stored
+    // obligation names it. The defect decides in order instead: earlier elements are stored, a later one conflicts
+    // with the obligation an earlier one has just opened, or with a stored one after the earlier ones committed.
     if (!broken('batch_conflict_not_prescanned')) {
       const conflict = await batchContinuationConflict(c, parsed.body.requests as Obj[]);
-      if (conflict) {
+      if (conflict !== undefined) {
         return problem(
           c,
           409,
           'continuation_conflict',
-          'Two elements of the batch offer different continuations for one call.'
+          conflict.approvalId === undefined
+            ? 'Two elements of the batch offer different continuations for one call.'
+            : 'The open obligation already has a different continuation.',
+          conflict.approvalId === undefined ? {} : { approval_id: conflict.approvalId }
         );
       }
     }

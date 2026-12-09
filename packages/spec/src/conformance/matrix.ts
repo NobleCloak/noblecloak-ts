@@ -1413,7 +1413,7 @@ export const MATRIX: readonly Flip[] = [
     ],
   },
   {
-    // Rev 20: a batch is decided in order, so its in-batch conflict lands on the obligation an earlier element opened and names it.
+    // Rev 20: a batch is decided in order, so its in-batch conflict lands on the obligation an earlier element opened and names it (and a conflict with a stored obligation leaves the earlier elements' approvals open).
     flip: 'batch_conflict_not_prescanned',
     deployment: 'hosted',
     fails: ['rev20-in-batch-conflict-names-no-approval'],
