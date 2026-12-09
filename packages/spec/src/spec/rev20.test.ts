@@ -62,9 +62,13 @@ describe('the conflict texts (rev 20)', () => {
     const batch = flat(paths['/v1/decisions/batch']?.post?.description);
     expect(batch).toContain('is refused whole as well, with 409 `continuation_conflict`');
     expect(batch).toContain('Nothing is stored, so that 409 carries no `approval_id`');
+    expect(batch).toContain('a batch refused for a continuation conflict stores nothing');
+    expect(batch).toContain(
+      'one that disagrees with an earlier element is refused without an `approval_id`, even if it would also conflict with a stored obligation'
+    );
     const conflict = flat(responses.ConflictContinuation?.description);
     expect(conflict).toContain('the stored continuation stays the approval');
-    expect(conflict).toContain('not to a session');
+    expect(conflict).toContain('or to the run `actor.run_id` selects, never to a session');
     expect(flat(responses.ConflictCreateApproval?.description)).toContain(
       '`continuation_conflict`; rev 20, with `approval_id`'
     );
