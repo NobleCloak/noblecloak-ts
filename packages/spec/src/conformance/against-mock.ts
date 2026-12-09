@@ -40,7 +40,7 @@ export interface MockRun {
   /**
    * What a deployment restricts, as the `nc-mock` flags say it (`--approval-arguments-max-bytes`,
    * `--deliveries`, `--restrict-tool-registration`, `--max-body-bytes`, `--resolutions`; `restrictPolicyTargets`, rev 18's
-   * `proposals` and rev 19's `quorum` have no flag). Every run is given the
+   * `proposals`, rev 19's `quorum` and rev 20's `conflictApprovalId` have no flag). Every run is given the
    * administrator's token, as a real run is by `--admin-token`.
    */
   readonly restrictions?: Pick<
@@ -56,6 +56,7 @@ export interface MockRun {
     | 'restrictPolicyTargets'
     | 'proposals'
     | 'quorum'
+    | 'conflictApprovalId'
   >;
   /** Serve every echoed continuation with its object members in reverse order (same value, other bytes). */
   readonly reorderContinuation?: boolean;

@@ -108,7 +108,10 @@ describe('the mock, rev 17', () => {
     for (const deployment of ['hosted', 'edge'] as const) {
       const data = await capabilities({ spec, deployment });
       expect(data.continuation_kinds).toEqual(eight);
-      expect(data.features.filter((f) => f.startsWith('continuations.'))).toEqual([]);
+      // The kind has no feature of its own; the one `continuations.` feature is rev 20's, about a conflict.
+      expect(data.features.filter((f) => f.startsWith('continuations.'))).toEqual([
+        'continuations.conflict_approval_id',
+      ]);
     }
     expect(await capabilities({ spec, advertise: ['runs'] })).not.toHaveProperty(
       'continuation_kinds'

@@ -1,0 +1,128 @@
+/**
+ * The mock's rev 20 behaviour that the conformance scenarios do not read: the feature it advertises (and the option
+ * that turns it off), the member on each route, the batch pre-scan's edges, and a batch element that meets a stored
+ * obligation.
+ */
+import { describe, expect, it } from 'vitest';
+
+import { loadCommittedDocument } from '../spec/testing.js';
+import { createMock } from './app.js';
+import type { MockOptions } from './app.js';
+
+const spec = loadCommittedDocument();
+type Json = Record<string, unknown>;
+const FEATURE = 'continuations.conflict_approval_id';
+const TOOL = 'mcp:tracker:create_issue';
+
+const retry = (toolUseId: string): Json => ({
+  kind: 'claude_agent_sdk',
+  delivery: 'pull',
+  correlation: { session_id: 's1', tool_use_id: toolUseId, mode: 'retry' },
+});
+
+const item = (title: string, toolUseId?: string): Json => ({
+  action: { tool_ref: TOOL, arguments: { title } },
+  ...(toolUseId === undefined ? {} : { continuation: retry(toolUseId) }),
+});
+
+const make = async (
+  options: Partial<MockOptions> = {}
+): Promise<{
+  call: (method: string, path: string, body?: unknown) => Promise<Response>;
+  json: (response: Response) => Promise<Json>;
+  decide: (title: string, toolUseId?: string) => Promise<Response>;
+  batch: (items: readonly Json[]) => Promise<Response>;
+}> => {
+  const mock = await createMock({ control: true, spec, ...options });
+  const tokens = await mock.tokens();
+  const call = (method: string, path: string, body?: unknown): Promise<Response> =>
+    Promise.resolve(
+      mock.app.request(path, {
+        method,
+        headers: {
+          authorization: `Bearer ${tokens.creator_user}`,
+          ...(body === undefined ? {} : { 'content-type': 'application/json' }),
+        },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      })
+    );
+  const json = async (response: Response): Promise<Json> => (await response.json()) as Json;
+  return {
+    call,
+    json,
+    decide: (title, toolUseId) => call('POST', '/v1/decisions', item(title, toolUseId)),
+    batch: (items) => call('POST', '/v1/decisions/batch', { requests: items }),
+  };
+};
+
+describe('the mock, rev 20', () => {
+  it('advertises continuations.conflict_approval_id wherever it serves approvals, and not with the option off', async () => {
+    for (const deployment of ['hosted', 'edge'] as const) {
+      const m = await make({ deployment });
+      const caps = (await m.json(await m.call('GET', '/v1/capabilities'))).data as Json;
+      expect(caps.features, deployment).toContain(FEATURE);
+    }
+    const off = await make({ conflictApprovalId: false });
+    const caps = (await off.json(await off.call('GET', '/v1/capabilities'))).data as Json;
+    expect(caps.features).not.toContain(FEATURE);
+  });
+
+  it('names the open approval on a conflict of /v1/decisions and of POST /v1/approvals', async () => {
+    const m = await make();
+    const first = (await m.json(await m.decide('single', 't1'))).data as Json;
+    const id = (first.approval as Json).id;
+    const again = await m.decide('single', 't2');
+    expect(again.status).toBe(409);
+    expect(await m.json(again)).toMatchObject({ approval_id: id });
+    const created = await m.call('POST', '/v1/approvals', {
+      action: { tool_ref: TOOL, arguments: { title: 'single' } },
+      continuation: retry('t3'),
+    });
+    expect(created.status).toBe(409);
+    expect(await m.json(created)).toMatchObject({ approval_id: id });
+  });
+
+  it('with the option off, the same conflict is a 409 without the member', async () => {
+    const m = await make({ conflictApprovalId: false });
+    await m.decide('off', 't1');
+    const again = await m.decide('off', 't2');
+    expect(again.status).toBe(409);
+    expect(await m.json(again)).not.toHaveProperty('approval_id');
+  });
+
+  it('an identical continuation is the idempotent retry, not a conflict', async () => {
+    const m = await make();
+    await m.decide('same', 't1');
+    expect((await m.decide('same', 't1')).status).toBe(200);
+  });
+
+  it('a batch whose elements offer different continuations for one call is refused whole, naming no approval and storing nothing', async () => {
+    const m = await make();
+    const answer = await m.batch([item('b1', 't1'), item('b1', 't2')]);
+    expect(answer.status).toBe(409);
+    const body = await m.json(answer);
+    expect(body.type).toMatch(/continuation_conflict$/);
+    expect(body).not.toHaveProperty('approval_id');
+    const fresh = (await m.json(await m.decide('b1', 't3'))).data as Json;
+    expect((fresh.approval as Json).created).toBe(true);
+  });
+
+  it('a batch is not refused for elements that are different calls, equal continuations, or no continuation', async () => {
+    const m = await make();
+    for (const items of [
+      [item('c1', 't1'), item('c2', 't2')],
+      [item('c3', 't1'), item('c3', 't1')],
+      [item('c4'), item('c4', 't1')],
+    ]) {
+      expect((await m.batch(items)).status).toBe(200);
+    }
+  });
+
+  it('a batch element that meets a stored obligation answers the 409 that names it', async () => {
+    const m = await make();
+    const first = (await m.json(await m.decide('stored', 't1'))).data as Json;
+    const answer = await m.batch([item('stored', 't2')]);
+    expect(answer.status).toBe(409);
+    expect(await m.json(answer)).toMatchObject({ approval_id: (first.approval as Json).id });
+  });
+});

@@ -1403,6 +1403,21 @@ export const MATRIX: readonly Flip[] = [
     deployment: 'hosted',
     fails: ['rev19-count-above-the-named-users-is-refused'],
   },
+  {
+    // Rev 20: a continuation_conflict with a stored obligation carries no approval_id.
+    flip: 'conflict_approval_id_omitted',
+    deployment: 'hosted',
+    fails: [
+      'rev20-conflict-names-the-open-approval-and-it-is-redeemed',
+      'rev20-create-approval-conflict-names-the-open-approval',
+    ],
+  },
+  {
+    // Rev 20: a batch is decided in order, so its in-batch conflict lands on the obligation an earlier element opened and names it.
+    flip: 'batch_conflict_not_prescanned',
+    deployment: 'hosted',
+    fails: ['rev20-in-batch-conflict-names-no-approval'],
+  },
 ];
 
 export interface FlipResult {
