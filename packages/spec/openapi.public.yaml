@@ -668,7 +668,7 @@ paths:
         before any element is decided. Nothing is stored, so that 409 carries no `approval_id`. A batch element
         that conflicts with an open obligation already stored refuses the batch whole as well, with the 409 of
         `/v1/decisions`, which names that obligation's approval where the feature `continuations.conflict_approval_id`
-        is listed. That check also runs before any element is decided, so a refused batch stores nothing: no earlier
+        is listed. That check also runs before any element is decided, so a batch refused for a continuation conflict stores nothing: no earlier
         element has opened an approval. An element is checked against the earlier elements of the batch first: one
         that disagrees with an earlier element is refused without an `approval_id`, even if it would also conflict
         with a stored obligation.
