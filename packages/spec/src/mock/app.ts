@@ -1991,6 +1991,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (scope instanceof Response) continue;
       const mode = ruledDecision(c, item, tool)?.mode ?? tool.mode;
       if (mode === 'deny' || mode === 'not_granted' || mode === 'always_allow') continue;
+      // An element `decide` refuses on its own, before it would open anything, is left to it: the batch then gets
+      // the refusal a single decision gets (the continuation guard, the approver surface, the arguments bound).
+      if (
+        guardContinuation(c, continuation) !== undefined ||
+        surfaceMayNotOpen(c) !== undefined ||
+        argumentsTooLarge(c, tool, isObj(action.arguments) ? action.arguments : undefined) !==
+          undefined
+      )
+        continue;
       const digest = await digestOf(action);
       const offered = jcs(continuation as unknown as JsonValue);
       const identity = identityOf(p.org, scope.key, tool.tool_ref, digest, 'decisions');

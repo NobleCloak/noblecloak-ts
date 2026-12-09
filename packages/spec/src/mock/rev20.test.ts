@@ -169,4 +169,49 @@ describe('the mock, rev 20', () => {
       });
     }
   });
+
+  it('adv-3: a batch element `decide` would refuse on its own is refused as `decide` refuses it, not as a conflict', async () => {
+    // (a) A delivery the deployment does not serve: 400 invalid_continuation, as the single decision answers.
+    const pull = await make({ deliveries: ['pull'] });
+    await pull.decide('guarded', 't1');
+    const held: Json = {
+      action: { tool_ref: TOOL, arguments: { title: 'guarded' } },
+      continuation: { kind: 'mcp_held', delivery: 'held' },
+    };
+    const single = await pull.call('POST', '/v1/decisions', held);
+    expect(single.status).toBe(400);
+    const guarded = await pull.batch([held]);
+    expect(guarded.status).toBe(400);
+    expect((await pull.json(guarded)).type).toMatch(/invalid_continuation$/);
+
+    // (b) The approver surface opens nothing: 403 forbidden.
+    const surface = await make();
+    await surface.decide('surfaced', 't1');
+    const refused = await surface.callAs(
+      surface.tokens.approver_surface_token,
+      'POST',
+      '/v1/decisions/batch',
+      { requests: [item('surfaced', 't2')] }
+    );
+    expect(refused.status).toBe(403);
+
+    // (c) Arguments above the bound this deployment advertises: 400 invalid_request.
+    const bounded = await make({ approvalArgumentsMaxBytes: 64 });
+    const created = await bounded.callAs(bounded.tokens.admin, 'POST', '/v1/tools', {
+      tool_ref: 'ext:shown',
+      transport: 'external',
+      input_schema: { type: 'object' },
+      side_effect_level: 'write',
+      owner_kind: 'org',
+      show_arguments_to_approvers: true,
+    });
+    expect(created.status).toBe(201);
+    const big = (toolUseId: string): Json => ({
+      action: { tool_ref: 'ext:shown', arguments: { q: 'x'.repeat(100) } },
+      continuation: retry(toolUseId),
+    });
+    const tooLarge = await bounded.batch([big('t1'), big('t2')]);
+    expect(tooLarge.status).toBe(400);
+    expect((await bounded.json(tooLarge)).type).toMatch(/invalid_request$/);
+  });
 });
