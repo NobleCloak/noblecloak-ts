@@ -3380,7 +3380,7 @@ export interface components {
          *     continuation stays the approval's continuation and is not replaced. A client that wants that approval reads its
          *     Resumption and consumes it as for any approval; it checks first that the approval is the one it means (the
          *     `tool_ref` and `action_digest` of the Resumption, and, for a client that matches approvals to sessions, the
-         *     correlation of the stored continuation), because the identity is scoped to the principal, not to a session, so the
+         *     correlation of the stored continuation), because the identity is scoped to the principal, or to the run `actor.run_id` selects, never to a session, so the
          *     approval may have been opened by another session of the same principal. The server never reads the correlation.
          *     A deployment that does not list the feature never sets the member, and the conflict is a refusal, as before rev 20.
          */
