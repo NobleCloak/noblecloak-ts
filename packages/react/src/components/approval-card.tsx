@@ -8,10 +8,12 @@ import type {
 } from '../approvals-types.js';
 import { Actions } from './actions.js';
 import { CardContent, cardView } from './card-content.js';
+import { CardDetails } from './card-details.js';
 import { FINAL_STATES } from './detail.js';
 import { ErrorMessage } from './error-message.js';
 import { clipText, formatAge } from './format.js';
 import type { Translate } from './labels.js';
+import { RawApproval } from './raw-approval.js';
 import { requestTitle, requestVia } from './request-title.js';
 import { Safe } from './safe.js';
 import { useNc } from './slots.js';
@@ -202,6 +204,9 @@ export function ApprovalCard({
               onResolved={onResolved}
             />
           ) : null}
+          <CardDetails approval={read.approval} t={t} now={now}>
+            <RawApproval approval={read.approval} t={t} />
+          </CardDetails>
         </>
       );
       break;

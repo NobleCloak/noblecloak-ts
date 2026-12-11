@@ -102,6 +102,28 @@ export const DEFAULT_LABELS = {
   cardUpdating: 'Updating to the latest version…',
   pillLevel: '{level}',
 
+  // The card's details (plain language, no ids) and its raw layer (the ids)
+  detailsHeading: 'Details',
+  detailsWhy: 'Why it needs approval',
+  detailsPolicyUnnamed: 'A policy (version {version})',
+  detailsWhoCanApprove: 'Who can approve',
+  detailsApproverRole: 'role {role}',
+  detailsApproverPeople: '{count} named people',
+  detailsWaitingOnCount: '{count} in all',
+  detailsKind: 'What kind of approval',
+  detailsTool: 'Tool',
+  detailsRequestedBy: 'Requested by',
+  detailsExpires: 'Expires',
+  detailsExpiresSoon: 'in under a minute',
+  detailsExpiresMinutes: 'in {count} min',
+  detailsExpiresHours: 'in {count} h',
+  detailsExpiresDays: 'in {count} d',
+  detailsExpired: 'expired {age}',
+  detailsHistory: 'What has happened',
+  rawShow: 'Show the raw approval',
+  rawApprovalId: 'Approval ID',
+  rawDigest: 'Digest',
+
   // Detail
   detailHeadingFallback: 'Request details',
   detailClose: 'Close',

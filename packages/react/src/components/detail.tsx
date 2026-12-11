@@ -13,14 +13,14 @@ import type { ApprovalRequirementView } from '../approvals-requirements.js';
 import { Actions } from './actions.js';
 import { CallView, callIsWhole, formatCall } from './call-view.js';
 import { ErrorMessage, errorText } from './error-message.js';
-import { formatTime } from './format.js';
 import type { Translate } from './labels.js';
 import { escapeInvisible } from './format-json.js';
 import { ProposalSection } from './proposal.js';
+import { Fact, Facts, Time } from './raw-approval.js';
 import { requestTitle } from './request-title.js';
 import { Safe } from './safe.js';
 import { useNc } from './slots.js';
-import { levelWord, obligationWord, principalText } from './words.js';
+import { principalText } from './words.js';
 
 export interface DetailProps {
   readonly detail: ApprovalDetailState;
@@ -50,25 +50,6 @@ export const FINAL_STATES: ReadonlySet<string> = new Set([
   'expired',
   'withdrawn',
 ]);
-
-function Fact({ term, children }: { readonly term: string; readonly children: ReactNode }) {
-  return (
-    <div className="nc-fact">
-      <dt>{term}</dt>
-      <dd>{children}</dd>
-    </div>
-  );
-}
-
-/**
- * `policy` read as optional, so a row without one renders. Remove this helper and read `approval.policy`
- * directly once the generated client types make `policy` optional.
- */
-function optionalPolicy(
-  approval: Omit<ApprovalSummary, 'policy'> & { readonly policy?: ApprovalSummary['policy'] }
-): ApprovalSummary['policy'] | undefined {
-  return approval.policy;
-}
 
 /**
  * The seconds until the store retries. The store reports `retryingInMs` once, when it enters the state, so
@@ -100,85 +81,6 @@ function RetryCountdown({
   }, []);
   const seconds = Math.max(0, Math.ceil((deadline - now) / 1000));
   return <p>{seconds === 0 ? t('detailRetryingNow') : t('detailRetryCountdown', { seconds })}</p>;
-}
-
-function Time({ value, t }: { readonly value: string; readonly t: Translate }) {
-  return <time dateTime={value}>{formatTime(value, t)}</time>;
-}
-
-/** What an approval says about itself, as text. It never reads `arguments`, `continuation` or `outcome_record_id`. */
-function Facts({ approval, t }: { readonly approval: ApprovalSummary; readonly t: Translate }) {
-  const { agent, run, waiting_on: waitingOn } = approval;
-  const policy = optionalPolicy(approval);
-  return (
-    <dl className="nc-facts">
-      <Fact term={t('factTool')}>
-        <Safe>{approval.tool_ref}</Safe>
-      </Fact>
-      <Fact term={t('factLevel')}>{levelWord(approval.side_effect_level, t)}</Fact>
-      <Fact term={t('factKind')}>{obligationWord(approval.obligation_kind, t)}</Fact>
-      {approval.requester === undefined ? null : (
-        <Fact term={t('factRequester')}>
-          <Safe>{principalText(approval.requester)}</Safe>
-        </Fact>
-      )}
-      {waitingOn === undefined ? null : (
-        <Fact term={t('factWaitingOn')}>
-          {String(waitingOn.count)}
-          {waitingOn.principals === undefined || waitingOn.principals.length === 0 ? null : (
-            <>
-              {': '}
-              <Safe>{waitingOn.principals.map(principalText).join(', ')}</Safe>
-            </>
-          )}
-        </Fact>
-      )}
-      {agent === undefined ? null : (
-        <Fact term={t('factAgent')}>
-          <Safe>
-            {principalText({
-              id: agent.id,
-              ...(agent.name === undefined ? {} : { display_name: agent.name }),
-            })}
-          </Safe>
-          {agent.parent === undefined || agent.parent === null ? null : (
-            <>
-              {' ('}
-              <bdi>{t('factAgentParent', { parent: escapeInvisible(agent.parent) })}</bdi>
-              {')'}
-            </>
-          )}
-        </Fact>
-      )}
-      {run === undefined ? null : (
-        <Fact term={t('factRun')}>
-          <Safe>{run.id}</Safe> (<bdi>{t('factRunKind', { kind: escapeInvisible(run.kind) })}</bdi>)
-        </Fact>
-      )}
-      <Fact term={t('factScope')}>
-        <Safe>{approval.scope_id}</Safe>
-      </Fact>
-      {policy === undefined ? null : (
-        <Fact term={t('factPolicy')}>
-          <Safe>{policy.id}</Safe> (
-          <bdi>{t('factPolicyVersion', { version: escapeInvisible(String(policy.version)) })}</bdi>)
-        </Fact>
-      )}
-      {approval.continuation_kind === undefined ? null : (
-        <Fact term={t('factContinuation')}>
-          <Safe>{approval.continuation_kind}</Safe>
-        </Fact>
-      )}
-      <Fact term={t('factCreated')}>
-        <Time value={approval.created_at} t={t} />
-      </Fact>
-      {approval.expires_at === undefined || approval.expires_at === null ? null : (
-        <Fact term={t('factExpires')}>
-          <Time value={approval.expires_at} t={t} />
-        </Fact>
-      )}
-    </dl>
-  );
 }
 
 /**
