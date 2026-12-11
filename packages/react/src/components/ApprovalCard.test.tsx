@@ -306,6 +306,28 @@ describe('ApprovalCard', () => {
     expect(approveCalls(controller)).toEqual([]);
   });
 
+  it('5a. a "Waiting on others" card whose row moved past its read says it is updating, and offers no decision', () => {
+    renderCard({
+      mode: 'watch',
+      row: { action_digest: OTHER_DIGEST },
+      read: { action_digest: approvalSummary().action_digest },
+      args: { to: 'a@b.c' },
+    });
+    expect(screen.getByText(DEFAULT_LABELS.cardUpdating)).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    expect(screen.queryByText(DEFAULT_LABELS.errorConflict)).toBeNull();
+  });
+
+  it('5a2. a History card says no "updating"', () => {
+    renderCard({
+      mode: 'history',
+      row: { action_digest: OTHER_DIGEST },
+      read: { action_digest: approvalSummary().action_digest },
+      args: { to: 'a@b.c' },
+    });
+    expect(screen.queryByText(DEFAULT_LABELS.cardUpdating)).toBeNull();
+  });
+
   it('5b. a card read that changes under the person needs the change acknowledged', async () => {
     const user = userEvent.setup();
     const row = approvalSummary();

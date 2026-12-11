@@ -207,8 +207,9 @@ export function ApprovalCard({
       const showActions = deciding && !resolved && (view.whole || expanded);
       body = (
         <>
-          {/* The row moved past the read: the store re-reads the card by itself, so the card says it is updating. */}
-          {rowAhead && deciding && !resolved ? (
+          {/* The row moved past the read: the store re-reads the card by itself, so the card says it is updating. A
+              "Waiting on others" card says so too, so it does not go stale silently; a History card is decided. */}
+          {rowAhead && mode !== 'history' && !resolved ? (
             <p role="status" aria-busy="true">
               {t('cardUpdating')}
             </p>
