@@ -20,11 +20,21 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+/** The text of an element without the raw approval inside it: outside the raw view, principals are names, never ids. */
+const outsideRaw = (element: Element): string => {
+  const copy = element.cloneNode(true) as Element;
+  for (const raw of copy.querySelectorAll('.nc-raw')) raw.remove();
+  return copy.textContent;
+};
+/** The text of the queue's live region (each card not yet read has a loading status of its own). */
+const live = (): string => document.querySelector('.nc-live[role="status"]')?.textContent ?? '';
+const I = String.fromCodePoint(0x2068);
+const J = String.fromCodePoint(0x2069);
 const ada = { id: 'user_ada', kind: 'user', display_name: 'Ada Lovelace' } as const;
 const bo = { id: 'user_bo', kind: 'user', display_name: 'Bo' } as const;
 
 describe('who is named on a request', () => {
-  it('shows the requester, the agent and the approver by name with the id beside it, and the id alone when there is no name', async () => {
+  it('names the requester, the agent and who decided on the card, with the ids beside the names only in the raw approval', async () => {
     const user = userEvent.setup();
     const host = renderHost({
       approvals: queueRows(1),
@@ -45,17 +55,22 @@ describe('who is named on a request', () => {
           },
         }).resolved,
     });
-    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
-    const detail = screen.getByRole('region', { name: /issue refund/ });
-    const text = detail.textContent;
+    await user.click(await screen.findByRole('button', { name: 'Show details' }));
+    const card = screen.getByRole('article', { name: /Ada Lovelace/ });
+    const details = within(card).getByRole('region', { name: 'Details' });
+    const text = outsideRaw(details);
     expect(text).toContain('Requested by');
-    expect(text).toContain('Ada Lovelace (user_ada)');
-    expect(text).toContain('Ledger agent (agent_ledger)');
-    expect(text).toContain('Bo (user_bo)');
-    // The history names who decided, and a principal with no name is its id.
-    expect(text).toContain('approved by Bo (user_bo)');
-    expect(text).toContain('escalated by user_cy');
-    expect(host.calls.map((c) => c.method)).toEqual(['openDetail']);
+    expect(text).toContain(`${I}Ada Lovelace${J}`);
+    expect(text).toContain(`via ${I}Ledger agent${J}`);
+    // The history names who decided, and a principal with no name is "Someone", never its id.
+    expect(text).toContain(`approved by ${I}Bo${J}`);
+    expect(text).toContain('escalated by Someone');
+    expect(text).not.toMatch(/user_ada|agent_ledger|user_bo|user_cy/);
+    // The ids are beside the names in the raw approval.
+    const raw = card.querySelector('.nc-raw')?.textContent ?? '';
+    expect(raw).toContain('Ada Lovelace (user_ada)');
+    expect(raw).toContain('Ledger agent (agent_ledger)');
+    expect(host.calls.map((c) => c.method)).toEqual(['readCard']);
   });
 
   it('shows a name that repeats its id once, and a name the service did not send as the id', () => {
@@ -70,8 +85,8 @@ describe('who is named on a request', () => {
         ],
       })
     );
-    const rows = within(screen.getByRole('list')).getAllByRole('button');
-    // A name the service sent is the asker; a requester it did not name is not shown by its id (the detail has it).
+    const rows = screen.getAllByRole('article');
+    // A name the service sent is the asker; a requester it did not name is not shown by its id (the raw approval has it).
     expect(at(rows, 0).textContent).toContain(
       `${String.fromCodePoint(0x2068)}user_x${String.fromCodePoint(0x2069)} wants to`
     );
@@ -90,7 +105,7 @@ describe('who is named on a request', () => {
         ],
       })
     );
-    const row = at(within(screen.getByRole('list')).getAllByRole('button'), 0);
+    const row = at(screen.getAllByRole('article'), 0);
     // The bidirectional control is shown as an escape and the markup is text, not a tag.
     expect(row.textContent).toContain('\\u202E');
     expect(row.querySelector('b')).toBeNull();
@@ -111,26 +126,24 @@ describe('why the call is not shown', () => {
     ['not_sent', 'did not carry the call itself'],
     ['withheld', 'The call itself is not shown to you'],
   ])('says so for %s', async (state, words) => {
-    const user = userEvent.setup();
     renderHost({ approvals: queueRows(1), detailFor: () => loaded(state) });
-    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
-    expect(screen.getByRole('region', { name: /issue refund/ }).textContent).toContain(words);
+    expect((await screen.findByRole('article', { name: /issue refund/ })).textContent).toContain(
+      words
+    );
   });
 
   it.each([[undefined], ['shown'], ['something_new']])(
     'claims no reason when the state is %s, and says what it said before',
     async (state) => {
-      const user = userEvent.setup();
       renderHost({ approvals: queueRows(1), detailFor: () => loaded(state) });
-      await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
-      const text = screen.getByRole('region', { name: /issue refund/ }).textContent;
+      await screen.findByRole('group', { name: 'Your decision' });
+      const text = screen.getByRole('article', { name: /issue refund/ }).textContent;
       expect(text).toContain('The arguments of this call are not shown to you');
       expect(text).not.toContain('not set to show');
     }
   );
 
   it('keeps the sentence for a spent request when the state says final', async () => {
-    const user = userEvent.setup();
     renderHost({
       approvals: queueRows(1),
       detailFor: () => ({
@@ -143,10 +156,11 @@ describe('why the call is not shown', () => {
         }),
       }),
     });
-    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
-    expect(screen.getByRole('region', { name: /issue refund/ }).textContent).toContain(
-      'The arguments of this call are not shown. The call is identified by this digest.'
-    );
+    await screen.findByRole('button', { name: 'Show details' });
+    // The card shows no digest, so its sentence ends before the digest clause; it claims no reason.
+    const text = screen.getByRole('article').textContent;
+    expect(text).toContain('The arguments of this call are not shown.');
+    expect(text).not.toContain('not set to show');
   });
 });
 
@@ -184,7 +198,7 @@ describe('the recently decided requests', () => {
 
   it('has no tab on a controller that cannot read them', () => {
     renderController(fakeController({ approvals: queueRows(1) }));
-    expect(screen.queryByRole('button', { name: 'Recently decided' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'History' })).toBeNull();
   });
 
   it('reads them when the tab is chosen, lists who decided each, and reads an older page on request', async () => {
@@ -205,42 +219,48 @@ describe('the recently decided requests', () => {
       })
     );
     expect(loadRecent).not.toHaveBeenCalled();
-    await user.click(screen.getByRole('button', { name: 'Recently decided' }));
+    await user.click(screen.getByRole('button', { name: 'History' }));
     expect(loadRecent).toHaveBeenCalledTimes(1);
     // Choosing the tab that is already chosen reads them again (a way to retry a failed read).
-    await user.click(screen.getByRole('button', { name: 'Recently decided' }));
+    await user.click(screen.getByRole('button', { name: 'History' }));
     expect(loadRecent).toHaveBeenCalledTimes(2);
-    const rows = within(
+    const cards = within(
       screen.getByRole('list', { name: 'Recently decided requests' })
-    ).getAllByRole('button');
-    expect(at(rows, 0).textContent).toContain('approved by Bo (user_bo)');
-    expect(at(rows, 1).textContent).toContain('rejected');
-    expect(at(rows, 1).textContent).not.toContain(' by ');
+    ).getAllByRole('article');
+    // Who decided is named, never by id.
+    expect(at(cards, 0).textContent).toContain(`approved by ${I}Bo${J}`);
+    expect(at(cards, 0).textContent).not.toContain('user_bo');
+    expect(at(cards, 1).textContent).toContain('rejected');
+    expect(at(cards, 1).textContent).not.toContain(' by ');
     await user.click(screen.getByRole('button', { name: 'Show older' }));
     expect(loadMoreRecent).toHaveBeenCalledTimes(1);
     // Back to the queue.
-    await user.click(screen.getByRole('button', { name: 'Waiting for you' }));
+    await user.click(screen.getByRole('button', { name: /Waiting for me/ }));
     expect(screen.getByRole('heading', { name: 'Approval requests' })).toBeDefined();
   });
 
-  it('opens a decided request in the same detail, and says nothing is there before it is read', async () => {
+  it('reads a decided request on its card, and says nothing is there before it is read', async () => {
     const user = userEvent.setup();
-    const host = renderHost({
+    const controller = fakeController({
       approvals: [],
-      detailFor: (id) => detailStates(id).resolved,
-      overrides: {
-        loadRecent: () => Promise.resolve(),
-        recent: {
-          status: 'ready',
-          approvals: [decided('r1', bo)],
-          more: false,
-          loadingMore: false,
-        },
-      },
+      loadRecent: () => Promise.resolve(),
+      recent: { status: 'ready', approvals: [decided('r1', bo)], more: false, loadingMore: false },
     });
-    await user.click(screen.getByRole('button', { name: 'Recently decided' }));
-    await user.click(screen.getByRole('button', { name: /issue refund/ }));
-    expect(host.calls.at(-1)).toEqual({ method: 'openDetail', args: ['r1'] });
+    const view = renderController(controller);
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    expect(controller.calls.filter((call) => call.method === 'readCard')).toEqual([
+      { method: 'readCard', args: ['r1'] },
+    ]);
+    expect(controller.calls.filter((call) => call.method === 'openDetail')).toEqual([]);
+    expect(screen.getByText('Loading what it wants to do…')).toBeDefined();
+    view.rerender(
+      <Approvals
+        controller={{ ...controller, details: new Map([['r1', detailStates('r1').resolved]]) }}
+      />
+    );
+    expect(screen.queryByText('Loading what it wants to do…')).toBeNull();
+    expect(screen.getByText(/No arguments were returned for this request\./)).toBeDefined();
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
   });
 
   it('says it is loading, that nothing was decided, or that the read failed, with a way to try again', async () => {
@@ -259,7 +279,7 @@ describe('the recently decided requests', () => {
     ] as const;
     for (const recent of states) {
       renderController(fakeController({ approvals: [], loadRecent, recent }));
-      await user.click(screen.getByRole('button', { name: 'Recently decided' }));
+      await user.click(screen.getByRole('button', { name: 'History' }));
       if (recent.status === 'loading')
         expect(screen.getByText('Loading decided requests…')).toBeDefined();
       if (recent.status === 'ready')
@@ -286,7 +306,7 @@ describe('the recently decided requests', () => {
       })
     );
     expect((await axe(container)).violations).toEqual([]);
-    await user.click(screen.getByRole('button', { name: 'Recently decided' }));
+    await user.click(screen.getByRole('button', { name: 'History' }));
     expect((await axe(container)).violations).toEqual([]);
   });
 });
@@ -336,7 +356,7 @@ describe('approving several at once', () => {
       ])
     );
     await waitFor(() => {
-      expect(screen.getByRole('status').textContent).toContain('2 approved.');
+      expect(live()).toContain('2 approved.');
     });
     // The choice is dropped once the call ends.
     expect(screen.queryByRole('button', { name: /Approve selected/ })).toBeNull();
@@ -397,7 +417,7 @@ describe('approving several at once', () => {
     await user.click(screen.getByRole('button', { name: 'Approve selected (2)' }));
     await user.click(screen.getByRole('button', { name: 'Confirm approving 2' }));
     await waitFor(() => {
-      expect(screen.getByRole('status').textContent).toContain('1 approved. 1 were not approved');
+      expect(live()).toContain('1 approved. 1 were not approved');
     });
     answer = { ok: false, error: unavailable };
     for (const n of [1, 2])
@@ -413,9 +433,7 @@ describe('approving several at once', () => {
         'could not check whether you may decide'
       );
     });
-    expect(screen.getByRole('status').textContent).toContain(
-      'None of the selected requests could be approved.'
-    );
+    expect(live()).toContain('None of the selected requests could be approved.');
   });
 
   it('drops a request that left the queue from the choice, and cannot choose one with a decision on its way', async () => {
@@ -615,29 +633,33 @@ describe('which requests may be approved without opening them', () => {
   });
 });
 
-describe('waiting_on on the open request', () => {
+describe("waiting_on in a card's details", () => {
   const open = async (waiting?: Partial<ApprovalSummary>) => {
     const user = userEvent.setup();
     renderHost({
       approvals: queueRows(1),
       detailFor: (id) => detailStates(id, { approval: { ...waiting } }).resolved,
     });
-    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
-    return screen.getByRole('region', { name: /issue refund/ }).textContent;
+    await user.click(await screen.findByRole('button', { name: 'Show details' }));
+    return outsideRaw(screen.getByRole('region', { name: 'Details' }));
   };
 
   it('shows nothing, not zero and not an error, when the read has no waiting_on', async () => {
-    expect(await open()).not.toContain('Approvers who can decide');
+    expect(await open()).not.toContain('in all');
   });
 
   it('shows a count of zero as zero, and a count with the names it came with', async () => {
-    expect(await open({ waiting_on: { count: 0 } })).toMatch(/Approvers who can decide\s*0/);
+    const zero = await open({ waiting_on: { count: 0 } });
+    expect(zero).toContain('Who can approve');
+    expect(zero).toContain('0 in all');
     cleanup();
     const text = await open({
       waiting_on: { count: 2, principals: [{ id: 'user_bo', kind: 'user', display_name: 'Bo' }] },
     });
-    expect(text).toContain('Approvers who can decide');
-    expect(text).toContain('2: Bo (user_bo)');
+    expect(text).toContain('Who can approve');
+    // Named, never by id: the id is in the raw approval.
+    expect(text).toContain(`${I}Bo${J}; 2 in all`);
+    expect(text).not.toContain('user_bo');
   });
 
   it('renders a name as text, never as markup', async () => {
@@ -653,16 +675,16 @@ describe('waiting_on on the open request', () => {
 });
 
 describe('a service that sends none of the rev 6 members', () => {
-  it('shows no placeholder for a requester, a name or a waiting count, in the queue or on the open request', async () => {
+  it('shows no placeholder for a requester, a name or a waiting count, on the card or in its details', async () => {
     const user = userEvent.setup();
     renderHost({
       approvals: queueRows(1),
       detailFor: (id) => detailStates(id, { approval: {} }).resolved,
     });
     expect(screen.queryByText(/^From /)).toBeNull();
-    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
-    const text = screen.getByRole('region', { name: /issue refund/ }).textContent;
-    for (const word of ['Requested by', 'Approvers who can decide', 'undefined', 'null']) {
+    await user.click(await screen.findByRole('button', { name: 'Show details' }));
+    const text = screen.getByRole('article').textContent;
+    for (const word of ['Requested by', 'in all', 'undefined', 'null']) {
       expect(text).not.toContain(word);
     }
   });

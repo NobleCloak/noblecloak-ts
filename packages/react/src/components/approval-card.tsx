@@ -6,15 +6,20 @@ import type {
   ApprovalSummary,
   ApprovalsController,
 } from '../approvals-types.js';
+import { malformed } from '../approvals-errors.js';
+import { readProposal } from '../approvals-proposal.js';
 import { Actions } from './actions.js';
+import { callIsWhole, formatCall } from './call-view.js';
 import { CardContent, cardView } from './card-content.js';
 import { CardDetails } from './card-details.js';
 import { FINAL_STATES } from './detail.js';
-import { ErrorMessage } from './error-message.js';
+import { ErrorMessage, errorText } from './error-message.js';
 import { clipText, formatAge } from './format.js';
 import type { Translate } from './labels.js';
+import { ProposalSection } from './proposal.js';
 import { RawApproval } from './raw-approval.js';
-import { requestTitle, requestVia } from './request-title.js';
+import { escapeInvisible } from './format-json.js';
+import { principalName, requestTitle, requestVia } from './request-title.js';
 import { Safe } from './safe.js';
 import { useNc } from './slots.js';
 import { levelWord } from './words.js';
@@ -37,12 +42,22 @@ export interface ApprovalCardProps {
 
 const noop = (): void => undefined;
 
+/** How a decided request ended, and who decided it by name ("Someone" when unnamed): the History card says it. */
+function outcomeText(approval: ApprovalSummary, t: Translate): string {
+  const resolution = escapeInvisible(approval.resolution ?? approval.state);
+  return approval.approver === undefined
+    ? t('rowDecidedNobody', { resolution })
+    : t('rowDecidedBy', { resolution, name: principalName(approval.approver, t) });
+}
+
 /**
- * The card's single read: its entry in `details`, or, from a controller that predates cards (no `readCard`), the open
- * detail when it is this approval.
+ * The card's single read: its entry in `details`; failing that, the open detail when it is this approval. That is the
+ * only read a controller that predates cards (no `readCard`) has, and the one a request opened from a link has before
+ * its card's own read lands.
  */
 function cardRead(controller: ApprovalsController, id: string): ApprovalDetailState | undefined {
-  if (controller.readCard !== undefined) return controller.details?.get(id);
+  const own = controller.readCard === undefined ? undefined : controller.details?.get(id);
+  if (own !== undefined) return own;
   return controller.detail?.id === id ? controller.detail : undefined;
 }
 
@@ -98,9 +113,43 @@ export function ApprovalCard({
     else controller.retryDetail();
   };
 
+  // A policy-set proposal is read from the call and the preview the card's read served; any other approval is not.
+  const proposal = useMemo(
+    () =>
+      readApproval === undefined
+        ? undefined
+        : readProposal(readApproval.tool_ref, args, readApproval.preview),
+    [readApproval, args]
+  );
+  // The summary of a proposal is shown only when its call could be shown whole: a repeated key, a call too large or
+  // an inexact number would make the summary disagree with the call.
+  const proposalWhole = useMemo(
+    () => proposal?.status === 'ok' && callIsWhole(formatCall(args, true, t, source)),
+    [proposal, args, source, t]
+  );
+
   let body: ReactNode;
   switch (read?.status) {
     case undefined:
+      // A controller that predates cards reads one approval at a time, as its open detail: the card asks for it.
+      body =
+        controller.readCard === undefined ? (
+          <Button
+            type="button"
+            variant="secondary"
+            onClick={() => {
+              controller.openDetail(row.id);
+              onFocus?.(row.id);
+            }}
+          >
+            {t('cardShowDetails')}
+          </Button>
+        ) : (
+          <p role="status" aria-busy="true">
+            {t('cardLoadingContent')}
+          </p>
+        );
+      break;
     case 'loading':
       body = (
         <p role="status" aria-busy="true">
@@ -204,7 +253,18 @@ export function ApprovalCard({
               onResolved={onResolved}
             />
           ) : null}
+          {proposal?.status === 'unreadable' ? (
+            <Alert variant="danger" role="alert" className="nc-error">
+              <p>{errorText(malformed(200, 'a policy set'), t)}</p>
+              <p>{t('proposalUnreadable')}</p>
+            </Alert>
+          ) : null}
           <CardDetails approval={read.approval} t={t} now={now}>
+            {proposal?.status !== 'ok' ? null : proposalWhole ? (
+              <ProposalSection proposal={proposal.proposal} t={t} />
+            ) : (
+              <p>{t('proposalCallNotWhole')}</p>
+            )}
             <RawApproval approval={read.approval} t={t} />
           </CardDetails>
         </>
@@ -215,7 +275,8 @@ export function ApprovalCard({
 
   return (
     <Card className="nc-approval-card" role="article" aria-labelledby={headingId}>
-      <h3 id={headingId}>
+      {/* Focus target: after a decision, `Approvals` moves focus to the next card's heading. */}
+      <h3 id={headingId} tabIndex={-1}>
         <bdi>{title}</bdi>
       </h3>
       {/* The whole reference, so two tools that read alike (`issue_refund`, `issue-refund`) are told apart on the card
@@ -236,6 +297,11 @@ export function ApprovalCard({
           {t('pillLevel', { level: levelWord(level, t) })}
         </span>
       </p>
+      {mode === 'history' ? (
+        <p className="nc-card-outcome">
+          <bdi>{outcomeText(shown, t)}</bdi>
+        </p>
+      ) : null}
       {body}
     </Card>
   );

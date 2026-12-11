@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { cleanup, screen } from '@testing-library/react';
+import { cleanup, fireEvent, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
-import { queueRows, renderController } from '../testing/component-harness.js';
+import type { ApprovalSummary } from '../approvals-types.js';
+import { at, cardAt, cardsOf, queueRows, renderController } from '../testing/component-harness.js';
 import { approvalSummary, detailStates, fakeController } from '../testing/fake-controller.js';
 
 afterEach(cleanup);
@@ -36,7 +37,7 @@ function hostile(): ReturnType<typeof approvalSummary> {
     resolution_history: [
       {
         resolution: 'escalated',
-        by: { id: `by${RLO}someone`, kind: 'user' },
+        by: { id: `by${RLO}someone`, kind: 'user', display_name: `Ann${RLO}Lee` },
         at: '2026-10-05T12:00:00Z',
         reason: `Approved ✓${RLO}`,
       },
@@ -44,50 +45,49 @@ function hostile(): ReturnType<typeof approvalSummary> {
   });
 }
 
+/** The hostile approval as a read card (with its details and raw approval open), and a plain one beside it. */
+function renderHostile(approval: ApprovalSummary, others: readonly ApprovalSummary[] = []) {
+  const view = renderController(
+    fakeController({
+      approvals: [approval, ...others],
+      details: cardsOf({ id: approval.id, status: 'loaded', approval, arguments: { a: 1 } }),
+    })
+  );
+  fireEvent.click(within(cardAt(0)).getByRole('button', { name: 'Show details' }));
+  return view;
+}
+
 describe('c1-2 every server-controlled string is escaped and isolated', () => {
-  it('renders no raw bidirectional control anywhere, in the queue and in the detail', () => {
-    const approval = hostile();
-    const { container } = renderController(
-      fakeController({
-        approvals: [approval, ...queueRows(1)],
-        detail: { id: approval.id, status: 'loaded', approval, arguments: { a: 1 } },
-      })
-    );
+  it('renders no raw bidirectional control anywhere, on the cards, their details and the raw approval', () => {
+    const { container } = renderHostile(hostile(), queueRows(1));
     expect(hasRaw(container.textContent)).toBe(false);
     expect(count(container.textContent, FSI)).toBe(count(container.textContent, PDI));
     expect(container.textContent).toContain(ESC);
   });
 
   it('puts the tool name, the history reason and the ids in <bdi>', () => {
-    const approval = hostile();
-    const { container } = renderController(
-      fakeController({
-        approvals: [approval],
-        detail: { id: approval.id, status: 'loaded', approval, arguments: { a: 1 } },
-      })
-    );
+    const { container } = renderHostile(hostile());
     const isolated = [...container.querySelectorAll('bdi')].map((node) => node.textContent);
     expect(isolated).toContain(`ext:evil:${ESC}tpircs`);
     expect(isolated).toContain(`Approved ✓${ESC}`);
-    expect(isolated).toContain(`agent${ESC}x`);
-    expect(isolated).toContain(`run${ESC}1`);
-    expect(isolated).toContain(`pol${ESC}icy`);
-    expect(isolated).toContain(`scope${ESC}1`);
-    expect(isolated.some((text) => text.includes(`by${ESC}someone`))).toBe(true);
-    // The heading and the row say the request in words; the tool name in them is escaped like any other.
+    // The ids are in the raw approval, the only place a card shows one.
+    const raw = at([...container.querySelectorAll<HTMLElement>('.nc-raw')], 0);
+    const rawIsolated = [...raw.querySelectorAll('bdi')].map((node) => node.textContent);
+    expect(rawIsolated).toContain(`agent${ESC}x`);
+    expect(rawIsolated).toContain(`run${ESC}1`);
+    expect(rawIsolated).toContain(`pol${ESC}icy`);
+    expect(rawIsolated).toContain(`scope${ESC}1`);
+    // Who decided is named in the history, escaped and isolated; the id behind the name is not shown on the card.
+    expect(isolated.some((text) => text.includes(`Ann${ESC}Lee`))).toBe(true);
+    expect(container.textContent).not.toContain(`by${ESC}someone`);
+    // The heading says the request in words; the tool name in it is escaped like any other.
     expect(screen.getByRole('heading', { level: 3 }).querySelector('bdi')?.textContent).toBe(
       `Someone wants to use ${FSI}“${ESC}tpircs”${PDI} (${FSI}ext:evil${PDI})`
     );
   });
 
   it('a history reason that reads "Approved ✓" is never the component status text', () => {
-    const approval = hostile();
-    const { container } = renderController(
-      fakeController({
-        approvals: [approval],
-        detail: { id: approval.id, status: 'loaded', approval, arguments: { a: 1 } },
-      })
-    );
+    const { container } = renderHostile(hostile());
     const live = container.querySelector('.nc-live');
     expect(live?.textContent).toBe('1 request is waiting for you.');
     expect(live?.textContent).not.toContain('Approved');
@@ -98,21 +98,21 @@ describe('c1-2 every server-controlled string is escaped and isolated', () => {
   });
 });
 
-describe('c2-9 a very long tool reference is cut in a row and the heading, whole in the facts', () => {
-  it('shows 200 characters and an ellipsis, with the full value in the detail facts', () => {
+describe('c2-9 a very long tool reference is cut on the card and in its heading, whole in the raw approval', () => {
+  it('shows 200 characters and an ellipsis, with the full value in the raw facts', () => {
     const long = 'tool-' + 'x'.repeat(1000);
     renderController(
       fakeController({
         approvals: [approvalSummary({ id: 'apr_1', tool_ref: long })],
-        detail: detailStates('apr_1', { approval: { tool_ref: long } }).loaded,
+        details: cardsOf(detailStates('apr_1', { approval: { tool_ref: long } }).loaded),
       })
     );
-    // The title cuts the tool at 80 characters; the row also shows the reference, cut at 200, and the facts all of it.
+    // The title cuts the tool at 80 characters; the card also shows the reference, cut at 200, and the raw facts all of it.
     const title = `Someone wants to ${FSI}${long.slice(0, 80).replace('-', ' ')}…${PDI}`;
-    const row = document.querySelector('.nc-row-tool');
-    expect(row?.textContent).toBe(title);
-    expect(document.querySelector('.nc-detail > h3')?.textContent).toBe(title);
+    expect(document.querySelector('.nc-approval-card > h3')?.textContent).toBe(title);
     expect(document.querySelector('.nc-row-ref')?.textContent).toBe(`${long.slice(0, 200)}…`);
-    expect(document.querySelector('.nc-facts dd')?.textContent).toBe(long);
+    fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
+    const raw = [...document.querySelectorAll('.nc-raw .nc-facts dd')].map((dd) => dd.textContent);
+    expect(raw).toContain(long);
   });
 });

@@ -30,7 +30,7 @@ import type { ActionStatusController } from '../action-status-types.js';
 import type { ApprovalsController, ApprovalsError } from '../approvals-types.js';
 import { Approvals as ApprovalsFromEntry } from '../approvals.js';
 import { NcProvider, useNc, useSlot } from '../slots.js';
-import { queueRows } from '../testing/component-harness.js';
+import { cardsOf, queueRows } from '../testing/component-harness.js';
 import { approvalSummary, detailStates, fakeController } from '../testing/fake-controller.js';
 import { ActionStatus } from './ActionStatus.js';
 import { ApprovalRequest } from './ApprovalRequest.js';
@@ -178,35 +178,39 @@ const SCENARIOS: readonly Scenario[] = [
       />
     ),
     steps: async (user) => {
-      await user.click(screen.getByRole('button', { name: 'Recently decided' }));
+      await user.click(screen.getByRole('button', { name: 'History' }));
     },
     atLeast: 6,
   },
   {
-    name: 'Approvals: the detail with the call shown, "show all", approve, deny, close',
+    name: 'Approvals: a card with a long call read in full, "show all", approve, deny, details',
     element: (slotted) => (
       <Approvals
         {...slotted}
         controller={approvalsController({
-          detail: detailStates('apr_1', {
-            arguments: { note: 'x'.repeat(5000) },
-            approval: { side_effect_level: 'delete' },
-          }).loaded,
+          details: cardsOf(
+            detailStates('apr_1', {
+              arguments: { note: 'x'.repeat(5000) },
+              approval: { side_effect_level: 'delete' },
+            }).loaded
+          ),
         })}
       />
     ),
     steps: async (user) => {
+      await user.click(screen.getByRole('button', { name: 'Read full message to approve' }));
+      await user.click(screen.getByRole('button', { name: 'Show details' }));
       await user.click(screen.getByRole('button', { name: 'Approve' }));
     },
     atLeast: 6,
   },
   {
-    name: 'Approvals: the detail with the digest only (copy) and a failed decision (sign in again)',
+    name: 'Approvals: a card with the digest only and a failed decision (sign in again)',
     element: (slotted) => (
       <Approvals
         {...slotted}
         controller={approvalsController({
-          detail: detailStates('apr_1').loaded,
+          details: cardsOf(detailStates('apr_1').loaded),
           approve: () => Promise.resolve({ ok: false, error: unauthorized }),
         })}
       />
@@ -215,26 +219,33 @@ const SCENARIOS: readonly Scenario[] = [
       await user.click(screen.getByRole('button', { name: 'Approve' }));
       await screen.findByRole('button', { name: 'Sign in again' });
     },
-    atLeast: 7,
+    atLeast: 6,
   },
   ...(['unavailable', 'error', 'unauthorized'] as const).map((status): Scenario => ({
-    name: `Approvals: a detail that is ${status}`,
+    name: `Approvals: a card whose read is ${status}`,
     element: (slotted) => (
       <Approvals
         {...slotted}
-        controller={approvalsController({ detail: detailStates('apr_1')[status] })}
+        controller={approvalsController({ details: cardsOf(detailStates('apr_1')[status]) })}
       />
     ),
-    atLeast: 4,
+    atLeast: 3,
   })),
   {
-    name: 'Approvals: the boundary fallback of the queue and of the detail',
+    name: 'Approvals: the boundary fallback of the module and of one card',
     element: (slotted) => (
-      <Approvals
-        {...slotted}
-        labels={throwing(['queueHeading', 'detailClose'])}
-        controller={approvalsController({ detail: detailStates('apr_1').loaded })}
-      />
+      <>
+        <Approvals
+          {...slotted}
+          labels={throwing(['queueHeading'])}
+          controller={approvalsController({})}
+        />
+        <Approvals
+          {...slotted}
+          labels={throwing(['cardShowDetails'])}
+          controller={approvalsController({ details: cardsOf(detailStates('apr_1').loaded) })}
+        />
+      </>
     ),
     atLeast: 2,
   },
@@ -318,7 +329,7 @@ describe('one Button replaces every button', () => {
     const controller = fakeController({
       approvals: queueRows(1),
       status: 'ready',
-      detail: detailStates('apr_1').loaded,
+      details: cardsOf(detailStates('apr_1').loaded),
     });
     render(<Approvals controller={controller} components={{ Button: Marker }} />);
     expect(screen.getByRole('button', { name: 'Approve' }).getAttribute('data-replaced')).toBe(
@@ -399,19 +410,19 @@ describe('the other roles', () => {
           error: unauthorized,
           loadRecent,
           approveMany: () => Promise.resolve({ ok: true, results: [] }),
-          detail: detailStates('apr_1').loaded,
+          details: cardsOf(detailStates('apr_1').loaded),
         })}
       />
     );
     expect([...seen].sort()).toEqual(['Alert', 'Card', 'Checkbox', 'Tabs', 'Textarea']);
     expect(document.querySelector('textarea[data-role="Textarea"]')).not.toBeNull();
     expect(document.querySelector('input[data-role="Checkbox"]')).not.toBeNull();
-    expect(document.querySelector('[data-role="Card"].nc-detail')).not.toBeNull();
+    expect(document.querySelector('[data-role="Card"].nc-approval-card')).not.toBeNull();
     expect(document.querySelector('[data-role="Alert"].nc-error')).not.toBeNull();
     expect(
       document.querySelector('.nc-ui.nc-textarea, .nc-ui.nc-checkbox, .nc-ui.nc-card')
     ).toBeNull();
-    await user.click(screen.getByRole('button', { name: 'Recently decided' }));
+    await user.click(screen.getByRole('button', { name: 'History' }));
     expect(loadRecent).toHaveBeenCalled();
   });
 
@@ -462,7 +473,7 @@ describe("the README's replacement Button", () => {
         <Approvals
           controller={approvalsController({
             loadRecent: () => Promise.resolve(),
-            detail: detailStates('apr_1').loaded,
+            details: cardsOf(detailStates('apr_1').loaded),
           })}
         />
       </NcProvider>
@@ -470,8 +481,12 @@ describe("the README's replacement Button", () => {
     const buttons = [...document.querySelectorAll('button')];
     expect(buttons.length).toBeGreaterThan(4);
     expect(buttons.filter((button) => !button.classList.contains('my-button'))).toEqual([]);
-    expect(document.querySelectorAll('button.my-button.nc-row')).toHaveLength(2);
-    expect(document.querySelectorAll('button.my-button.nc-toggle')).toHaveLength(2);
+    // The card's own buttons: its details toggle and its decision.
+    expect(document.querySelectorAll('.nc-approval-card button.my-button').length).toBeGreaterThan(
+      2
+    );
+    // The three tabs: mine, others and history.
+    expect(document.querySelectorAll('button.my-button.nc-toggle')).toHaveLength(3);
   });
 });
 
@@ -484,16 +499,16 @@ describe('a replaced Alert that sets no role', () => {
     render(
       <NcProvider components={{ Alert: Bare }}>
         <Approvals
-          labels={throwing(['detailClose'])}
+          labels={throwing(['cardShowDetails'])}
           controller={approvalsController({
             status: 'error',
             error: unauthorized,
-            detail: detailStates('apr_1').loaded,
+            details: cardsOf(detailStates('apr_1').loaded),
           })}
         />
         <Approvals
           controller={approvalsController({
-            detail: detailStates('apr_2').loaded,
+            details: cardsOf(detailStates('apr_2').loaded),
             approve: () => Promise.resolve({ ok: false, error: unauthorized }),
           })}
         />
@@ -530,7 +545,7 @@ describe('a replaced Button that throws', () => {
           controller={fakeController({
             approvals: queueRows(1),
             status: 'ready',
-            detail: detailStates('apr_1').loaded,
+            details: cardsOf(detailStates('apr_1').loaded),
           })}
         />
       </main>
@@ -548,7 +563,7 @@ describe('toggling the components prop', () => {
     const controller = fakeController({
       approvals: queueRows(1),
       status: 'ready',
-      detail: detailStates('apr_1').loaded,
+      details: cardsOf(detailStates('apr_1').loaded),
     });
     const shown = render(<Approvals controller={controller} />);
     await user.type(screen.getByRole('textbox', { name: 'Reason (optional)' }), 'kept');
@@ -587,13 +602,17 @@ describe('precedence and context', () => {
         <NcProvider components={{ Button: Tagged('inner') }}>
           <Approvals
             components={{ Button: Tagged('prop') }}
-            controller={fakeController({ approvals: queueRows(1), status: 'ready' })}
+            controller={fakeController({
+              approvals: queueRows(1),
+              status: 'ready',
+              details: cardsOf(detailStates('apr_1').loaded),
+            })}
           />
           <ActionStatus status={actionStatus('error')} />
         </NcProvider>
       </NcProvider>
     );
-    expect(screen.getByRole('button', { name: /tool_1/ }).getAttribute('data-by')).toBe('prop');
+    expect(screen.getByRole('button', { name: 'Approve' }).getAttribute('data-by')).toBe('prop');
     expect(screen.getByRole('button', { name: 'Try again' }).getAttribute('data-by')).toBe('inner');
   });
 
@@ -607,7 +626,12 @@ describe('precedence and context', () => {
       </NcProvider>
     );
     expect(document.querySelectorAll('button:not([data-replaced])')).toHaveLength(0);
-    expect(document.querySelectorAll('[data-replaced]')).toHaveLength(2);
+    // The two tabs (the card is still being read, so it has no button yet) and the action status's retry.
+    expect([...document.querySelectorAll('[data-replaced]')].map((b) => b.textContent)).toEqual([
+      'Waiting for me 1',
+      'Waiting on others',
+      'Try again',
+    ]);
   });
 
   it('useNc gives the merged map and useSlot one role, from the slots entry', () => {
@@ -634,7 +658,7 @@ describe('labels are unchanged by a provider', () => {
       fakeController({
         approvals: queueRows(2),
         status: 'ready',
-        detail: detailStates('apr_1').loaded,
+        details: cardsOf(detailStates('apr_1').loaded),
       });
     const plain = render(<Approvals controller={controller()} labels={labels} />);
     const text = plain.container.textContent;

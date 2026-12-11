@@ -1,14 +1,14 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
+import type { ReactNode } from 'react';
 
-import { batchBlock } from '../approvals-batch.js';
-import type { ApprovalsController } from '../approvals-types.js';
+import { batchBlock, type BatchBlock } from '../approvals-batch.js';
+import type { ApprovalSummary, ApprovalsController } from '../approvals-types.js';
 import { RenderBoundary } from './boundary.js';
-import { Detail } from './detail.js';
+import { CardList } from './card-list.js';
 import { createTranslate } from './labels.js';
-import type { ApprovalsLabels, Translate } from './labels.js';
+import type { ApprovalsLabelKey, ApprovalsLabels, Translate } from './labels.js';
 import { BatchBar } from './batch.js';
-import { Queue } from './queue.js';
-import { Recent } from './recent.js';
+import { requestTitle } from './request-title.js';
 import { useNc, WithComponents } from './slots.js';
 import type { ModuleComponents } from './slots.js';
 
@@ -27,15 +27,10 @@ export interface ApprovalsProps {
   readonly components?: ModuleComponents;
 }
 
-/** How often the ages in the queue are recomputed. */
+/** How often the ages on the cards are recomputed. */
 const CLOCK_MS = 30_000;
 
-function withoutKey(
-  record: Readonly<Record<string, string>>,
-  key: string
-): Readonly<Record<string, string>> {
-  return Object.fromEntries(Object.entries(record).filter(([id]) => id !== key));
-}
+type View = 'mine' | 'others' | 'history';
 
 /** The live region: the count in words, then the message of the last action. */
 function Live({
@@ -64,13 +59,37 @@ function Live({
   );
 }
 
+/** A tab's label with its count: the list's length, and `+` when the list has more than its first page. */
+function tabLabel(
+  t: Translate,
+  key: ApprovalsLabelKey,
+  count: number | undefined,
+  truncated: boolean
+): ReactNode {
+  if (count === undefined) return t(key);
+  return (
+    <>
+      {t(key)}{' '}
+      <span className="nc-tab-count">{t(truncated ? 'tabCountMore' : 'tabCount', { count })}</span>
+    </>
+  );
+}
+
+function noBatchKey(
+  block: BatchBlock
+): 'rowNoBatchReadable' | 'rowNoBatchWithheld' | 'rowNoBatchUnknown' {
+  if (block === 'readable') return 'rowNoBatchReadable';
+  if (block === 'withheld') return 'rowNoBatchWithheld';
+  return 'rowNoBatchUnknown';
+}
+
 /**
- * The approvals queue and the detail of one request. It renders the controller's snapshot and calls its
- * actions. It holds no approval data of its own. It keeps only the reason typed for each approval, the id
- * just decided (so that detail stays hidden), the live-region message and a clock for the ages; the confirm
- * step, the error of a decision and the call's show-all state live in the child that uses them.
- * Structure only: the look comes from `styles.css` and the host's custom properties.
- * Render `<Approvals/>` on the client only: the ages come from the clock.
+ * The approvals in three tabs of full-width cards: Waiting for me (cards that can be decided), Waiting on others
+ * (the requests the caller made, shown only when the controller has `loadOthers`) and History (the recently decided,
+ * shown only when it has `loadRecent`). Each card's content is read as it nears the view. It renders the controller's
+ * snapshot and calls its actions; it keeps only the tab shown, the requests chosen for "Approve selected", the
+ * live-region message and a clock for the ages. Structure only: the look comes from `styles.css` and the host's
+ * custom properties. Render `<Approvals/>` on the client only: the ages come from the clock.
  */
 export function Approvals({ components, ...props }: ApprovalsProps) {
   return (
@@ -80,30 +99,40 @@ export function Approvals({ components, ...props }: ApprovalsProps) {
   );
 }
 
-function ApprovalsView({
+function ApprovalsView({ className, ...props }: Omit<ApprovalsProps, 'components'>) {
+  // Everything that reads a label or the controller renders inside the boundary, so a failure there leaves the host.
+  return (
+    <div className={['nc-root', 'nc-approvals', className].filter(Boolean).join(' ')}>
+      <RenderBoundary>
+        <ApprovalsBody {...props} />
+      </RenderBoundary>
+    </div>
+  );
+}
+
+function ApprovalsBody({
   controller,
-  className,
   labels,
   onSignIn,
-}: Omit<ApprovalsProps, 'components'>) {
-  const { Tabs } = useNc();
+}: Omit<ApprovalsProps, 'components' | 'className'>) {
+  const { Checkbox, Tabs } = useNc();
   const t = createTranslate(labels);
-  const queueHeadingId = useId();
-  const detailHeadingId = useId();
-  const queueHeadingRef = useRef<HTMLHeadingElement>(null);
-  const detailHeadingRef = useRef<HTMLHeadingElement>(null);
-  const rows = useRef(new Map<string, HTMLButtonElement>());
+  const mineHeadingId = useId();
+  const othersHeadingId = useId();
+  const historyHeadingId = useId();
+  const focusedHeadingId = useId();
+  const mineHeadingRef = useRef<HTMLHeadingElement>(null);
+  const items = useRef(new Map<string, HTMLLIElement>());
   // Seeded from the clock at first render; on a server the first ages can differ from the client's.
   const [now, setNow] = useState(() => Date.now());
   const [message, setMessage] = useState('');
-  // The reason typed for each approval, so it survives the detail reloading. Dropped on close and on a decision.
-  const [reasons, setReasons] = useState<Readonly<Record<string, string>>>({});
-  // The approval just decided: its detail stays hidden (the call is not shown again), whatever the controller still holds.
-  const [decided, setDecided] = useState<string | undefined>(undefined);
-  // Which list is shown, and the requests chosen for "Approve selected". Only the controller's own ids stay chosen.
-  const [view, setView] = useState<'pending' | 'recent'>('pending');
+  const [chosenView, setView] = useState<View>('mine');
+  // The requests chosen for "Approve selected". Only the controller's own ids stay chosen.
   const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set());
-  const recentHeadingId = useId();
+  // The approvals decided here: their cards leave at once (the call is not shown again), whatever the controller still
+  // holds, as the open detail did.
+  const [decided, setDecided] = useState<ReadonlySet<string>>(() => new Set());
+  const mine = controller.approvals.filter((approval) => !decided.has(approval.id));
 
   const mounted = useRef(true);
   useEffect(() => {
@@ -122,26 +151,27 @@ function ApprovalsView({
     };
   }, []);
 
-  const { detail } = controller;
-  const detailId = detail?.id;
-  const previousId = useRef(detailId);
-  const openId = useRef(detailId);
-  openId.current = detailId;
-  // Focus follows the detail: to its heading when one opens, back to its row (or the queue heading) when it closes.
-  useEffect(() => {
-    const previous = previousId.current;
-    previousId.current = detailId;
-    if (previous === detailId) return;
-    if (detailId !== undefined) {
-      detailHeadingRef.current?.focus();
-    } else if (previous !== undefined) {
-      (rows.current.get(previous) ?? queueHeadingRef.current)?.focus();
-    }
-  }, [detailId]);
+  const hasOthers = controller.loadOthers !== undefined;
+  const hasHistory = controller.loadRecent !== undefined;
+  // A tab whose loader the controller no longer has falls back to Waiting for me.
+  const view: View =
+    (chosenView === 'others' && !hasOthers) || (chosenView === 'history' && !hasHistory)
+      ? 'mine'
+      : chosenView;
 
-  const rowRef = useCallback((id: string, element: HTMLButtonElement | null) => {
-    if (element === null) rows.current.delete(id);
-    else rows.current.set(id, element);
+  // "Waiting on others" is absent until it is first loaded, and again after the controller's options change: while
+  // its tab is shown and it is absent, it is asked for (once each time it goes missing).
+  const othersMissing = controller.others === undefined;
+  // The controller is read through a ref, so a new controller object alone does not ask again.
+  const latest = useRef(controller);
+  latest.current = controller;
+  useEffect(() => {
+    if (view === 'others' && othersMissing) void latest.current.loadOthers?.();
+  }, [view, othersMissing]);
+
+  const itemRef = useCallback((id: string, element: HTMLLIElement | null) => {
+    if (element === null) items.current.delete(id);
+    else items.current.set(id, element);
   }, []);
 
   const signIn =
@@ -150,129 +180,271 @@ function ApprovalsView({
       void controller.refresh();
     });
 
-  const showDetail = detail !== undefined && detail.id !== decided;
-  const hasRecent = controller.loadRecent !== undefined;
   // A request that left the queue, or that a refresh made not approvable from the queue (its call can be read, its state
   // is unknown or it is decided), leaves the choice, so "Approve selected" counts and confirms only what can be sent.
   const stillChosen = controller.approvals
     .filter((a) => chosen.has(a.id) && batchBlock(a) === undefined)
     .map((a) => a.id);
-  const select = (next: 'pending' | 'recent'): void => {
+  const choosable = controller.approveMany !== undefined;
+
+  const select = (next: View): void => {
     setView(next);
-    if (next === 'recent') void controller.loadRecent?.();
+    if (next === 'history') void controller.loadRecent?.();
+    // The first read of "waiting on others" is the effect's; pressing it again reads it again.
+    if (next === 'others' && controller.others !== undefined) void controller.loadOthers?.();
   };
 
-  return (
-    <div className={['nc-root', 'nc-approvals', className].filter(Boolean).join(' ')}>
-      <RenderBoundary>
-        {hasRecent ? (
-          <Tabs
-            className="nc-tabs"
-            label={t('queueHeading')}
-            items={[
-              { value: 'pending', label: t('tabPending') },
-              { value: 'recent', label: t('tabRecent') },
-            ]}
-            value={view}
-            onValueChange={(next) => {
-              select(next === 'recent' ? 'recent' : 'pending');
-            }}
-            // Choosing Recent again reads it again, as the module's own toggles did.
-            onReselect={(again) => {
-              if (again === 'recent') select('recent');
-            }}
-          />
-        ) : null}
-        {view === 'recent' && hasRecent ? (
-          <Recent
-            controller={controller}
-            t={t}
-            now={now}
-            headingId={recentHeadingId}
-            onSelect={(id) => {
-              setDecided(undefined);
-              setMessage('');
-              controller.openDetail(id);
-            }}
-            onSignIn={signIn}
-          />
-        ) : (
-          <>
-            <Queue
-              controller={controller}
-              t={t}
-              now={now}
-              headingId={queueHeadingId}
-              headingRef={queueHeadingRef}
-              rowRef={rowRef}
-              onSelect={(id) => {
-                setDecided(undefined);
-                setMessage('');
-                controller.openDetail(id);
-              }}
-              onSignIn={signIn}
-              chosen={new Set(stillChosen)}
-              onChoose={(id, on) => {
+  const onResolved = (id: string, decision: 'approved' | 'denied'): void => {
+    // A result that arrives after the whole component is gone touches nothing.
+    if (!mounted.current) return;
+    setMessage(t(decision === 'approved' ? 'resultApproved' : 'resultDenied'));
+    setDecided((current) => new Set(current).add(id));
+    // A controller that predates cards showed this card as its open detail, as does a host's deep link: it is closed.
+    if (controller.detail?.id === id) controller.closeDetail();
+    // Focus goes to the next card's heading, or to the list's heading after the last one.
+    const index = mine.findIndex((approval) => approval.id === id);
+    const next = index === -1 ? undefined : mine[index + 1];
+    const heading =
+      next === undefined ? null : items.current.get(next.id)?.querySelector<HTMLElement>('h3');
+    (heading ?? mineHeadingRef.current)?.focus();
+  };
+
+  const beforeCard = (approval: ApprovalSummary): ReactNode => {
+    if (!choosable) return null;
+    const block = batchBlock(approval);
+    const sending = controller.resolving.has(approval.id);
+    return (
+      <div className="nc-card-choose">
+        {block === undefined ? (
+          <label className="nc-choose">
+            <Checkbox
+              checked={stillChosen.includes(approval.id)}
+              disabled={sending}
+              onChange={(event) => {
+                const on = event.currentTarget.checked;
                 setChosen((current) => {
-                  const next = new Set(current);
-                  if (on) next.add(id);
-                  else next.delete(id);
-                  return next;
+                  const nextChosen = new Set(current);
+                  if (on) nextChosen.add(approval.id);
+                  else nextChosen.delete(approval.id);
+                  return nextChosen;
                 });
               }}
             />
-            <BatchBar
-              controller={controller}
-              t={t}
-              selected={stillChosen}
-              digests={new Map(controller.approvals.map((a) => [a.id, a.action_digest]))}
-              onDone={(text) => {
-                if (!mounted.current) return;
-                setChosen(new Set());
-                setMessage(text);
-              }}
-              onSignIn={signIn}
-            />
-          </>
+            <span className="nc-visually-hidden">
+              {t('rowSelect', { tool: requestTitle(approval, t) })}
+            </span>
+          </label>
+        ) : (
+          // Said in words beside the card, so a person who cannot see that the box is missing still learns why.
+          <span className="nc-muted">{t(noBatchKey(block))}</span>
         )}
-        <Live controller={controller} t={t} message={message} />
-      </RenderBoundary>
-      {showDetail ? (
-        <RenderBoundary key={detail.id}>
-          <Detail
-            reason={reasons[detail.id] ?? ''}
-            onReasonChange={(reason) => {
-              setReasons((current) => ({ ...current, [detail.id]: reason }));
-            }}
-            detail={detail}
-            controller={controller}
-            decide={controller}
-            t={t}
-            headingId={detailHeadingId}
-            headingRef={detailHeadingRef}
-            onClose={() => {
-              setReasons((current) => withoutKey(current, detail.id));
-              controller.closeDetail();
-            }}
-            onSignIn={signIn}
-            onCopyResult={(copied) => {
-              setMessage(t(copied ? 'callCopied' : 'callCopyFailed'));
-            }}
-            onResolved={(id, decision) => {
-              // A result that arrives after the whole component is gone touches nothing.
-              if (!mounted.current) return;
-              setDecided(id);
-              setReasons((current) => withoutKey(current, id));
-              setMessage(t(decision === 'approved' ? 'resultApproved' : 'resultDenied'));
-              // The result can arrive after the person closed this detail or opened another; only close the one decided.
-              if (openId.current === id) {
-                controller.closeDetail();
-                queueHeadingRef.current?.focus();
+        {sending ? <span className="nc-muted">{t('rowSending')}</span> : null}
+      </div>
+    );
+  };
+
+  const tabs = [
+    {
+      value: 'mine',
+      label: tabLabel(
+        t,
+        'tabMine',
+        controller.status === 'ready' ? controller.approvals.length : undefined,
+        controller.truncated
+      ),
+    },
+    ...(hasOthers
+      ? [
+          {
+            value: 'others',
+            label: tabLabel(
+              t,
+              'tabOthers',
+              controller.others?.status === 'ready'
+                ? controller.others.approvals.length
+                : undefined,
+              controller.others?.truncated === true
+            ),
+          },
+        ]
+      : []),
+    ...(hasHistory ? [{ value: 'history', label: t('tabHistory') }] : []),
+  ];
+
+  let panel: ReactNode;
+  if (view === 'others') {
+    const others = controller.others;
+    const status = others?.status ?? 'loading';
+    panel = (
+      <CardList
+        approvals={others?.approvals ?? []}
+        mode="watch"
+        controller={controller}
+        t={t}
+        now={now}
+        heading={t('othersHeading')}
+        headingId={othersHeadingId}
+        emptyKey="othersEmpty"
+        loading={status === 'idle' || status === 'loading'}
+        loadingKey="othersLoading"
+        error={others?.error}
+        failed={status === 'error'}
+        onRetry={() => {
+          void controller.loadOthers?.();
+        }}
+        retryKey="othersRetry"
+        connection={others?.connection}
+        truncatedKey={others?.truncated === true ? 'othersTruncated' : undefined}
+        more={others?.truncated === true}
+        moreKey="othersShowMore"
+        onLoadMore={
+          controller.loadMoreOthers === undefined
+            ? undefined
+            : () => {
+                void controller.loadMoreOthers?.();
               }
-            }}
-          />
-        </RenderBoundary>
+        }
+        onSignIn={signIn}
+      />
+    );
+  } else if (view === 'history') {
+    const recent = controller.recent;
+    const loading = recent === undefined || recent.status === 'idle' || recent.status === 'loading';
+    panel = (
+      <CardList
+        approvals={recent?.approvals ?? []}
+        mode="history"
+        controller={controller}
+        t={t}
+        now={now}
+        heading={t('recentHeading')}
+        headingId={historyHeadingId}
+        emptyKey="recentEmpty"
+        loading={loading}
+        loadingKey="recentLoading"
+        error={recent?.status === 'error' ? recent.error : undefined}
+        failed={recent?.status === 'error'}
+        onRetry={() => {
+          void controller.loadRecent?.();
+        }}
+        retryKey="recentRetry"
+        more={recent?.more === true}
+        moreKey="recentShowMore"
+        loadingMore={recent?.loadingMore === true}
+        onLoadMore={() => {
+          void controller.loadMoreRecent?.();
+        }}
+        onSignIn={signIn}
+      />
+    );
+  } else {
+    const { status } = controller;
+    panel = (
+      <>
+        <CardList
+          approvals={mine}
+          mode="decide"
+          controller={controller}
+          t={t}
+          now={now}
+          heading={t('queueHeading')}
+          headingId={mineHeadingId}
+          headingRef={mineHeadingRef}
+          loading={status === 'idle' || status === 'loading'}
+          loadingKey="queueLoading"
+          error={controller.error}
+          failed={status === 'error'}
+          onRetry={() => {
+            void controller.refresh();
+          }}
+          retryKey="queueRetry"
+          connection={controller.connection}
+          truncatedKey={controller.truncated ? 'queueTruncated' : undefined}
+          more={controller.truncated}
+          moreKey="queueShowMore"
+          onLoadMore={
+            controller.loadMore === undefined
+              ? undefined
+              : () => {
+                  void controller.loadMore?.();
+                }
+          }
+          onSignIn={signIn}
+          onResolved={onResolved}
+          itemRef={itemRef}
+          before={beforeCard}
+        />
+        <BatchBar
+          controller={controller}
+          t={t}
+          selected={stillChosen}
+          digests={new Map(controller.approvals.map((a) => [a.id, a.action_digest]))}
+          onDone={(text) => {
+            if (!mounted.current) return;
+            setChosen(new Set());
+            setMessage(text);
+          }}
+          onSignIn={signIn}
+        />
+        <Live controller={controller} t={t} message={message} />
+      </>
+    );
+  }
+
+  // The approval a host opened by id (`openDetail`, a deep link) that the tab shown does not list: it is shown as a card
+  // of its own above the tab, read like any other card, until it is closed or decided.
+  const shown =
+    view === 'others'
+      ? controller.others?.approvals
+      : view === 'history'
+        ? controller.recent?.approvals
+        : controller.approvals;
+  const opened = controller.detail;
+  const focused =
+    opened !== undefined &&
+    'approval' in opened &&
+    !decided.has(opened.id) &&
+    !(shown ?? []).some((approval) => approval.id === opened.id)
+      ? opened.approval
+      : undefined;
+
+  return (
+    <>
+      {focused === undefined ? null : (
+        <CardList
+          approvals={[focused]}
+          mode={focused.state === 'pending' ? 'decide' : 'history'}
+          controller={controller}
+          t={t}
+          now={now}
+          heading={t('detailHeadingFallback')}
+          headingId={focusedHeadingId}
+          loading={false}
+          loadingKey="detailLoading"
+          onRetry={() => {
+            controller.retryDetail();
+          }}
+          retryKey="detailRetryNow"
+          onSignIn={signIn}
+          onResolved={onResolved}
+        />
+      )}
+      {tabs.length > 1 ? (
+        <Tabs
+          className="nc-tabs"
+          label={t('queueHeading')}
+          items={tabs}
+          value={view}
+          onValueChange={(next) => {
+            select(next === 'others' ? 'others' : next === 'history' ? 'history' : 'mine');
+          }}
+          // Choosing History or Waiting on others again reads it again, as the module's own toggles did.
+          onReselect={(again) => {
+            if (again === 'history' || again === 'others') select(again);
+          }}
+        />
       ) : null}
-    </div>
+      {panel}
+    </>
   );
 }

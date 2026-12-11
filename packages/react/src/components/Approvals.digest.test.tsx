@@ -4,7 +4,7 @@ import { userEvent } from '@testing-library/user-event';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { Approvals } from './Approvals.js';
-import { queueRows } from '../testing/component-harness.js';
+import { cardsOf, queueRows } from '../testing/component-harness.js';
 import { detailStates, fakeController } from '../testing/fake-controller.js';
 import type { FakeController } from '../testing/fake-controller.js';
 
@@ -16,13 +16,12 @@ function loadedWith(
   digest: string | undefined,
   level: 'write' | 'delete' = 'write'
 ): FakeController {
+  const changed = digest === undefined ? {} : { action_digest: digest };
   const states = detailStates('apr_1', {
-    approval: {
-      side_effect_level: level,
-      ...(digest === undefined ? {} : { action_digest: digest }),
-    },
+    approval: { side_effect_level: level, ...changed },
   });
-  return fakeController({ approvals: queueRows(1), detail: states.loaded });
+  // The queue row and the card's read move together, as the store's do once the card is read again.
+  return fakeController({ approvals: queueRows(1, changed), details: cardsOf(states.loaded) });
 }
 
 const approve = (): HTMLButtonElement =>

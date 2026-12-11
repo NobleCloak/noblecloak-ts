@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, render, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
@@ -12,7 +12,7 @@ import {
   toolHidingArguments,
 } from '../testing/approvals-harness.js';
 import type { Harness } from '../testing/approvals-harness.js';
-import { findRowById } from '../testing/rows.js';
+import { findCardById } from '../testing/rows.js';
 import { DEFAULT_LABELS } from './labels.js';
 import { Approvals } from './Approvals.js';
 
@@ -69,6 +69,9 @@ const REV6_WORDS = [
   DEFAULT_LABELS.callNotEnabled,
   DEFAULT_LABELS.callNotSent,
   DEFAULT_LABELS.callWithheld,
+  DEFAULT_LABELS.cardNotEnabled,
+  DEFAULT_LABELS.cardNotSent,
+  DEFAULT_LABELS.cardWithheld,
 ];
 
 describe('the rev 5 wrapper', () => {
@@ -87,17 +90,21 @@ describe('the rev 5 wrapper', () => {
       return <Approvals controller={controller} />;
     }
     render(<Probe />);
-    const rowButton = await findRowById(opened.id);
+    const card = await findCardById(() => controller?.approvals, opened.id);
     const row = controller?.approvals.find((a) => a.id === opened.id);
     expect(row).toBeDefined();
     for (const r of controller?.approvals ?? []) expect(carried(r)).toEqual([]);
-    await user.click(rowButton);
+    // The card is read as it comes into view; its read is what the card shows.
     await waitFor(() => {
-      expect(controller?.detail).toMatchObject({ id: opened.id, status: 'loaded' });
+      expect(controller?.details?.get(opened.id)).toMatchObject({
+        id: opened.id,
+        status: 'loaded',
+      });
     });
-    const detail = controller?.detail;
+    await user.click(within(card).getByRole('button', { name: 'Show details' }));
+    const read = controller?.details?.get(opened.id);
     expect(
-      JSON.stringify(detail, (key, v: unknown) => (REV6_MEMBERS.includes(key) ? '<<REV6>>' : v))
+      JSON.stringify(read, (key, v: unknown) => (REV6_MEMBERS.includes(key) ? '<<REV6>>' : v))
     ).not.toContain('<<REV6>>');
     for (const r of controller?.recent?.approvals ?? []) expect(carried(r)).toEqual([]);
     const text = document.body.textContent;

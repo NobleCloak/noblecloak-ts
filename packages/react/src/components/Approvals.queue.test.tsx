@@ -12,7 +12,7 @@ import {
   renderHost,
 } from '../testing/component-harness.js';
 import { axe } from '../testing/axe.js';
-import { FSI, someoneWants } from '../testing/isolates.js';
+import { someoneWants } from '../testing/isolates.js';
 import { approvalSummary, detailStates, fakeController } from '../testing/fake-controller.js';
 
 afterEach(() => {
@@ -21,7 +21,7 @@ afterEach(() => {
 });
 
 describe('the queue', () => {
-  it('lists each request as a button that says what is asked, the level word, the age and what to do', () => {
+  it('lists each request as a card that says what is asked, the level word and the age', () => {
     vi.useFakeTimers({ toFake: ['Date'] });
     vi.setSystemTime(new Date('2026-10-05T12:05:00Z'));
     renderController(
@@ -33,33 +33,31 @@ describe('the queue', () => {
       })
     );
     const list = screen.getByRole('list', { name: 'Approval requests' });
-    const rows = within(list).getAllByRole('button');
-    expect(rows).toHaveLength(2);
-    expect(rows[0]?.textContent).toContain(someoneWants('tool 1', 'ext:billing'));
-    expect(rows[0]?.textContent).toContain('Level: delete');
-    expect(rows[0]?.textContent).toContain('Review and decide');
-    // The whole tool reference stays in the row, so tools that read alike are told apart; the digest is in the detail.
-    expect(rows[0]?.textContent).toContain('ext:billing:tool_1');
-    expect(rows[0]?.textContent).not.toContain('Digest');
-    expect(rows[0]?.textContent).not.toContain('a3f1c0de');
-    expect(rows[0]?.textContent).toContain('5 min ago');
-    expect(rows[1]?.textContent).toContain('1 d ago');
-    expect(rows[1]?.textContent).toContain('Level: external');
+    const cards = within(list).getAllByRole('article');
+    expect(cards).toHaveLength(2);
+    expect(within(at(cards, 0)).getByRole('heading', { level: 3 }).textContent).toBe(
+      someoneWants('tool 1', 'ext:billing')
+    );
+    expect(at(cards, 0).querySelector('.nc-pill')?.textContent).toBe('delete');
+    // The whole tool reference stays on the card, so tools that read alike are told apart; the digest is in the raw view.
+    expect(at(cards, 0).textContent).toContain('ext:billing:tool_1');
+    expect(at(cards, 0).textContent).not.toContain('Digest');
+    expect(at(cards, 0).textContent).not.toContain('a3f1c0de');
+    expect(at(cards, 0).textContent).toContain('5 min ago');
+    expect(at(cards, 1).textContent).toContain('1 d ago');
+    expect(at(cards, 1).querySelector('.nc-pill')?.textContent).toBe('external');
   });
 
-  it('opens the detail of a row on click and marks the open row with aria-current', async () => {
-    const user = userEvent.setup();
+  it('reads the content of each card as it comes into view, and opens no detail', () => {
     const host = renderHost({
       approvals: queueRows(2),
       detailFor: (id) => detailStates(id).loading,
     });
-    const rows = screen.getAllByRole('button', {
-      name: new RegExp(`wants to ${FSI}tool \\d`),
-    });
-    expect(rows.map((row) => row.getAttribute('aria-current'))).toEqual([null, null]);
-    await user.click(at(rows, 1));
-    expect(host.calls).toEqual([{ method: 'openDetail', args: ['apr_2'] }]);
-    expect(rows.map((row) => row.getAttribute('aria-current'))).toEqual([null, 'true']);
+    expect(host.calls).toEqual([
+      { method: 'readCard', args: ['apr_1'] },
+      { method: 'readCard', args: ['apr_2'] },
+    ]);
+    expect(screen.getAllByText('Loading what it wants to do…')).toHaveLength(2);
   });
 
   it('says in words when the queue is empty', () => {
@@ -107,11 +105,13 @@ describe('the queue', () => {
   });
 
   it('announces the count of waiting requests in a polite live region', () => {
+    const live = (): HTMLElement => at([...document.querySelectorAll<HTMLElement>('.nc-live')], 0);
     const many = renderController(fakeController({ approvals: queueRows(3) }));
-    expect(screen.getByRole('status').textContent).toContain('3 requests are waiting for you.');
+    expect(live().getAttribute('role')).toBe('status');
+    expect(live().textContent).toContain('3 requests are waiting for you.');
     many.unmount();
     renderController(fakeController({ approvals: queueRows(1) }));
-    expect(screen.getByRole('status').textContent).toContain('1 request is waiting for you.');
+    expect(live().textContent).toContain('1 request is waiting for you.');
   });
 
   it('never carries arguments in a row', () => {

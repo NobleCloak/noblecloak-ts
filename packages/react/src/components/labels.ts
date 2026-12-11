@@ -42,8 +42,22 @@ export const DEFAULT_LABELS = {
   rowDecidedBy: '{resolution} by {name}',
   rowDecidedNobody: '{resolution}',
   queueShowMore: 'Show more requests',
+  /** Not shown since the three tabs (`tabMine`, `tabOthers`, `tabHistory`). Kept so a host's override still type-checks. */
   tabPending: 'Waiting for you',
+  /** Not shown since the three tabs (`tabMine`, `tabOthers`, `tabHistory`). Kept so a host's override still type-checks. */
   tabRecent: 'Recently decided',
+  // The three tabs of cards. A tab's count is the list's length; `More` when the list has more than its first page.
+  tabMine: 'Waiting for me',
+  tabOthers: 'Waiting on others',
+  tabHistory: 'History',
+  tabCount: '{count}',
+  tabCountMore: '{count}+',
+  othersHeading: 'Requests you made that are waiting on others',
+  othersLoading: 'Loading your requests…',
+  othersEmpty: 'None of your requests is waiting on anyone.',
+  othersRetry: 'Try again',
+  othersTruncated: 'Only your first requests are shown. More are waiting.',
+  othersShowMore: 'Show more of your requests',
   recentHeading: 'Recently decided requests',
   recentLoading: 'Loading decided requests…',
   recentEmpty: 'Nothing has been decided yet.',
