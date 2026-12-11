@@ -189,11 +189,45 @@ describe('ApprovalCard', () => {
 
   it('2e. a key with a blank, an invisible character or nothing at all is shown quoted', () => {
     renderCard({
-      args: { amount: 5, 'amount ': 500, 'a  b': 1, 'a b': 2, '': 3, 'a‮b': 4 },
+      args: {
+        amount: 5,
+        'amount ': 500,
+        'a  b': 1,
+        'a b': 2,
+        '': 3,
+        [`a${String.fromCodePoint(0x202e)}b`]: 4,
+      },
     });
     const terms = fieldTerms();
     expect(terms).toEqual(['amount', '"amount "', '"a  b"', '"a b"', '""', '"a\\u202Eb"']);
     // Every label reads differently from every other.
+    expect(new Set(terms).size).toBe(terms.length);
+  });
+
+  it('2e2. only a plain identifier is shown bare; any other key is quoted', () => {
+    const zwsp = String.fromCodePoint(0x200b);
+    const lookAlike = '"a\\u200B"'; // the characters " a \ u 2 0 0 B "
+    renderCard({
+      args: {
+        to_: 1,
+        'send-to': 2,
+        amount: 3,
+        'a"b': 4,
+        naïve: 5,
+        [lookAlike]: 6,
+        [`a${zwsp}`]: 7,
+      },
+    });
+    const terms = fieldTerms();
+    expect(terms).toEqual([
+      'to_',
+      'send-to',
+      'amount',
+      '"a\\"b"',
+      '"naïve"',
+      '"\\"a\\\\u200B\\""',
+      '"a\\u200B"',
+    ]);
     expect(new Set(terms).size).toBe(terms.length);
   });
 

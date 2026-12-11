@@ -89,15 +89,18 @@ export function cardView(
   return { fieldsWhole, shown, whole: callIsWhole(shown) };
 }
 
+/** A key shown bare: a plain identifier, which cannot read as the quoted form of another key. */
+const PLAIN_KEY = /^[A-Za-z0-9_.-]+$/;
+
 /**
- * A key as its label: exactly as written, never put in words (the label must name the field the tool reads). A key
- * that is empty or holds a blank or an invisible character is shown JSON-quoted with escapes, as the full call shows
- * keys, so `amount` and `amount ` (or `""`) cannot pass for one another.
+ * A key as its label, never put in words (the label must name the field the tool reads). A plain identifier
+ * (`[A-Za-z0-9_.-]+`) is shown bare; every other key (empty, or holding a blank, a quote, a backslash, a colon, any
+ * non-ASCII or invisible character) is shown JSON-quoted with escapes, as the full call shows keys. So `amount` and
+ * `amount `, or a literal key spelling the escaped form of `a` + U+200B and the key `a` + U+200B itself, cannot pass
+ * for one another.
  */
 export function keyLabel(key: string): string {
-  return key === '' || /\s/u.test(key) || escapeInvisible(key) !== key
-    ? escapeInvisible(JSON.stringify(key))
-    : key;
+  return PLAIN_KEY.test(key) ? key : escapeInvisible(JSON.stringify(key));
 }
 
 /** Why the card shows no arguments: the reason `digestOnlyLabel` chose, in words that name no digest (the card has none). */
