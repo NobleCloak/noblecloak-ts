@@ -604,6 +604,46 @@ describe('the focused card is the open detail (design C.0)', () => {
     expect(methods.indexOf('openDetail')).toBeLessThan(methods.indexOf('deny'));
   });
 
+  it('a "Waiting on others" card expanded or detailed is never the open detail, and Waiting for me then shows no focused request', async () => {
+    const user = userEvent.setup();
+    const watched = queueRows(1).map((row) => ({ ...row, id: 'apr_w' }));
+    const controller = fakeController({
+      approvals: queueRows(1),
+      details: new Map([
+        ['apr_1', detailStates('apr_1').loaded],
+        ['apr_w', detailStates('apr_w', { arguments: nine }).loaded],
+      ]),
+      others: others({ approvals: watched }),
+    });
+    render(<Approvals controller={controller} />);
+    await user.click(screen.getByRole('button', { name: /Waiting on others/ }));
+    const card = at(cards(), 0);
+    await user.click(within(card).getByRole('button', { name: 'Show all' }));
+    await user.click(within(card).getByRole('button', { name: 'Show details' }));
+    expect(calledWith(controller, 'openDetail')).toEqual([]);
+    await user.click(screen.getByRole('button', { name: /Waiting for me/ }));
+    expect(screen.queryByRole('button', { name: 'Close this request' })).toBeNull();
+    expect(cards()).toHaveLength(1);
+  });
+
+  it("a History card's Show details is never the open detail", async () => {
+    const user = userEvent.setup();
+    const decided = detailStates('apr_h').resolved;
+    const controller = fakeController({
+      approvals: queueRows(1),
+      details: new Map<string, ApprovalDetailState>([
+        ['apr_1', detailStates('apr_1').loaded],
+        ['apr_h', decided],
+      ]),
+      loadRecent: () => Promise.resolve(),
+      recent: { status: 'ready', approvals: [decided.approval], more: false, loadingMore: false },
+    });
+    render(<Approvals controller={controller} />);
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    await user.click(within(at(cards(), 0)).getByRole('button', { name: 'Show details' }));
+    expect(calledWith(controller, 'openDetail')).toEqual([]);
+  });
+
   it('the card that already is the open detail is not opened again', async () => {
     const user = userEvent.setup();
     const controller = fakeController({

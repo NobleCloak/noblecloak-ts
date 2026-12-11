@@ -36,7 +36,8 @@ export interface ApprovalCardProps {
   readonly mode: ApprovalCardMode;
   /**
    * Called with the id when the person opens the card's full call, shows its details or starts a decision on it, so the
-   * list can make it the focused card. Without it, a controller that predates cards is asked `openDetail` directly.
+   * list can make it the focused card. Called in `decide` mode only. Without it, a controller that predates cards is
+   * asked `openDetail` directly.
    */
   readonly onFocus?: (id: string) => void;
   /** Given, the card offers Close (it is the focused card), which calls this. */
@@ -86,8 +87,10 @@ export function ApprovalCard({
   const { Alert, Button, Card } = useNc();
   const headingId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
+  // Only a card that can be decided takes focus. A "Waiting on others" or History card never becomes the open detail:
+  // on another tab it would be shown as the focused request, with Approve and Deny, which it is not the person's to use.
   const focus = (): void => {
-    onFocus?.(row.id);
+    if (mode === 'decide') onFocus?.(row.id);
   };
   const [reason, setReason] = useState('');
   const [expanded, setExpanded] = useState(false);
@@ -144,19 +147,22 @@ export function ApprovalCard({
   let body: ReactNode;
   switch (read?.status) {
     case undefined:
-      // A controller that predates cards reads one approval at a time, as its open detail: the card asks for it.
+      // A controller that predates cards reads one approval at a time, as its open detail: a card that can be decided
+      // asks for it. A watch or History card never opens the detail, so on such a controller it shows its header only.
       body =
         controller.readCard === undefined ? (
-          <Button
-            type="button"
-            variant="secondary"
-            onClick={() => {
-              if (onFocus === undefined) controller.openDetail(row.id);
-              else onFocus(row.id);
-            }}
-          >
-            {t('cardShowDetails')}
-          </Button>
+          !deciding ? null : (
+            <Button
+              type="button"
+              variant="secondary"
+              onClick={() => {
+                if (onFocus === undefined) controller.openDetail(row.id);
+                else onFocus(row.id);
+              }}
+            >
+              {t('cardShowDetails')}
+            </Button>
+          )
         ) : (
           <p role="status" aria-busy="true">
             {t('cardLoadingContent')}
