@@ -401,7 +401,6 @@ function ApprovalsBody({
           }}
           onSignIn={signIn}
         />
-        <Live controller={controller} t={t} message={message} />
       </>
     );
   }
@@ -454,6 +453,8 @@ function ApprovalsBody({
         />
       ) : null}
       {panel}
+      {/* Outside the tab panels, so it stays on the page across tabs and a decision made on any tab is announced. */}
+      <Live controller={controller} t={t} message={message} />
     </>
   );
 }

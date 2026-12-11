@@ -535,6 +535,10 @@ describe('a request opened from a link (openDetail) that no tab lists', () => {
         screen.getByRole('heading', { level: 2, name: 'Recently decided requests' })
       );
     });
+    // The decision is announced on History too: the live region is outside the tab panels.
+    expect(document.querySelector('.nc-live')?.textContent).toContain(
+      'Approved. The request has left your queue.'
+    );
   });
 
   it('is not shown twice when the open request is already on the chosen tab', () => {
