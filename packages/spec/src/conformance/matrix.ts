@@ -1502,6 +1502,13 @@ export const MATRIX: readonly Flip[] = [
     deployment: 'hosted',
     fails: ['rev21-owner-reads-as-creator-but-not-continuation'],
   },
+  {
+    // Rev 21: the owner is not counted as the requester, so it approves its own service principal's approval and
+    // waiting_on names it.
+    flip: 'owner_not_requester_for_self_approval',
+    deployment: 'hosted',
+    fails: ['rev21-owner-cannot-approve-their-service-principals-approval'],
+  },
 ];
 
 export interface FlipResult {

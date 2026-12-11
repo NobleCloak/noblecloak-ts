@@ -154,9 +154,10 @@ export interface MockOptions {
    * Rev 21: the user who created each service principal (service principal sub → creating user sub), all of the
    * mock's one organisation. Where `approvals.created_by_owned` is served, that user is the owner of the principal's
    * approvals: `created_by=owned` lists them, and it reads them as their creator for `waiting_on`, the arguments rule
-   * and `on_deny`, never for `continuation`. Absent: `{ svc_owned: 'user_owner', svc_owned_retired: 'user_owner' }`
-   * (`MockTokens.owned_service`, `MockTokens.retired_owned_service` and `MockTokens.service_owner`), principals no
-   * scenario before rev 21 uses.
+   * and `on_deny`, never for `continuation`; and it counts as the requester for every self-approval rule. Absent:
+   * `{ svc_owned: 'user_owner', svc_owned_retired: 'user_owner', svc_approver_owned: 'user_approver' }`
+   * (`MockTokens.owned_service`, `retired_owned_service`, `approver_owned_service`), service principals no scenario
+   * before rev 21 uses.
    */
   readonly servicePrincipalCreators?: Readonly<Record<string, string>>;
   /**
@@ -287,6 +288,11 @@ export interface MockTokens {
    * `revoked_owned_approval_id` fixture with before it retires the principal (see `seedRevokedOwnedApproval`).
    */
   readonly retired_owned_service: string;
+  /**
+   * Rev 21: a service principal the `approver` user created, for a run to open the approval of the
+   * `approver_owned_approval_id` fixture with (see `seedApproverOwnedApproval`).
+   */
+  readonly approver_owned_service: string;
 }
 
 /** The default `client_id` of the mock's approver surface. */
@@ -307,6 +313,14 @@ const OWNED_SERVICE_SUB = 'svc_owned';
  * one approval with and then retires (control `retire_service_principal`): the `revoked_owned_approval_id` fixture.
  */
 export const RETIRED_OWNED_SERVICE_SUB = 'svc_owned_retired';
+/**
+ * Rev 21: a service principal that `user_approver` created (`MockTokens.approver_owned_service`), which a mock run
+ * opens one approval with: the `approver_owned_approval_id` fixture. Its owner would be eligible but for being its
+ * owner, so that approval shows the self-approval rules counting the owner as the requester.
+ */
+const APPROVER_OWNED_SERVICE_SUB = 'svc_approver_owned';
+/** The user the `approver` alias is. */
+const APPROVER_SUB = 'user_approver';
 
 /**
  * The organisation's administrators: `user_admin`, and the adapter's service principal, which is what the
@@ -698,6 +712,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     options.servicePrincipalCreators ?? {
       [OWNED_SERVICE_SUB]: OWNER_SUB,
       [RETIRED_OWNED_SERVICE_SUB]: OWNER_SUB,
+      [APPROVER_OWNED_SERVICE_SUB]: APPROVER_SUB,
     };
   /** Rev 21: the service principals revoked now: those of the option, and those mock control revoked since a reset. */
   const revokedServicePrincipals = new Set<string>(options.revokedServicePrincipals ?? []);
@@ -708,11 +723,27 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * created, revoked or not. Only a user owns anything.
    */
   const ownsApproval = (o: Obligation, reader: Principal): boolean =>
-    reader.kind === 'user' &&
-    o.org === reader.org &&
-    o.creatorKind === 'service' &&
-    Object.hasOwn(servicePrincipalCreators, o.creatorSub) &&
-    servicePrincipalCreators[o.creatorSub] === reader.sub;
+    reader.kind === 'user' && o.org === reader.org && ownerSubOf(o) === reader.sub;
+  /** Rev 21: the sub of the user who created the service principal that created `o`, when it has one. */
+  const ownerSubOf = (o: Obligation): string | undefined =>
+    o.creatorKind === 'service' && Object.hasOwn(servicePrincipalCreators, o.creatorSub)
+      ? servicePrincipalCreators[o.creatorSub]
+      : undefined;
+  /**
+   * The subs that count as the requester of `o` for every self-approval rule (the creator bar, `exclude: requester`,
+   * the approver-surface rule and who `waiting_on` names): the creating principal and (rev 21, where
+   * `approvals.created_by_owned` is served) the owner of a creating service principal. The one place the rules read
+   * it, so they cannot drift. The defect `owner_not_requester_for_self_approval` drops the owner.
+   */
+  const requesterSubs = (o: Obligation): readonly string[] => {
+    const owner = ownerSubOf(o);
+    return owner !== undefined && ownedServed() && !broken('owner_not_requester_for_self_approval')
+      ? [o.creatorSub, owner]
+      : [o.creatorSub];
+  };
+  /** Whether `reader` is on the requester side of `o` (see `requesterSubs`). */
+  const isRequesterSide = (reader: Principal, o: Obligation): boolean =>
+    reader.org === o.org && requesterSubs(o).includes(reader.sub);
   /**
    * Whether `reader` reads `o` as its creator for `waiting_on`, the arguments rule and `on_deny`: the creating
    * principal, and (rev 21, where `approvals.created_by_owned` is served) its owner. Never used for `continuation`,
@@ -1470,8 +1501,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   ): 'listed' | 'break_glass' | undefined => {
     if (
       r.exclude.includes('requester') &&
-      reader.org === o.org &&
-      reader.sub === o.creatorSub &&
+      isRequesterSide(reader, o) &&
       !broken('exclude_requester_ignored')
     )
       return undefined;
@@ -1505,7 +1535,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (!('user' in a)) return undefined;
       holders.add(a.user);
     }
-    if (r.exclude.includes('requester')) holders.delete(o.creatorSub);
+    if (r.exclude.includes('requester')) for (const sub of requesterSubs(o)) holders.delete(sub);
     for (const answered of r.approvals) holders.delete(answered.by.id);
     return holders.size < r.needed - r.approvals.length ? holders.size : undefined;
   };
@@ -1547,7 +1577,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /** The rules of eligibility before rev 16's requirements (see `isEligible`). */
   const baseEligible = (reader: Principal, o: Obligation, withBreaks = false): boolean =>
     (reader.kind !== 'service' || (withBreaks && broken('allow_service_resolve'))) &&
-    (o.creatorSub !== reader.sub ||
+    // The creator bar (rev 21: the owner of a creating service principal included, see `requesterSubs`).
+    (!isRequesterSide(reader, o) ||
       fromApproverSurface(reader) ||
       (withBreaks && broken('allow_creator_self_resolve'))) &&
     reader.sub !== MEMBER &&
@@ -6445,6 +6476,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       service_owner: await mint(OWNER_SUB),
       owned_service: await mint(OWNED_SERVICE_SUB, { kind: 'service' }),
       retired_owned_service: await mint(RETIRED_OWNED_SERVICE_SUB, { kind: 'service' }),
+      approver_owned_service: await mint(APPROVER_OWNED_SERVICE_SUB, { kind: 'service' }),
     };
   };
   if (options.control === true) {

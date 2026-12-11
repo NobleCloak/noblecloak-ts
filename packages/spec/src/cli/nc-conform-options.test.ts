@@ -303,6 +303,14 @@ describe('the rev 5 flags', () => {
     ).toBe('apr_1');
   });
 
+  it('maps --approver-owned-approval-id to the approver_owned_approval_id fixture (rev 21)', () => {
+    expect(parseConformArgs(BASE).target.fixtures.approver_owned_approval_id).toBeUndefined();
+    expect(
+      parseConformArgs([...BASE, '--approver-owned-approval-id', 'apr_2']).target.fixtures
+        .approver_owned_approval_id
+    ).toBe('apr_2');
+  });
+
   it('maps --admin-role to the admin_role fixture (rev 11), and leaves it unset otherwise', () => {
     expect(parseConformArgs(BASE).target.fixtures.admin_role).toBeUndefined();
     expect(

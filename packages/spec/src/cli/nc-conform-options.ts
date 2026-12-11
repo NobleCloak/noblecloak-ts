@@ -66,6 +66,7 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
       'connection-server-url': { type: 'string' },
       'oauth-return-to': { type: 'string' },
       'revoked-owned-approval-id': { type: 'string' },
+      'approver-owned-approval-id': { type: 'string' },
       'no-on-deny': { type: 'boolean', default: false },
       'clock-control': { type: 'string' },
       'mock-control': { type: 'string' },
@@ -168,6 +169,9 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
         ...(values['revoked-owned-approval-id'] === undefined
           ? {}
           : { revoked_owned_approval_id: values['revoked-owned-approval-id'] }),
+        ...(values['approver-owned-approval-id'] === undefined
+          ? {}
+          : { approver_owned_approval_id: values['approver-owned-approval-id'] }),
       },
       ...(values['no-on-deny'] ? { noOnDeny: true as const } : {}),
       ...(rejectUndeclared ? { rejectUndeclared: true } : {}),

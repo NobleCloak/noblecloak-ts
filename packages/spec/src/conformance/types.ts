@@ -573,6 +573,7 @@ export const OPTIONAL_FIXTURES = [
   'connection_server_url',
   'oauth_return_to',
   'revoked_owned_approval_id',
+  'approver_owned_approval_id',
 ] as const;
 export type OptionalFixture = (typeof OPTIONAL_FIXTURES)[number];
 
@@ -637,6 +638,13 @@ export interface Target {
      * `${revoked_owned_approval_id}`; without it the scenario that lists it is skipped as unconfigured.
      */
     readonly revoked_owned_approval_id?: string;
+    /**
+     * Rev 21 (`nc-conform --approver-owned-approval-id`): the id of a pending approval opened by a service principal
+     * that the `approver` user created, of a tool the approver could otherwise approve. Bound as
+     * `${approver_owned_approval_id}`; without it the scenario that shows the owner counts as the requester is
+     * skipped as unconfigured.
+     */
+    readonly approver_owned_approval_id?: string;
   };
   /**
    * The deployment implements no `on_deny` on its policies (`nc-conform --no-on-deny`). The scenario that expects

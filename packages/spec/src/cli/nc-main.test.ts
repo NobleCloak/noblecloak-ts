@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { BREAKS } from '../mock/breaks.js';
 import { loadCommittedDocument } from '../spec/testing.js';
-import { MOCK_FIXTURES, seedRevokedOwnedApproval } from '../conformance/against-mock.js';
+import { MOCK_FIXTURES, seedOwnedFixtures } from '../conformance/against-mock.js';
 import { startMock } from '../mock/serve.js';
 import type { Report, ScenarioResult } from '../conformance/types.js';
 import { formatSkipWarning, unconfiguredSkips } from '../conformance/run.js';
@@ -87,11 +87,14 @@ describe('nc-conform against a running mock', () => {
     });
     try {
       const t = await mock.tokens();
-      const revokedOwnedApprovalId = await seedRevokedOwnedApproval(mock);
+      const owned = await seedOwnedFixtures(mock);
       const flags: Record<string, string> = {
-        ...(revokedOwnedApprovalId === undefined
+        ...(owned.revoked_owned_approval_id === undefined
           ? {}
-          : { '--revoked-owned-approval-id': revokedOwnedApprovalId }),
+          : { '--revoked-owned-approval-id': owned.revoked_owned_approval_id }),
+        ...(owned.approver_owned_approval_id === undefined
+          ? {}
+          : { '--approver-owned-approval-id': owned.approver_owned_approval_id }),
         '--base-url': mock.baseUrl,
         '--token': t.creator,
         '--approver-token': t.approver,

@@ -9,7 +9,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { loadCommittedDocument } from '../spec/testing.js';
-import { createMock } from './app.js';
+import { APPROVER_SURFACE_CLIENT, createMock, USER_RESOLVE_SCOPE } from './app.js';
 import type { Mock, MockOptions } from './app.js';
 
 const spec = loadCommittedDocument();
@@ -436,5 +436,129 @@ describe('the mock, rev 21: created_by=owned and owner visibility', () => {
       for (const member of CREATOR_ONLY) expect(seen, member).not.toHaveProperty(member);
     }
     expect(await m.ids('?created_by=owned', m.tokens.admin)).not.toContain(id);
+  });
+});
+
+describe('the mock, rev 21: the owner counts as the requester for every self-approval rule', () => {
+  /** A token of `user_approver`, the owner of `svc_approver_owned`, issued to the approver surface. */
+  const surfaceToken = (m: Awaited<ReturnType<typeof make>>): Promise<string> =>
+    m.mock.issuer.mint({
+      sub: 'user_approver',
+      org: 'org_mock',
+      aud: m.mock.config.audience,
+      exp: Math.floor(Date.now() / 1000) + 600,
+      principal_kind: 'user',
+      scope: USER_RESOLVE_SCOPE,
+      client_id: APPROVER_SURFACE_CLIENT,
+    });
+  /** Opens an approval as `svc_approver_owned` (created by `user_approver`); returns its id and digest. */
+  const openOwnedByApprover = async (
+    m: Awaited<ReturnType<typeof make>>,
+    ref?: string
+  ): Promise<{ id: string; digest: string }> => {
+    const id = await m.open(m.tokens.approver_owned_service, ref ?? (await m.tool()), { n: 1 });
+    return { id, digest: String((await m.read(id, m.tokens.admin)).action_digest) };
+  };
+  const approve = (
+    m: Awaited<ReturnType<typeof make>>,
+    token: string,
+    opened: { id: string; digest: string }
+  ) =>
+    m.call(token, 'POST', `/v1/approvals/${opened.id}/approve`, {
+      expected_action_digest: opened.digest,
+    });
+  /** Publishes an ask policy on a new tool with `config`; returns the tool. */
+  const askTool = async (m: Awaited<ReturnType<typeof make>>, config: Json): Promise<string> => {
+    const ref = await m.tool();
+    const created = await m.call(m.tokens.admin, 'POST', '/v1/policies', {
+      kind: 'tool_invocation',
+      subjects: [{ type: 'organization' }],
+      targets: { tools: [ref] },
+      config: { mode: 'ask', ...config },
+    });
+    expect(created.status, JSON.stringify(created.body)).toBe(201);
+    const published = await m.call(
+      m.tokens.admin,
+      'POST',
+      `/v1/policies/${String(m.data(created).id)}/publish`
+    );
+    expect(published.status).toBe(200);
+    return ref;
+  };
+
+  it('bars the owner as the creator is barred, and not without the feature', async () => {
+    const m = await make();
+    const opened = await openOwnedByApprover(m);
+    const refused = await approve(m, m.tokens.approver, opened);
+    expect(refused.status).toBe(403);
+    expect(String(refused.body.type)).toMatch(/not_eligible$/);
+    const off = await make({ owned: false });
+    expect((await approve(off, off.tokens.approver, await openOwnedByApprover(off))).status).toBe(
+      200
+    );
+  });
+
+  it('leaves the owner out of waiting_on, and not without the feature', async () => {
+    const names = async (m: Awaited<ReturnType<typeof make>>): Promise<unknown[]> => {
+      await m.call(m.tokens.approver, 'GET', '/v1/capabilities');
+      const { id } = await openOwnedByApprover(m);
+      const waiting = (await m.read(id, m.tokens.approver)).waiting_on as Json | undefined;
+      // With the feature the approver reads it as the owner; without, the creator (a service principal) is asked.
+      return ((waiting?.principals ?? []) as Json[]).map((p) => p.id);
+    };
+    expect(await names(await make())).not.toContain('user_approver');
+    const off = await make({ owned: false });
+    await off.call(off.tokens.approver, 'GET', '/v1/capabilities');
+    const { id } = await openOwnedByApprover(off);
+    expect((await off.read(id, off.tokens.approver)).waiting_on).toBeUndefined();
+    const asCreator = (await off.read(id, off.tokens.approver_owned_service)).waiting_on as Json;
+    expect(asCreator.count).toBeGreaterThanOrEqual(1);
+  });
+
+  it('lets the owner resolve from the approver surface exactly as the creator may, and not elsewhere', async () => {
+    const m = await make();
+    const fromSurface = await approve(m, await surfaceToken(m), await openOwnedByApprover(m));
+    expect(fromSurface.status, JSON.stringify(fromSurface.body)).toBe(200);
+    expect((await approve(m, m.tokens.approver, await openOwnedByApprover(m))).status).toBe(403);
+  });
+
+  it('never lets exclude: requester count the owner, from any surface, and does without the feature', async () => {
+    const m = await make();
+    const ref = await askTool(m, {
+      approvers: [{ user: 'user_approver' }],
+      exclude: ['requester'],
+    });
+    const opened = await openOwnedByApprover(m, ref);
+    expect((await approve(m, await surfaceToken(m), opened)).status).toBe(403);
+    expect((await approve(m, m.tokens.approver, opened)).status).toBe(403);
+    const requirement = ((await m.read(opened.id, m.tokens.admin)).requirements as Json[])[0];
+    expect(requirement?.eligible_count).toBe(0);
+    const off = await make({ owned: false });
+    const offRef = await askTool(off, {
+      approvers: [{ user: 'user_approver' }],
+      exclude: ['requester'],
+    });
+    const offOpened = await openOwnedByApprover(off, offRef);
+    const offRequirement = (
+      (await off.read(offOpened.id, off.tokens.admin)).requirements as Json[]
+    )[0];
+    expect(offRequirement).not.toHaveProperty('eligible_count');
+    expect((await approve(off, off.tokens.approver, offOpened)).status).toBe(200);
+  });
+
+  it('bars an administrator owner under break-glass as it bars an administrator creator', async () => {
+    const m = await make({ servicePrincipalCreators: { svc_approver_owned: 'user_admin' } });
+    const ref = await askTool(m, { approvers: [{ user: 'user_approver' }] });
+    const opened = await openOwnedByApprover(m, ref);
+    // user_admin holds the administrator role, so break-glass would let it answer, but it is the owner.
+    expect((await approve(m, m.tokens.admin, opened)).status).toBe(403);
+    const off = await make({
+      owned: false,
+      servicePrincipalCreators: { svc_approver_owned: 'user_admin' },
+    });
+    const offRef = await askTool(off, { approvers: [{ user: 'user_approver' }] });
+    expect(
+      (await approve(off, off.tokens.admin, await openOwnedByApprover(off, offRef))).status
+    ).toBe(200);
   });
 });

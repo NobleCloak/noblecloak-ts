@@ -272,3 +272,45 @@ describe('owner visibility (rev 21)', () => {
     );
   });
 });
+
+describe('the owner counts as the requester for every self-approval rule (rev 21)', () => {
+  const info = flat((doc.info as JsonObject).description);
+
+  it('is in Who may resolve, with break-glass and the cost of an owner who is the only approver', () => {
+    expect(info).toContain(
+      'counts as the requester for this rule and for every other self-approval rule (`exclude: requester`, `Capabilities.self_approval_from_approver_surface`, and who `waiting_on` names)'
+    );
+    expect(info).toContain('including as an organisation administrator under break-glass');
+    expect(info).toContain(
+      'An owner who is the only principal otherwise eligible therefore cannot resolve the approval'
+    );
+    expect(info).toContain(
+      'A deployment that does not list the feature counts only the creating principal.'
+    );
+  });
+
+  it('is in the owner-visibility text and the eligibility of the arguments rule', () => {
+    expect(info).toContain('For every self-approval rule the owner counts as the requester');
+    expect(info).toContain('nor its owner, where `approvals.created_by_owned` is listed');
+  });
+
+  it('is on exclude, on the requirements text, on waiting_on and on the approver-surface setting', () => {
+    expect(flat(propertiesOf('ToolInvocationConfig').exclude?.description)).toContain(
+      '`requester` also holds the owner of a creating service principal'
+    );
+    expect(flat(propertiesOf('Approval').requirements?.description)).toContain(
+      'nor by the owner of a creating service principal'
+    );
+    expect(flat(propertiesOf('Approval').waiting_on?.description)).toContain(
+      'The owner counts as the requester, so it is never one of the principals counted or named'
+    );
+    expect(
+      flat(propertiesOf('Capabilities').self_approval_from_approver_surface?.description)
+    ).toContain(
+      'the owner of a creating service principal (the user who created it) is that person'
+    );
+    expect(flat(propertiesOf('Capabilities').features?.description)).toContain(
+      'counts that user as the requester for every self-approval rule'
+    );
+  });
+});

@@ -244,6 +244,7 @@ export const BREAKS = [
   'owned_ignores_service_principals',
   'owner_not_treated_as_creator',
   'owner_not_creator_for_arguments',
+  'owner_not_requester_for_self_approval',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];

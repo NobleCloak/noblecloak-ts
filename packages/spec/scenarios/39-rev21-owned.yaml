@@ -246,6 +246,60 @@
         body:
           - { path: data.arguments, exists: false }
           - { path: data.arguments_state, equals: withheld }
+- id: rev21-owner-cannot-approve-their-service-principals-approval
+  title: The owner of a service principal counts as its requester, so it cannot approve that principal's approval (403 not_eligible, as the creator) and is not among the principals its waiting_on names
+  tags: [both, negative]
+  needs: [approver]
+  fixtures: [approver_owned_approval_id]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21s:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the approver opens an approval of its own, to learn its id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21s:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { own_id: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${own_id}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the approver, owner of the principal that opened the fixture approval, reads it as its creator and is not waited on
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_owned_approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+          - { path: data.waiting_on.count, exists: true }
+          - { path: data.waiting_on.principals, lacks_where: { key: id, equals: '${approver_id}' } }
+      save: { digest: data.action_digest }
+    - name: its approve is refused as the creator's would be
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approver_owned_approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: the approver's own approval is withdrawn
+      as: approver
+      request: { method: POST, path: '/v1/approvals/${own_id}/withdraw' }
+      expect: { status: 200 }
 - id: rev21-owned-stream-matches-list
   title: The stream with created_by=owned delivers the events of the caller's own approvals and those of the service principal it created, as the list gives them, and not another's
   tags: [both]

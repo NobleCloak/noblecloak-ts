@@ -699,7 +699,7 @@ export function formatSkipWarning(report: Report): string {
           ...reason
             .slice(reason.indexOf('no fixture for'))
             .matchAll(
-              /\b(reserved_tool_ref|system_tool_ref|tool_ref_in_use|on_deny_tool_ref|on_deny_silent_tool_ref|admin_role|connection_server_url|oauth_return_to|revoked_owned_approval_id)\b/g
+              /\b(reserved_tool_ref|system_tool_ref|tool_ref_in_use|on_deny_tool_ref|on_deny_silent_tool_ref|admin_role|connection_server_url|oauth_return_to|revoked_owned_approval_id|approver_owned_approval_id)\b/g
             ),
         ].map((m) => `--${(m[1] ?? '').replace(/_/g, '-')}`)
       : [];

@@ -73,13 +73,14 @@ const OWNED = loadScenarios()
   .map((s) => s.id);
 
 describe('the rev 21 owned-approvals scenarios', () => {
-  it('are the six of scenario 39, and each needs the feature approvals.created_by_owned', () => {
+  it('are the seven of scenario 39, and each needs the feature approvals.created_by_owned', () => {
     expect(OWNED).toEqual([
       'rev21-owned-lists-own-and-owned-service-approvals',
       'rev21-owned-includes-revoked-service-principals',
       'rev21-owned-includes-a-revoked-principals-approval',
       'rev21-owned-refused-for-a-service-principal',
       'rev21-owner-reads-as-creator-but-not-continuation',
+      'rev21-owner-cannot-approve-their-service-principals-approval',
       'rev21-owned-stream-matches-list',
     ]);
   });
