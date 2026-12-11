@@ -231,6 +231,13 @@ export const BREAKS = [
   // Rev 20: a continuation_conflict names the open approval.
   'conflict_approval_id_omitted',
   'batch_conflict_not_prescanned',
+  // Rev 21: approval tags.
+  'tags_dropped_on_join',
+  'tag_filter_ignored',
+  'policy_tags_after_caller',
+  'tags_absent_on_row',
+  'tags_merged_on_conflict',
+  'tags_in_identity',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];

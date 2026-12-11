@@ -150,6 +150,35 @@ info:
     by that principal only: replacing a revoked principal with a new one orphans the old one's open
     approvals.
 
+    **Approval tags.** Rev 21, on a deployment that lists the feature `approvals.tags`. A tag is a short label
+    that routes an approval for display: it matches `^[a-z0-9][a-z0-9_-]{0,39}$`, and there are at most 8 per
+    approval, per caller input and per policy or rule (`ApprovalTags`). `Approval.tags` is present on every
+    representation of the approval (the single read, a row of the list, a stream event) to every reader who
+    can see it, and is always an array (`[]` when there are none), never null. A tag never hides an approval
+    from a reader who may see it and never changes who may resolve it. Tags come from two places. The caller
+    sends `tags` on `POST /v1/approvals`, on `POST /v1/decisions` and on each element of its batch (used only
+    when the result is `step_up`; an `allow` or a `deny` stores nothing), and in `context.noblecloak.tags` on
+    the AuthZEN request (whose `context` stays open: a deployment without the feature ignores the member
+    there). Policy tags come from `ToolInvocationConfig.tags` and `PolicyRule.tags` of the policies that
+    contributed requirements to the step-up that opened the approval (for one opened through
+    `POST /v1/approvals`, the step-up a decision of the same call would give). The approval carries the
+    union, de-duplicated in first-seen order: policy tags first (the policies in the order they contributed
+    requirements, each policy's own tags followed by those of the rule of it that decided), then the caller
+    tags. Over 8, the earliest 8 are kept, so policy tags win, and the call is not refused for it. Joining:
+    a call that joins an open approval (an identical continuation, or none) adds its caller tags to the
+    union, up to the cap, and emits `approval.updated` when the set changed; a 409 `continuation_conflict`
+    merges nothing. Tags are never removed. Tags are not part of the call identity, the digest, the
+    continuation, the Resumption or a record: the same call with different tags joins the same approval and
+    has the same `action_digest`. Filter: `tag=<t>[,<t>…]` on `GET /v1/approvals` and on
+    `GET /v1/approvals/stream` means any of the tags named, with up to 8 values, each in the tag format;
+    otherwise it is 400 `invalid_request` (an empty `tag=` included). A well-formed filter that matches no
+    approval answers an empty page, not 400. It combines with `approver`, `created_by`, `state` and `order`
+    as AND. Invalid caller tags (one out of the format, more than 8, or not an array of strings) are 400
+    `invalid_request`, and `detail` names the member (for example `tags[2]`). A deployment that does not
+    list `approvals.tags` rejects a `tags` member of a request body and the `tag` parameter with 400
+    `invalid_request`, as its closed schemas do, refuses a policy `tags` member (of the config or of a rule)
+    with 422 `unsupported_policy_form` naming it, and never sets `Approval.tags`.
+
     **Who is named on an approval.** `Approval.requester` is the principal that created the approval. It is
     present on every representation of the approval to any reader who can see the approval, so a user
     principal sees it on every approval of its organisation and a service principal only on its own.
@@ -873,11 +902,12 @@ paths:
         the caller may resolve answers 503 `service_unavailable` with `reason` `eligibility_lookup`. A user principal sees every approval of
         its organisation; a service principal sees only the approvals it created, with or without
         `created_by=me` (see Who sees an approval). Each row carries `continuation` only when the caller
-        created it.
+        created it. Rev 21: `tag` filters to the approvals carrying any of the tags named (see Approval tags).
       x-noblecloak-deployment: both
       parameters:
         - $ref: "#/components/parameters/ApprovalStateSet"
         - $ref: "#/components/parameters/ApprovalOrder"
+        - $ref: "#/components/parameters/ApprovalTag"
         - name: approver
           in: query
           description: |
@@ -1275,10 +1305,12 @@ paths:
         with or without `created_by=me` (see Who sees an approval). An event carries `continuation` only
         when the caller created the approval. A deployment that cannot determine eligibility when the
         stream opens with `approver=me` answers 503 `service_unavailable` with `reason`
-        `eligibility_lookup` and opens no stream.
+        `eligibility_lookup` and opens no stream. Rev 21: `tag` delivers only events whose approval carries
+        any of the tags named (see Approval tags).
       x-noblecloak-deployment: both
       parameters:
         - $ref: "#/components/parameters/CreatedBy"
+        - $ref: "#/components/parameters/ApprovalTag"
         - name: approver
           in: query
           description: |
@@ -3817,6 +3849,18 @@ components:
           - created_at
           - resolved_at
         default: created_at
+    ApprovalTag:
+      name: tag
+      in: query
+      required: false
+      description: |
+        Rev 21, on a deployment that lists `approvals.tags`: one tag or a comma-separated set of them
+        (`tag=billing,ops`), up to 8 values, each in the tag format: the approvals carrying any of them. It
+        combines with the other parameters as AND. A value out of the format, an empty value or more than 8 is
+        400 `invalid_request`; a well-formed value that no approval carries matches nothing. A deployment that
+        does not list `approvals.tags` answers the parameter 400 `invalid_request` (see Approval tags).
+      schema:
+        type: string
     ApprovalId:
       name: id
       in: path
@@ -4652,6 +4696,10 @@ components:
           type: string
           description: |
             A hint only, used to log a mismatch. This route never consumes.
+        tags:
+          $ref: "#/components/schemas/ApprovalTags"
+          description: |
+            Rev 21, on a deployment that lists `approvals.tags`: the caller's tags for the approval a `step_up` opens or joins, merged after the policy tags. Used only when the result is `step_up`: an `allow` or a `deny` stores nothing. Not part of the call identity or the digest. A deployment that does not list the feature answers the member 400 `invalid_request` (see Approval tags).
     DecisionBatchRequest:
       type: object
       required:
@@ -4771,6 +4819,18 @@ components:
           $ref: "#/components/schemas/Resource"
         context:
           $ref: "#/components/schemas/DecisionContext"
+        tags:
+          $ref: "#/components/schemas/ApprovalTags"
+          description: |
+            Rev 21, on a deployment that lists `approvals.tags`: the caller's tags for the approval this opens or joins, merged after the policy tags. Not part of the call identity or the digest. A deployment that does not list the feature answers the member 400 `invalid_request` (see Approval tags).
+    ApprovalTags:
+      type: array
+      maxItems: 8
+      items:
+        type: string
+        pattern: ^[a-z0-9][a-z0-9_-]{0,39}$
+      description: |
+        Rev 21: tags, at most 8, each a lowercase letter or digit followed by up to 39 lowercase letters, digits, `_` or `-`. The type of `Approval.tags` and of every input that sets tags: a caller's (`CreateApprovalRequest.tags`, `DecisionRequest.tags`, `context.noblecloak.tags` on AuthZEN) and a policy's (`ToolInvocationConfig.tags`, `PolicyRule.tags`). Served under the feature `approvals.tags` (see Approval tags).
     HistoryEntry:
       type: object
       required:
@@ -4837,6 +4897,10 @@ components:
           $ref: "#/components/schemas/SideEffectLevel"
         policy:
           $ref: "#/components/schemas/PolicyRef"
+        tags:
+          $ref: "#/components/schemas/ApprovalTags"
+          description: |
+            Rev 21: the approval's tags, the policy tags then the caller tags, de-duplicated, at most 8. Present on every representation of the approval (the single read, a row of the list, a stream event) to every reader who can see it, on a deployment that lists the feature `approvals.tags`, and only there; always an array (`[]` when there are none), never null. A join may add tags; none is ever removed (see Approval tags).
         requester:
           $ref: "#/components/schemas/NamedPrincipalRef"
           description: |
@@ -4971,7 +5035,7 @@ components:
           description: |
             Rev 16: what must be met before the approval is approved, one entry per requirement. Each policy whose result asked and that contributed to the step-up that opened the approval (for one opened through `POST /v1/approvals`, the step-up a decision of the same call would give) contributes one requirement, and two policies whose approver entries in force, `exclude` and (rev 19) `needed` are the same (an entry listed twice counts once) contribute one requirement between them, which lists both. Present on every representation of the approval to every reader who can see it, on a deployment that lists the feature `approvals.requirements`, and only there: a deployment that does not list it never sets the member. Where the feature is listed, an approval without the member has one requirement, satisfied as before rev 16.
 
-            Joining: a decision or `POST /v1/approvals` whose call matches an open approval joins it (two requirements are the same when their approver entries and `exclude` are, and, rev 19, their `needed`). A `pending` approval that lacks requirements the call sets gains them, unmet, and emits `approval.updated`, so a joined `pending` approval never carries fewer requirements than the call sets. An `approved` approval that has not been consumed is joined as it is: its requirements are the ones in force when it was approved, and a requirement the call sets later is not added to it and does not open another approval. An approval binds the decision it answered, the same reason `on_deny` and the organisation's break-glass setting are fixed when the approval opens, and there is one approval per call identity at a time.
+            Joining: a decision or `POST /v1/approvals` whose call matches an open approval joins it (two requirements are the same when their approver entries and `exclude` are, and, rev 19, their `needed`). A `pending` approval that lacks requirements the call sets gains them, unmet, and emits `approval.updated`, so a joined `pending` approval never carries fewer requirements than the call sets. An `approved` approval that has not been consumed is joined as it is: its requirements are the ones in force when it was approved, and a requirement the call sets later is not added to it and does not open another approval. An approval binds the decision it answered, the same reason `on_deny` and the organisation's break-glass setting are fixed when the approval opens, and there is one approval per call identity at a time. Rev 21: a join also adds its caller tags, up to the cap, where `approvals.tags` is listed (see Approval tags).
 
             Approve: the approver satisfies every unmet requirement they are eligible for, so one person may satisfy several, and the approval is `approved` once every requirement is met. An approve that leaves a requirement unmet answers 200 with the approval still `pending`, no `resolution`, and the requirements it satisfied recording the approver; it emits `approval.updated`. Reject: any principal eligible for at least one unmet requirement rejects the approval, whatever has been met. An approve or reject by a principal eligible for no unmet requirement is 403 `not_eligible` while the approval is `pending`; once it is not, a principal eligible for any of its requirements is answered as before rev 16 (409 `already_resolved` for an approval already resolved). The rules on the creator (see Who may resolve, and `Capabilities.self_approval_from_approver_surface`) apply on top: a requirement whose `exclude` holds `requester` is never satisfied by the creator, from any surface. Rev 19, where `approvals.quorum` is listed: a requirement with `needed` above 1 is met by that many distinct principals, and an approve that gives it fewer leaves it unmet (the approval stays `pending`, as above). A principal that has answered a requirement is not eligible for it again, for approve or for reject, so a second approve from the same principal on a requirement it has answered is not an answer to it, and when no unmet requirement is left for it, is 403 `not_eligible`; a reject by a principal that has answered every unmet requirement it is eligible for is 403 `not_eligible` likewise. Two requirements with the same approver entries and `exclude` but a different `needed` are two requirements, and a decision that sets one an open approval lacks joins it as above. A rev 15 reader never needs it.
     ApprovalRequirement:
@@ -5901,6 +5965,10 @@ components:
             Rev 19: how many distinct eligible principals must approve the requirement this policy contributes (absent means 1): "two of the holders of `risk-committee`" is `approvers: [{ role: risk-committee }]` with `approvals_needed: 2`. The count goes with the approvers it applies to: the requirement takes the `approvals_needed` of the matching `ask` rule when that rule's own `approvers` are used (1 if it has no count, not the policy's), otherwise the policy's. A stopped walk takes the stopping `ask` rule's `approvals_needed` (1 without one) when that rule's own `approvers` are used, and 1 when the requirement falls back to the organisation's administrators. Legal with every mode, and does nothing on a policy none of whose outcomes asks, as `approvers` does. Valid without `approvers`: it then asks for that many of the organisation's administrators. It is the `ApprovalRequirement.needed` of the requirement, and it joins the requirement's identity: two requirements with the same approvers and `exclude` but different counts are two requirements, and one approve answers every one the approver is eligible for.
 
             Write-time refusal: when every entry of the list the count applies to is a named user (each a `user`, none with `when`) and `approvals_needed` exceeds the number of distinct users, the write is 400 `invalid_request` with `member` naming `config.approvals_needed`, or on a rule `config.rules[<i>].approvals_needed`. A list with a role or a `when` is not checked at write time, since who holds a role changes: an approval a count cannot be met for opens anyway, and says so in `ApprovalRequirement.eligible_count`. Served under the feature `approvals.quorum`; a deployment that does not list it refuses the member, here and on a rule, with 422 `unsupported_policy_form` naming it, and every requirement it keeps has `needed` 1.
+        tags:
+          $ref: "#/components/schemas/ApprovalTags"
+          description: |
+            Rev 21: tags this policy contributes to an approval when its result asks and it contributed a requirement to the step-up that opened it, before the tags of the rule of it that decided and before the caller's. Legal with every mode, and does nothing on a policy none of whose outcomes asks. Display routing only: never part of the call identity, and never a change to who may resolve. Served under the feature `approvals.tags`, and listed in `policy_forms` as `tags`; a deployment that does not list it refuses the member, here and on a rule, with 422 `unsupported_policy_form` naming it (see Approval tags).
       if:
         properties:
           mode:
@@ -6078,6 +6146,10 @@ components:
           maximum: 10
           description: |
             Rev 19: how many distinct eligible principals must approve the requirement this rule's outcome contributes (absent means 1 when the rule has its own `approvers`). Legal only with `then: ask`, as `approvers` is. The count goes with the rule's own `approvers`: it is used when they are, and with them and no `approvals_needed` the count is 1, not the policy's. A rule's `approvals_needed` without its own `approvers` is accepted and never used: the requirement keeps the policy's `approvers` and the policy's count (and the organisation's administrators, with count 1, when a fact with no value stops the walk at the rule). A matching `ask` rule with neither leaves both to the policy. See `ToolInvocationConfig.approvals_needed`, including the write-time refusal. Served under the feature `approvals.quorum`.
+        tags:
+          $ref: "#/components/schemas/ApprovalTags"
+          description: |
+            Rev 21: tags this rule contributes, after its policy's own, when it is the rule that decided its policy's result and that result asks. Legal with every `then`; on an `always_allow` or `deny` rule it does nothing. Served under the feature `approvals.tags` (see Approval tags and `ToolInvocationConfig.tags`).
       if:
         properties:
           then:
@@ -7373,7 +7445,7 @@ components:
           items:
             type: string
           description: |
-            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. An edge deployment omits the hosted-only features and the families that are hosted-only.
+            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags); a deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. An edge deployment omits the hosted-only features and the families that are hosted-only.
         authzen_configuration:
           type: string
           format: uri
@@ -7663,6 +7735,8 @@ components:
         context:
           type: object
           additionalProperties: true
+          description: |
+            Open, as AuthZEN's own `context` is. Rev 21: on a deployment that lists `approvals.tags`, `noblecloak.tags` (an `ApprovalTags`, mirroring the response's `context.noblecloak`) is the caller's tags for the approval a step-up opens or joins, as `DecisionRequest.tags` is; invalid tags are 400 `invalid_request` naming the member. A deployment that does not list the feature ignores the member, and its answer is unchanged (see Approval tags).
     AuthzenEvaluationResponse:
       type: object
       required:

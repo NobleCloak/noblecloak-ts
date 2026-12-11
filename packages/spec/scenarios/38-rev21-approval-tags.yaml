@@ -1,0 +1,596 @@
+# Contract revision 21: approval tags (`Approval.tags`, under the feature approvals.tags; see Approval tags). Each
+# scenario registers its own organisation-owned tool, so that its identities meet no other scenario's, and a
+# scenario that reads a list tags with a value that carries `${uniq}` and filters by it, so that no other scenario's
+# approval is on it. Every call is the creator's (the default token); an organisation subject holds for it. Policy
+# tags need an administrator who authors policies, so the two scenarios that read them are hosted only.
+- id: rev21-caller-tags-on-every-representation
+  title: A caller's tags are on the approval it opens, on the single read, on its row of the list and on a stream event, in the order sent
+  tags: [both]
+  needs: [approver]
+  requires: approvals
+  features: [approvals.tags]
+  steps:
+    - name: register the external tool
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21a:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the caller opens an approval with two tags
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21a:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [billing, eu, 'r21a-${uniq}']
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the single read carries them
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.tags, equals: [billing, eu, 'r21a-${uniq}'] }
+      save: { digest: data.action_digest }
+    - name: the row of the list carries them (the list filtered by this scenario's own tag, so it is one row)
+      as: creator
+      request: { method: GET, path: '/v1/approvals?tag=r21a-${uniq}' }
+      expect:
+        status: 200
+        body:
+          - { path: data, length: 1 }
+          - {
+              path: data,
+              contains_members: { id: '${approval_id}', tags: [billing, eu, 'r21a-${uniq}'] },
+            }
+    - name: the stream event of the approval carries them
+      stream_events:
+        as: creator
+        path: /v1/approvals/stream
+        during:
+          - as: approver
+            request:
+              method: POST
+              path: /v1/approvals/${approval_id}/approve
+              body: { expected_action_digest: '${digest}' }
+            expect: { status: 200 }
+        expect:
+          delivers:
+            - id: '${approval_id}'
+              body:
+                - { path: tags, equals: [billing, eu, 'r21a-${uniq}'] }
+- id: rev21-policy-and-rule-tags-merge-before-caller
+  title: The tags of the policy that asked come first, then those of its rule that decided, then the caller's, each once
+  tags: [hosted]
+  only: hosted
+  needs: [admin]
+  requires: [policies, approvals]
+  features: [approvals.tags, policies.rules, tools.facts]
+  serves_policy_subject_type: organization
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - name: a policy tagged finance whose ask rule is tagged refunds
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r21b:${uniq}'] }
+          config:
+            mode: always_allow
+            tags: [finance]
+            rules:
+              - when: [{ fact: amount, op: gt, value: 10 }]
+                then: ask
+                tags: [refunds]
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call the rule asks for, tagged eu and finance by the caller
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21b:${uniq}', arguments: { amount: 50 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [eu, finance]
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id }
+    - name: the policy's tag, the rule's, then the caller's new one
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.tags, equals: [finance, refunds, eu] }
+- id: rev21-join-adds-caller-tags-once
+  title: A call that joins an open approval adds its caller tags and emits approval.updated, and the same tags again change nothing
+  tags: [both]
+  requires: approvals
+  features: [approvals.tags]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21c:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the first call opens it tagged early
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21c:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [early]
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the same call, tagged late, joins it and the stream delivers the change
+      stream_events:
+        as: creator
+        path: /v1/approvals/stream
+        during:
+          - as: creator
+            request:
+              method: POST
+              path: /v1/decisions
+              body:
+                action: { tool_ref: 'ext:r21c:${uniq}', arguments: { n: 1 } }
+                continuation: { kind: langgraph, delivery: pull }
+                tags: [late]
+            expect:
+              status: 200
+              body:
+                - { path: data.approval.id, equals: '${approval_id}' }
+                - { path: data.approval.created, equals: false }
+        expect:
+          delivers:
+            - id: '${approval_id}'
+              body:
+                - { path: tags, equals: [early, late] }
+    - name: the same tags again join it and change nothing
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21c:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [late, early]
+      expect:
+        status: 200
+        body:
+          - { path: data.id, equals: '${approval_id}' }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.tags, equals: [early, late] }
+- id: rev21-join-over-cap-keeps-policy-tags
+  title: Over 8 the earliest are kept, so six policy tags keep their place, the caller's first two follow, and a join's tags are dropped without a refusal
+  tags: [hosted]
+  only: hosted
+  needs: [admin]
+  requires: [policies, approvals]
+  features: [approvals.tags]
+  serves_policy_subject_type: organization
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21d:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a policy that asks and carries six tags
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r21d:${uniq}'] }
+          config: { mode: ask, tags: [p1, p2, p3, p4, p5, p6] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call with four caller tags is not refused
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21d:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [c1, c2, c3, c4]
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id }
+    - name: the six policy tags, then the first two of the caller's
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.tags, equals: [p1, p2, p3, p4, p5, p6, c1, c2] }
+    - name: a join with another tag is not refused either
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21d:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [late]
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.approval.id, equals: '${approval_id}' }
+    - name: and adds nothing, since the approval holds 8
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.tags, equals: [p1, p2, p3, p4, p5, p6, c1, c2] }
+- id: rev21-conflict-merges-no-tags
+  title: A call refused 409 continuation_conflict adds none of its tags to the open approval
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.tags]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21e:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21e:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull, correlation: { thread_id: 'a-${uniq}' } }
+          tags: [first]
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the same call with another continuation conflicts
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21e:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull, correlation: { thread_id: 'b-${uniq}' } }
+          tags: [second]
+      expect: { status: 409, problem: continuation_conflict }
+    - name: and its tags were not merged
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.tags, equals: [first] }
+- id: rev21-tag-filter-any-of-and-with-state
+  title: tag=a,b lists the approvals carrying either tag and no other, it combines with state as AND, and the stream filters the same way
+  tags: [both]
+  requires: approvals
+  features: [approvals.tags]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21f:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: one tagged billing
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21f:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: ['billing-${uniq}']
+      expect: { status: 201 }
+      save: { billing_id: data.id }
+    - name: one tagged ops and eu
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21f:${uniq}', arguments: { n: 2 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: ['ops-${uniq}', 'eu-${uniq}']
+      expect: { status: 201 }
+      save: { ops_id: data.id }
+    - name: one tagged neither
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21f:${uniq}', arguments: { n: 3 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: ['other-${uniq}']
+      expect: { status: 201 }
+      save: { other_id: data.id }
+    - name: either tag lists the two that carry one, and not the third
+      as: creator
+      request: { method: GET, path: '/v1/approvals?tag=billing-${uniq},ops-${uniq}' }
+      expect:
+        status: 200
+        body:
+          - { path: data, length: 2 }
+          - { path: data, contains_where: { key: id, equals: '${billing_id}' } }
+          - { path: data, contains_where: { key: id, equals: '${ops_id}' } }
+    - name: the stream delivers the tagged approval's event and not the other's
+      stream_events:
+        as: creator
+        path: '/v1/approvals/stream?tag=billing-${uniq}'
+        during:
+          - as: creator
+            request: { method: POST, path: '/v1/approvals/${other_id}/withdraw' }
+            expect: { status: 200 }
+          - as: creator
+            request: { method: POST, path: '/v1/approvals/${billing_id}/withdraw' }
+            expect: { status: 200 }
+        expect:
+          delivers:
+            - id: '${billing_id}'
+              body:
+                - { path: state, equals: withdrawn }
+          lacks: ['${other_id}']
+    - name: with state=pending only the pending one of them
+      as: creator
+      request: { method: GET, path: '/v1/approvals?tag=billing-${uniq},ops-${uniq}&state=pending' }
+      expect:
+        status: 200
+        body:
+          - { path: data, length: 1 }
+          - { path: data.0.id, equals: '${ops_id}' }
+    - name: with state=withdrawn only the withdrawn one of them
+      as: creator
+      request:
+        method: GET
+        path: '/v1/approvals?tag=billing-${uniq},ops-${uniq}&state=withdrawn'
+      expect:
+        status: 200
+        body:
+          - { path: data, length: 1 }
+          - { path: data.0.id, equals: '${billing_id}' }
+- id: rev21-tag-filter-no-match-is-empty
+  title: A well-formed tag that no approval carries lists nothing, with 200, not 400
+  tags: [both]
+  requires: approvals
+  features: [approvals.tags]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21g:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: an approval that carries a tag, so the list is not empty unfiltered
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21g:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: ['present-${uniq}']
+      expect: { status: 201 }
+    - name: a tag no approval carries
+      as: creator
+      request: { method: GET, path: '/v1/approvals?tag=absent-${uniq}' }
+      expect:
+        status: 200
+        body:
+          - { path: data, length: 0 }
+- id: rev21-invalid-tags-are-refused
+  title: Tags out of the format, more than 8, an empty tag filter, a filter out of the format and one of nine values are each 400 invalid_request, naming the member of a body
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.tags]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21h:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: an upper-case tag
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21h:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [Bad]
+      expect:
+        status: 400
+        problem: invalid_request
+        body:
+          - { path: detail, matches: 'tags\[0\]' }
+    - name: a tag that starts with a dash, third of three, on a decision
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21h:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [ok, fine, -no]
+      expect:
+        status: 400
+        problem: invalid_request
+        body:
+          - { path: detail, matches: 'tags\[2\]' }
+    - name: nine tags
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21h:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [t1, t2, t3, t4, t5, t6, t7, t8, t9]
+      expect: { status: 400, problem: invalid_request }
+    - name: an empty tag filter
+      as: creator
+      request: { method: GET, path: '/v1/approvals?tag=' }
+      expect: { status: 400, problem: invalid_request }
+    - name: a filter out of the format
+      as: creator
+      request: { method: GET, path: '/v1/approvals?tag=BAD' }
+      expect: { status: 400, problem: invalid_request }
+    - name: a filter of nine values
+      as: creator
+      request: { method: GET, path: '/v1/approvals?tag=t1,t2,t3,t4,t5,t6,t7,t8,t9' }
+      expect: { status: 400, problem: invalid_request }
+    - name: an empty tag filter on the stream
+      as: creator
+      request: { method: GET, path: '/v1/approvals/stream?tag=' }
+      expect: { status: 400, problem: invalid_request }
+- id: rev21-tags-are-not-identity
+  title: The same call with other tags, or none, joins the same approval with the same digest, and its Resumption carries no tags
+  tags: [both, negative]
+  needs: [approver]
+  requires: approvals
+  features: [approvals.tags]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21i:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21i:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [one]
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.approval.created, equals: true }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - name: other tags join the same approval with the same digest
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21i:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [two]
+      expect:
+        status: 200
+        body:
+          - { path: data.approval.id, equals: '${approval_id}' }
+          - { path: data.approval.created, equals: false }
+          - { path: data.action_digest, equals: '${digest}' }
+    - name: no tags join it too
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21i:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.id, equals: '${approval_id}' }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 200, body: [{ path: data.tags, equals: [one, two] }] }
+    - name: the Resumption carries no tags
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}/resumption' }
+      expect:
+        status: 200
+        body:
+          - { path: data.action_digest, equals: '${digest}' }
+          - { path: data, lacks_key: tags }

@@ -340,6 +340,8 @@ export const MATRIX: readonly Flip[] = [
       'negative-batch-above-100-is-invalid-request',
       'rev17-unknown-continuation-kind-is-refused',
       'rev17-claude-agent-sdk-is-pull-only',
+      // Rev 21: a body's tags out of the format are accepted.
+      'rev21-invalid-tags-are-refused',
     ],
   },
   { flip: 'withdraw_by_anyone', deployment: 'hosted', fails: ['terminal-withdraw-requester-only'] },
@@ -1417,6 +1419,50 @@ export const MATRIX: readonly Flip[] = [
     flip: 'batch_conflict_not_prescanned',
     deployment: 'hosted',
     fails: ['rev20-in-batch-conflict-names-no-approval'],
+  },
+  {
+    // Rev 21: a join adds none of its caller tags.
+    flip: 'tags_dropped_on_join',
+    deployment: 'hosted',
+    fails: ['rev21-join-adds-caller-tags-once'],
+  },
+  {
+    // Rev 21: the tag parameter is ignored, its value included, so the list answers every approval and a malformed
+    // filter is not refused.
+    flip: 'tag_filter_ignored',
+    deployment: 'hosted',
+    fails: [
+      'rev21-tag-filter-any-of-and-with-state',
+      'rev21-tag-filter-no-match-is-empty',
+      'rev21-invalid-tags-are-refused',
+    ],
+  },
+  {
+    // Rev 21: the caller's tags are merged before the policy's, so over the cap a policy tag is dropped.
+    flip: 'policy_tags_after_caller',
+    deployment: 'hosted',
+    fails: [
+      'rev21-policy-and-rule-tags-merge-before-caller',
+      'rev21-join-over-cap-keeps-policy-tags',
+    ],
+  },
+  {
+    // Rev 21: a row of the list carries no tags (the single read and the stream still do).
+    flip: 'tags_absent_on_row',
+    deployment: 'hosted',
+    fails: ['rev21-caller-tags-on-every-representation'],
+  },
+  {
+    // Rev 21: a call refused for a continuation conflict has its tags merged first.
+    flip: 'tags_merged_on_conflict',
+    deployment: 'hosted',
+    fails: ['rev21-conflict-merges-no-tags'],
+  },
+  {
+    // Rev 21: the caller's tags are part of the identity, so the same call with other tags opens another approval.
+    flip: 'tags_in_identity',
+    deployment: 'hosted',
+    fails: ['rev21-tags-are-not-identity'],
   },
 ];
 

@@ -107,6 +107,12 @@ export interface Obligation {
    * undefined on every other approval, which has one requirement, satisfied as before rev 16.
    */
   requirements?: Requirement[];
+  /**
+   * Rev 21: the approval's tags (`Approval.tags`): the policy tags of the step-up that opened it, then the caller tags,
+   * de-duplicated, at most 8, and the caller tags of each join added up to that cap. Never removed. Shown only where
+   * the mock serves `approvals.tags`.
+   */
+  tags: string[];
 }
 
 /** A resolver's rejection of an identity (rev 10): the rejected approval and when it was resolved. */

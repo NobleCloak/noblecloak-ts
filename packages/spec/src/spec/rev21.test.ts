@@ -1,0 +1,152 @@
+/**
+ * What rev 21 of the document says, as assertions. Approval tags (`approvals.tags`): the schema `ApprovalTags`, the
+ * member on an approval and on each input that takes one, the `tag` filter of the list and the stream, and the texts
+ * that state the merge, the join, identity, the filter and a deployment without the feature.
+ */
+import { describe, expect, it } from 'vitest';
+
+import { FEATURES } from './families.js';
+import { loadSpec } from './load.js';
+import type { JsonObject } from './load.js';
+import { PUBLIC_SOURCE } from './paths.js';
+import { obj, str } from './testing.js';
+
+const doc = loadSpec(PUBLIC_SOURCE());
+const components = doc.components as JsonObject;
+const schemas = components.schemas as Record<string, JsonObject>;
+const parameters = components.parameters as Record<string, JsonObject>;
+const flat = (text: unknown): string => str(text as never).replace(/\s+/g, ' ');
+const paths = doc.paths as Record<string, Record<string, JsonObject>>;
+const propertiesOf = (name: string): Record<string, JsonObject> =>
+  obj(schemas[name], name).properties as Record<string, JsonObject>;
+
+/** The parameters of an operation, each `$ref` read from `components/parameters`. */
+const parametersOf = (operation: JsonObject | undefined): JsonObject[] =>
+  ((operation?.parameters ?? []) as JsonObject[]).map((p) =>
+    typeof p.$ref === 'string'
+      ? obj(parameters[p.$ref.replace('#/components/parameters/', '')], p.$ref)
+      : p
+  );
+
+describe('ApprovalTags (rev 21)', () => {
+  it('is an array of at most 8 tags, each in the tag format', () => {
+    const tags = obj(schemas.ApprovalTags, 'ApprovalTags');
+    expect(tags.type).toBe('array');
+    expect(tags.maxItems).toBe(8);
+    expect(obj(tags.items, 'ApprovalTags.items')).toMatchObject({
+      type: 'string',
+      pattern: '^[a-z0-9][a-z0-9_-]{0,39}$',
+    });
+  });
+
+  it('is the type of Approval.tags, which is optional (a rev 20 deployment omits it)', () => {
+    expect(propertiesOf('Approval').tags?.$ref).toBe('#/components/schemas/ApprovalTags');
+    expect(schemas.Approval?.required as string[]).not.toContain('tags');
+  });
+
+  it('is taken by the inputs: createApproval, a decision, a tool_invocation config and a rule', () => {
+    for (const name of [
+      'CreateApprovalRequest',
+      'DecisionRequest',
+      'ToolInvocationConfig',
+      'PolicyRule',
+    ]) {
+      expect(propertiesOf(name).tags?.$ref, name).toBe('#/components/schemas/ApprovalTags');
+      expect((schemas[name]?.required ?? []) as string[], name).not.toContain('tags');
+    }
+  });
+
+  it('is not taken by the other policy configs, which stay closed', () => {
+    for (const name of ['ApprovalRoutingConfig', 'SpendingConfig', 'DuplicateRequestsConfig']) {
+      expect(propertiesOf(name).tags, name).toBeUndefined();
+      expect(schemas[name]?.additionalProperties, name).toBe(false);
+    }
+  });
+});
+
+describe('the tag filter (rev 21)', () => {
+  it('is a query parameter named tag on the list and on the stream', () => {
+    const tag = obj(parameters.ApprovalTag, 'ApprovalTag');
+    expect(tag).toMatchObject({ name: 'tag', in: 'query' });
+    expect(obj(tag.schema, 'ApprovalTag.schema').type).toBe('string');
+    for (const [path, method] of [
+      ['/v1/approvals', 'get'],
+      ['/v1/approvals/stream', 'get'],
+    ] as const)
+      expect(
+        parametersOf(paths[path]?.[method]).map((p) => p.name),
+        path
+      ).toContain('tag');
+  });
+
+  it('says any-of, the bound, the 400s, AND with the other filters and the feature', () => {
+    const text = flat(obj(parameters.ApprovalTag, 'ApprovalTag').description);
+    expect(text).toContain('any of');
+    expect(text).toContain('up to 8');
+    expect(text).toContain('400 `invalid_request`');
+    expect(text).toContain('`approvals.tags`');
+  });
+});
+
+describe('the feature approvals.tags (rev 21)', () => {
+  it('is a feature a scenario may require', () => {
+    expect(FEATURES).toContain('approvals.tags');
+  });
+
+  it('is named in Capabilities.features, with what a deployment without it does', () => {
+    const text = flat(propertiesOf('Capabilities').features?.description);
+    expect(text).toContain('Rev 21: `approvals.tags`');
+    expect(text).toContain('rejects a `tags` member and the `tag` parameter with 400');
+    expect(text).toContain('422 `unsupported_policy_form`');
+  });
+});
+
+describe('the Approval tags text (rev 21)', () => {
+  const info = flat((doc.info as JsonObject).description);
+
+  it('is a section beside Who sees an approval', () => {
+    expect(info).toContain('**Approval tags.**');
+    expect(info.indexOf('**Approval tags.**')).toBeGreaterThan(
+      info.indexOf('**Who sees an approval.**')
+    );
+  });
+
+  it('states the format, the cap, the merge order and the over-cap rule', () => {
+    expect(info).toContain('`^[a-z0-9][a-z0-9_-]{0,39}$`');
+    expect(info).toContain('at most 8');
+    expect(info).toContain('policy tags first');
+    expect(info).toContain('then the caller tags');
+    expect(info).toContain('the earliest 8 are kept, so policy tags win');
+    expect(info).toContain('always an array');
+    expect(info).toContain('never null');
+  });
+
+  it('states the join, the conflict, identity, the filter, invalid input and a deployment without the feature', () => {
+    expect(info).toContain('emits `approval.updated` when the set changed');
+    expect(info).toContain('409 `continuation_conflict` merges nothing');
+    expect(info).toContain('Tags are never removed');
+    expect(info).toContain(
+      'not part of the call identity, the digest, the continuation, the Resumption or a record'
+    );
+    expect(info).toContain('`tag=<t>[,<t>…]`');
+    expect(info).toContain('`detail` names the member');
+    expect(info).toContain('`context.noblecloak.tags`');
+    expect(info).toContain('A deployment that does not list `approvals.tags`');
+  });
+
+  it('is what the members point at', () => {
+    for (const name of ['Approval', 'CreateApprovalRequest', 'DecisionRequest']) {
+      expect(flat(propertiesOf(name).tags?.description), name).toContain('Approval tags');
+    }
+    expect(flat(propertiesOf('ToolInvocationConfig').tags?.description)).toContain('Approval tags');
+    expect(flat(propertiesOf('PolicyRule').tags?.description)).toContain('Approval tags');
+    expect(flat(propertiesOf('AuthzenEvaluationRequest').context?.description)).toContain(
+      '`noblecloak.tags`'
+    );
+  });
+
+  it('adds the tags of a join to the Joining paragraph of requirements', () => {
+    const text = flat(propertiesOf('Approval').requirements?.description);
+    expect(text).toContain('Rev 21: a join also adds its caller tags');
+  });
+});

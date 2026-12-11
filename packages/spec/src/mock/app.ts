@@ -138,6 +138,13 @@ export interface MockOptions {
    */
   readonly conflictApprovalId?: boolean;
   /**
+   * Rev 21: whether the mock serves `approvals.tags`, where it serves approvals. `false` starts it as a rev 20
+   * deployment: a `tags` body member and the `tag` parameter are 400 `invalid_request`, a policy `tags` member is 422
+   * `unsupported_policy_form`, AuthZEN's `context.noblecloak.tags` is ignored, no approval carries `tags`, and the
+   * feature is not advertised. Absent: served.
+   */
+  readonly tags?: boolean;
+  /**
    * The continuation deliveries the mock serves, advertised as `continuation_deliveries`. A continuation
    * whose delivery is not listed is 400 `invalid_continuation`. Absent: all three, and nothing advertised.
    */
@@ -528,12 +535,40 @@ const APPROVAL_REQUIREMENTS_FEATURE = 'approvals.requirements';
 const APPROVAL_QUORUM_FEATURE = 'approvals.quorum';
 /** Rev 20: the feature that says a `continuation_conflict` names the open approval whose continuation differs (`approval_id`). */
 const CONFLICT_APPROVAL_ID_FEATURE = 'continuations.conflict_approval_id';
+/** Rev 21: the feature that says approvals carry tags (caller and policy, merged) and the list and the stream filter by them. */
+const APPROVAL_TAGS_FEATURE = 'approvals.tags';
+/** Rev 21: the member that carries tags, on a request body, on `ToolInvocationConfig`, on a rule and on an approval. */
+const TAGS_MEMBER = 'tags';
+/** Rev 21: the format of one tag (`ApprovalTags.items.pattern`). */
+const TAG_FORMAT = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** Rev 21: the most tags an approval, a caller input, a policy or a rule carries, and the most values of `tag=`. */
+const TAGS_MAX = 8;
+
+/** Rev 21: the union of `lists`, de-duplicated in first-seen order, the earliest `TAGS_MAX` kept. */
+function mergeTags(...lists: readonly (readonly string[])[]): string[] {
+  return [...new Set(lists.flat())].slice(0, TAGS_MAX);
+}
+
+/**
+ * Rev 21: why `value` is not a valid tags member at `at` (`tags`, `requests[0].tags`, ...), naming the member at fault,
+ * or undefined when it is an array of at most `TAGS_MAX` tags, each in the format.
+ */
+function tagsProblem(value: unknown, at: string): string | undefined {
+  if (!Array.isArray(value)) return `${at} must be an array of tags.`;
+  if (value.length > TAGS_MAX)
+    return `${at} holds ${String(value.length)} tags; at most ${String(TAGS_MAX)} are accepted.`;
+  const bad = value.findIndex((tag) => typeof tag !== 'string' || !TAG_FORMAT.test(tag));
+  return bad < 0
+    ? undefined
+    : `${at}[${String(bad)}] must match ${TAG_FORMAT.source}: a lowercase letter or digit, then up to 39 lowercase letters, digits, _ or -.`;
+}
 
 /**
  * The `tool_invocation` forms the mock enforces (rev 11, `Capabilities.policy_forms`): every mode but the
  * provisional `not_granted`, which it refuses with 422 (see `policyWriteRefused`), every subject type, a target
  * of every tool, and the config members: rev 11's three, `rules` (rev 16) and, where it serves approvals, `approvers`
- * and `exclude` (rev 16) with the `approval_routing` kind (see `policyForms`).
+ * and `exclude` (rev 16) with the `approval_routing` kind, `approvals_needed` (rev 19) and `tags` (rev 21) (see
+ * `policyForms`).
  */
 const POLICY_FORMS = {
   tool_invocation: {
@@ -548,6 +583,7 @@ const POLICY_FORMS = {
       'approvers',
       'exclude',
       'approvals_needed',
+      'tags',
     ],
   },
   approval_routing: { config_members: ['org_admin_break_glass'] },
@@ -607,6 +643,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /** Rev 20: `continuations.conflict_approval_id` is served where approvals are, unless `MockOptions.conflictApprovalId` is `false`. */
   const conflictApprovalIdServed = (): boolean =>
     served.has('approvals') && options.conflictApprovalId !== false;
+  /** Rev 21: `approvals.tags` is served where approvals are, unless `MockOptions.tags` is `false`. */
+  const tagsServed = (): boolean => served.has('approvals') && options.tags !== false;
+  /**
+   * Rev 21: a policy's `tags` (and a rule's) are taken where tags are served and the mock composes policies for a
+   * decision (`rulesServed`: hosted, serving `policies`); elsewhere a policy carrying them is refused 422, as a member
+   * `policy_forms` does not list, rather than accepted and never applied.
+   */
+  const policyTagsServed = (): boolean => tagsServed() && rulesServed();
   /** Rev 16: the policy forms the mock advertises: without approvals, no requirement members and no routing kind. */
   const policyForms = (): Obj => {
     const toolInvocation = {
@@ -614,7 +658,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       config_members: POLICY_FORMS.tool_invocation.config_members.filter(
         (member) =>
           (requirementsServed() || !REQUIREMENT_MEMBERS.includes(member)) &&
-          (quorumServed() || member !== QUORUM_MEMBER)
+          (quorumServed() || member !== QUORUM_MEMBER) &&
+          (policyTagsServed() || member !== TAGS_MEMBER)
       ),
       ...(options.restrictPolicyTargets === true ? { targets_all: false } : {}),
     };
@@ -1705,6 +1750,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       policy?: { id: string; version: number };
       /** Rev 16: the requirements that composition gave. */
       requirements?: Requirement[];
+      /** Rev 21: the tags the policies that contributed requirements gave, in order (see `ruledDecision`). */
+      policyTags?: readonly string[];
+      /** Rev 21: the caller's tags, already validated. */
+      callerTags?: readonly string[];
     }
   ):
     | { obligation: Obligation; created: boolean }
@@ -1715,10 +1764,18 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (surface !== undefined) return surface;
     const tooLarge = argumentsTooLarge(c, args.tool, args.arguments);
     if (tooLarge !== undefined) return tooLarge;
-    const identity = identityOf(p.org, args.scope.key, args.tool.tool_ref, args.digest, args.door);
+    const callerTags = args.callerTags ?? [];
+    // Rev 21: tags are never part of the identity. The defect files the call under its caller tags too, so the same
+    // call with other tags opens another approval.
+    const identity =
+      identityOf(p.org, args.scope.key, args.tool.tool_ref, args.digest, args.door) +
+      (broken('tags_in_identity') && callerTags.length > 0
+        ? `|tags:${[...callerTags].sort().join(',')}`
+        : '');
     const existing = args.split === true ? undefined : findOpen(identity);
     // Rev 16: a pending approval that lacks requirements this call sets gains them, unmet. An approved one is
     // joined as it is: it keeps the requirements it was approved under.
+    let changed = false;
     if (existing?.state === 'pending') {
       const lacking = lackingRequirements(existing, args.requirements);
       if (lacking.length > 0) {
@@ -1727,9 +1784,20 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           ...held,
           ...lacking.map((r, i) => ({ ...r, id: `r${String(held.length + i + 1)}` })),
         ];
-        notify(existing);
+        changed = true;
       }
     }
+    // Rev 21: a join adds its caller tags up to the cap, and a refused one (a continuation conflict) adds none. The
+    // defect `tags_merged_on_conflict` adds them before the conflict is found; `tags_dropped_on_join` never adds them.
+    const joinTags = (o: Obligation): boolean => {
+      if (broken('tags_dropped_on_join')) return false;
+      const merged = mergeTags(o.tags, callerTags);
+      if (merged.length === o.tags.length) return false;
+      o.tags = merged;
+      return true;
+    };
+    if (existing !== undefined && broken('tags_merged_on_conflict') && joinTags(existing))
+      changed = true;
     if (existing !== undefined) {
       const had = existing.continuation;
       if (args.continuation !== undefined) {
@@ -1741,6 +1809,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         ) {
           // Rev 20: the conflict is with this stored obligation, which its caller reads: the identity is scoped to
           // the caller's own principal or run, and a principal always reads the approvals it created.
+          if (changed) notify(existing);
           return problem(
             c,
             409,
@@ -1756,6 +1825,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           (existing as Obligation & { explicit?: boolean }).explicit = true;
         }
       }
+      // One `approval.updated` for whatever the join changed: requirements gained, tags added.
+      if (!broken('tags_merged_on_conflict') && joinTags(existing)) changed = true;
+      if (changed) notify(existing);
       return { obligation: existing, created: false };
     }
     // Nothing open: an identical call a resolver rejected within the window is refused, or reopened
@@ -1809,6 +1881,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       applying: false,
       explicit: args.continuation !== undefined,
       ...(args.requirements === undefined ? {} : { requirements: args.requirements }),
+      // Rev 21: policy tags first, then the caller's, the earliest 8 kept. The defect puts the caller's first.
+      tags: broken('policy_tags_after_caller')
+        ? mergeTags(callerTags, args.policyTags ?? [])
+        : mergeTags(args.policyTags ?? [], callerTags),
     };
     state.obligations.set(o.id, o);
     state.open.set(identity, o.id);
@@ -1892,7 +1968,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         : {
             policy: ruled.policy,
             ...(ruled.requirements === undefined ? {} : { requirements: ruled.requirements }),
+            ...(ruled.tags === undefined ? {} : { policyTags: ruled.tags }),
           }),
+      // Rev 21: the caller's tags, checked when the request was read (see `bodyTagsRefused`); used only here, on a
+      // step-up, so an allow or a deny stores nothing.
+      callerTags: callerTagsOf(body),
     });
     if (opened instanceof Response) return opened;
     // The rejected-duplicate rule: a deny that names the rejection and opens nothing. The defect answers a
@@ -1940,7 +2020,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   };
 
   app.post('/v1/decisions', async (c) => {
-    const parsed = await validatedBody(c);
+    const parsed = await validatedBody(c, (body) => bodyTagsRefused(c, body));
     if ('response' in parsed) return parsed.response;
     const decision = await decide(c, parsed.body);
     return decision instanceof Response ? decision : ok(c, decision);
@@ -2032,7 +2112,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   };
 
   app.post('/v1/decisions/batch', async (c) => {
-    const parsed = await validatedBody(c);
+    // Rev 21: each element's tags, checked as a single decision's are, naming the element.
+    const parsed = await validatedBody(c, (body) =>
+      Array.isArray(body.requests)
+        ? (body.requests as unknown[])
+            .map((item, i) =>
+              isObj(item) ? bodyTagsRefused(c, item, `requests[${String(i)}].`) : undefined
+            )
+            .find((refusal) => refusal !== undefined)
+        : undefined
+    );
     if ('response' in parsed) return parsed.response;
     const refusal = batchTooLarge(c, (parsed.body.requests as Obj[]).length, limits.decisions);
     if (refusal !== undefined) return refusal;
@@ -2094,7 +2183,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     }
     if (typeof context.arg_digest === 'string') action.arg_digest = context.arg_digest;
     else if (context.arguments !== undefined) action.arguments = context.arguments;
-    const decision = await decide(c, { action });
+    // Rev 21: the caller's tags in `context.noblecloak.tags`, checked as `DecisionRequest.tags` is. The request's
+    // `context` is open, so a deployment without the feature ignores the member and answers as it would without it.
+    const noblecloak = isObj(context.noblecloak) ? context.noblecloak : {};
+    const tagged = tagsServed() && 'tags' in noblecloak ? { tags: noblecloak.tags } : {};
+    const refused = bodyTagsRefused(c, tagged, 'context.noblecloak.');
+    if (refused !== undefined) return refused;
+    const decision = await decide(c, { action, ...tagged });
     if (decision instanceof Response) return decision;
     return c.json({
       decision: decision.decision === 'allow',
@@ -2296,6 +2391,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (o.resolution !== undefined) out.resolution = o.resolution;
     const policy = policyOfApproval(o);
     if (policy !== undefined) out.policy = policy;
+    // Rev 21: on every representation to every reader who sees the approval, always an array, where tags are served.
+    if (tagsServed()) out.tags = [...o.tags];
     // The creator's alone, on every representation it reads; the defect gives it to every reader.
     if (
       o.onDeny !== undefined &&
@@ -2430,6 +2527,57 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return true;
   };
 
+  /**
+   * Rev 21: the refusal of the `tags` member of `body` (a request body, or one element of a batch at `at`), checked
+   * before the schema so that `detail` names the member as the body has it (`tags[2]`). Where the mock does not serve
+   * `approvals.tags` any `tags` member is 400, as the closed schemas of a rev 20 deployment refuse it; where it does,
+   * one that is not an array of at most 8 tags in the format is. Under `skip_request_validation`, like every other
+   * check of a body's shape, nothing is checked.
+   */
+  const bodyTagsRefused = (c: Ctx, body: Obj, at = ''): Response | undefined => {
+    if (!(TAGS_MEMBER in body) || broken('skip_request_validation')) return undefined;
+    if (!tagsServed())
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        `${at}tags: this deployment does not serve approval tags (approvals.tags is not listed).`
+      );
+    const why = tagsProblem(body.tags, `${at}tags`);
+    return why === undefined ? undefined : problem(c, 400, 'invalid_request', why);
+  };
+
+  /** Rev 21: the caller's tags of a body `bodyTagsRefused` has passed; none where the mock does not serve tags. */
+  const callerTagsOf = (body: Obj): readonly string[] =>
+    tagsServed() && Array.isArray(body.tags)
+      ? (body.tags as unknown[]).filter((tag): tag is string => typeof tag === 'string')
+      : [];
+
+  /**
+   * Rev 21: the `tag` query parameter of the list and the stream: undefined when absent, else the tags named (any of
+   * them matches). Where the mock does not serve `approvals.tags` the parameter is 400; where it does, an empty value,
+   * a value out of the format and more than 8 values are. The defect `tag_filter_ignored` ignores the parameter
+   * altogether, its value included.
+   */
+  const tagFilter = (c: Ctx): ReadonlySet<string> | undefined | Response => {
+    const raw = c.req.query('tag');
+    if (raw === undefined || broken('tag_filter_ignored')) return undefined;
+    if (!tagsServed())
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        'tag: this deployment does not serve approval tags (approvals.tags is not listed).'
+      );
+    const values = raw.split(',');
+    const why = tagsProblem(values, 'tag');
+    if (why !== undefined) return problem(c, 400, 'invalid_request', why);
+    return new Set(values);
+  };
+  /** Rev 21: whether `o` carries one of the tags `filter` names; every approval does when there is no filter. */
+  const carriesTag = (o: Obligation, filter: ReadonlySet<string> | undefined): boolean =>
+    filter === undefined || o.tags.some((tag) => filter.has(tag));
+
   /** The approval a write names: its organisation's, whoever the caller is. */
   const find = (c: Ctx, id: string = c.req.param('id') ?? ''): Obligation | undefined => {
     const o = state.obligations.get(id);
@@ -2454,7 +2602,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
             'identity_not_accepted',
             'An approval id is an identity assertion and is not accepted from a body.'
           )
-        : undefined
+        : bodyTagsRefused(c, body)
     );
     if ('response' in parsed) return parsed.response;
     const body = parsed.body;
@@ -2492,6 +2640,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(ruled?.requirements === undefined
         ? {}
         : { policy: ruled.policy, requirements: ruled.requirements }),
+      // Rev 21: the policy tags a step-up of the same call would carry, then the caller's.
+      ...(ruled?.tags === undefined ? {} : { policyTags: ruled.tags }),
+      callerTags: callerTagsOf(body),
     });
     if (opened instanceof Response) return opened;
     if ('rejectedDuplicate' in opened)
@@ -2522,10 +2673,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (asApprover instanceof Response) return asApprover;
     const states = stateSet(c);
     if (states instanceof Response) return states;
+    const tagged = tagFilter(c);
+    if (tagged instanceof Response) return tagged;
     // The filter is eligibility, which does not depend on the state: the event that resolves an approval
-    // the caller may resolve still arrives.
+    // the caller may resolve still arrives. Rev 21: and the tags the approval carries when the event is sent.
     const wants = (o: Obligation): boolean =>
-      (!asApprover || isEligible(p, o)) && (states === undefined || states.includes(o.state));
+      (!asApprover || isEligible(p, o)) &&
+      (states === undefined || states.includes(o.state)) &&
+      carriesTag(o, tagged);
     const encoder = new TextEncoder();
     let cleanup = (): void => undefined;
     const body = new ReadableStream<Uint8Array>({
@@ -2568,10 +2723,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const order = c.req.query('order') ?? 'created_at';
     if (order !== 'created_at' && order !== 'resolved_at')
       return problem(c, 400, 'invalid_request', 'order is created_at or resolved_at.');
+    const tagged = tagFilter(c);
+    if (tagged instanceof Response) return tagged;
     let rows = [...state.obligations.values()].filter((o) => seesApproval(p, o));
     rows.forEach(expireIfDue);
     if (mine) rows = rows.filter((o) => o.creatorSub === p.sub);
     if (states !== undefined) rows = rows.filter((o) => states.includes(o.state));
+    // Rev 21: any of the tags named, ANDed with every other parameter.
+    rows = rows.filter((o) => carriesTag(o, tagged));
     if (q.scope !== undefined) rows = rows.filter((o) => o.scopeId === q.scope);
     // Eligibility to resolve does not depend on the state (the document says so), so a resolved approval stays listed.
     const asApprover = approverMe(c);
@@ -2584,9 +2743,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       rows = rows.filter((o) => o.resolvedAt !== undefined);
       rows.sort((a, b) => (b.resolvedAt?.getTime() ?? 0) - (a.resolvedAt?.getTime() ?? 0));
     } else rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    // Rev 21: the defect `tags_absent_on_row` leaves `tags` off a row of the list (the reads still carry it).
     return paged(
       c,
-      rows.map((o) => view(o, p, false, !broken('list_arguments_state_missing')))
+      rows.map((o) => {
+        const row = view(o, p, false, !broken('list_arguments_state_missing'));
+        return broken('tags_absent_on_row') ? without(row, TAGS_MEMBER) : row;
+      })
     );
   });
 
@@ -3493,7 +3656,25 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           'this deployment does not count the approvals of a requirement.',
           `${at}config.rules`
         );
-    } else {
+    }
+    // Rev 21: a policy's tags (and a rule's) where the mock does not take them, as a member `policy_forms` does not list.
+    if (!policyTagsServed()) {
+      if (config[TAGS_MEMBER] !== undefined)
+        return unsupportedForm(
+          c,
+          `${at}config.${TAGS_MEMBER}`,
+          'this deployment does not tag approvals from a policy.'
+        );
+      const ruleWithTags = rules.findIndex((rule) => rule[TAGS_MEMBER] !== undefined);
+      if (ruleWithTags >= 0)
+        return unsupportedForm(
+          c,
+          `${at}config.rules[${String(ruleWithTags)}].${TAGS_MEMBER}`,
+          'this deployment does not tag approvals from a policy.',
+          `${at}config.rules`
+        );
+    }
+    if (quorumServed()) {
       // Rev 19: a count no list of named users can meet is refused when it is written; any other list only when an
       // approval opens (as `eligible_count`), since roles and conditions change who is on it.
       // A rule's count without approvers of its own is never used (the count goes with the approvers), so it has no
@@ -4116,7 +4297,31 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     ...(walk.missing_facts === undefined ? {} : { missing_facts: [...walk.missing_facts] }),
   });
   /** Rev 16: the members of a `tool_invocation` config that make its policy rule-bearing. */
-  const RULE_BEARING: readonly string[] = ['rules', 'approvers', 'exclude', QUORUM_MEMBER];
+  const RULE_BEARING: readonly string[] = [
+    'rules',
+    'approvers',
+    'exclude',
+    QUORUM_MEMBER,
+    // Rev 21: a policy's tags reach an approval only through the composition `ruledDecision` runs.
+    TAGS_MEMBER,
+  ];
+
+  /**
+   * Rev 21: the policy tags of an approval opened by `contributing` (the policies whose result asked, in the order
+   * they contributed requirements): each policy's own `tags`, then those of its rule that decided, when one did.
+   * Merged (de-duplicated, the earliest 8 kept) where the caller's tags are merged, in `openObligation`.
+   */
+  const policyTagsOf = (
+    contributing: readonly { version: PolicyVersion; walk: WalkResult }[]
+  ): string[] =>
+    contributing.flatMap((entry) => {
+      const config = entry.version.config;
+      const rules = Array.isArray(config.rules) ? (config.rules as Obj[]) : [];
+      const rule = entry.walk.rule === undefined ? undefined : rules[entry.walk.rule.index];
+      const own = (value: unknown): string[] =>
+        Array.isArray(value) ? value.filter((tag): tag is string => typeof tag === 'string') : [];
+      return [...own(config.tags), ...own(rule?.tags)];
+    });
 
   /**
    * Rev 16: the requirements of an approval opened by `contributing` (the policies whose result asked, each once):
@@ -4172,7 +4377,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * bindings; none for a digest) and the results compose tightest-wins: the first policy of the tightest result
    * names the decision. A composed ask (`ask`, `escalate`) carries a requirement per policy that asked, where
    * `approvals.requirements` is served, and the facts that stopped the walk of a policy that asked
-   * (`Decision.missing_facts`), when any did.
+   * (`Decision.missing_facts`), when any did. Rev 19 adds `approvals_needed` and rev 21 `tags` to the members that make
+   * a policy rule-bearing (`RULE_BEARING`); a composed ask carries the tags of the policies that asked, where policy
+   * tags are served.
    */
   const ruledDecision = (
     c: Ctx,
@@ -4184,6 +4391,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         policy: { id: string; version: number };
         requirements?: Requirement[];
         missing_facts?: string[];
+        /** Rev 21: the tags of the policies that asked (see `policyTagsOf`), where policy tags are served. */
+        tags?: string[];
       }
     | undefined => {
     if (!rulesServed()) return undefined;
@@ -4218,6 +4427,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(asks && requirementsServed()
         ? { requirements: requirementsOf(contributing, facts) }
         : {}),
+      ...(asks && policyTagsServed() ? { tags: policyTagsOf(contributing) } : {}),
     };
   };
 
@@ -5935,6 +6145,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(quorumServed() ? [APPROVAL_QUORUM_FEATURE] : []),
       // Rev 20: and a continuation conflict that names the open approval, wherever it serves approvals.
       ...(conflictApprovalIdServed() ? [CONFLICT_APPROVAL_ID_FEATURE] : []),
+      // Rev 21: and approval tags, wherever it serves approvals.
+      ...(tagsServed() ? [APPROVAL_TAGS_FEATURE] : []),
     ];
     return ok(c, {
       deployment: config.deployment,
