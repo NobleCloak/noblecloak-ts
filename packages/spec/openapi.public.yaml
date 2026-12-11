@@ -206,7 +206,17 @@ info:
     (`requester`, `approver`, the entries of `resolution_history`, the principals of `waiting_on`), and
     `Approval.agent.name` names the agent the same way. A name is shown only to a reader who already
     sees the approval. A record (`Record.actor` and every other principal reference in the records
-    family) and the signed Resumption carry ids and kinds only (`PrincipalRef`), never names. `Approval.waiting_on` is the creator's alone, and
+    family) and the signed Resumption carry ids and kinds only (`PrincipalRef`), never names.
+    `NamedPrincipalRef.email` (rev 21) is optional and is present only when the reader is a user
+    principal of the same organisation and the named principal is a user: never for a service, agent or
+    guest reader and never for a named service principal, never the id repeated and never null. It is not
+    behind a feature: a deployment that predates rev 21 omits it. A client shows the name, then the email,
+    then a generic word. `PolicyRef.name` (rev 21) is the name of the policy and appears on `Approval.policy` and
+    on the entries of `requirements[].policies` only; it is optional, never empty and never the id
+    repeated. `DecisionPolicy`, a record and the signed Resumption keep `{id, version}` and carry no policy name.
+    `Approval.tool_display_name` is the catalog's display name for the tool: optional, never empty, never
+    the `tool_ref` repeated and never a name a deployment derives from the reference; a tool the catalog
+    has no display name for has none here. `Approval.waiting_on` is the creator's alone, and
     appears on the single read (`GET /v1/approvals/{id}`) only, never on a row of the list or on a stream
     event: on a pending approval, the count of principals eligible to resolve it that the deployment
     knows of at the time of the read and, when the creator is a user principal, up to five of them with
@@ -4560,6 +4570,11 @@ components:
           minLength: 1
           description: |
             The name the deployment knows the principal by. Optional: absent when the deployment cannot name the principal, never the id repeated and never null (see Who is named on an approval).
+        email:
+          type: string
+          format: email
+          description: |
+            Rev 21: the principal's email address. Optional: present only when the reader is a user principal of the same organisation and the named principal is a user; absent for a service, agent or guest reader and always absent for a named service principal; never the id and never null (see Who is named on an approval). `display_name` keeps its meaning: a client shows the name, then the email, then a generic word.
     PolicyRef:
       type: object
       required:
@@ -4572,6 +4587,11 @@ components:
         version:
           type: integer
           minimum: 0
+        name:
+          type: string
+          minLength: 1
+          description: |
+            Rev 21: the policy's name. Optional and never the id repeated. It is set on `Approval.policy` and on the entries of `Approval.requirements[].policies` only; a record, the Resumption and `DecisionPolicy` keep `{id, version}` (see Who is named on an approval).
     DecisionPolicy:
       type: object
       required:
@@ -4915,6 +4935,11 @@ components:
           $ref: "#/components/schemas/Resolution"
         tool_ref:
           type: string
+        tool_display_name:
+          type: string
+          minLength: 1
+          description: |
+            Rev 21: the catalog's display name for the tool. Optional: absent when the catalog has none, never the `tool_ref` repeated and never a name derived from it (see Who is named on an approval).
         obligation_kind:
           $ref: "#/components/schemas/ObligationKind"
         action_digest:

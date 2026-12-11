@@ -314,3 +314,51 @@ describe('the owner counts as the requester for every self-approval rule (rev 21
     );
   });
 });
+
+describe('names on an approval (rev 21, no feature flag)', () => {
+  it('PolicyRef.name is optional and never empty', () => {
+    const name = propertiesOf('PolicyRef').name;
+    expect(name?.type).toBe('string');
+    expect(name?.minLength).toBe(1);
+    expect(schemas.PolicyRef?.required as string[]).not.toContain('name');
+  });
+
+  it('NamedPrincipalRef.email is optional and an email address', () => {
+    const email = propertiesOf('NamedPrincipalRef').email;
+    expect(email?.type).toBe('string');
+    expect(email?.format).toBe('email');
+    expect(schemas.NamedPrincipalRef?.required as string[]).not.toContain('email');
+  });
+
+  it('PrincipalRef, which records and the Resumption use, has no email', () => {
+    expect(propertiesOf('PrincipalRef').email).toBeUndefined();
+  });
+
+  it('Approval.tool_display_name is optional and never empty', () => {
+    const name = propertiesOf('Approval').tool_display_name;
+    expect(name?.type).toBe('string');
+    expect(name?.minLength).toBe(1);
+    expect(schemas.Approval?.required as string[]).not.toContain('tool_display_name');
+  });
+
+  it('DecisionPolicy keeps {id, version}: it has no name', () => {
+    expect(propertiesOf('DecisionPolicy').name).toBeUndefined();
+  });
+
+  it('is stated in Who is named on an approval, with the reader rule and where names are not shown', () => {
+    const info = flat((doc.info as JsonObject).description);
+    expect(info).toContain(
+      '`NamedPrincipalRef.email` (rev 21) is optional and is present only when the reader is a user principal of the same organisation and the named principal is a user'
+    );
+    expect(info).toContain(
+      'never for a service, agent or guest reader and never for a named service principal'
+    );
+    expect(info).toContain('A client shows the name, then the email, then a generic word.');
+    expect(info).toContain(
+      '`DecisionPolicy`, a record and the signed Resumption keep `{id, version}` and carry no policy name'
+    );
+    expect(info).toContain(
+      "`Approval.tool_display_name` is the catalog's display name for the tool"
+    );
+  });
+});

@@ -178,6 +178,11 @@ export interface Predicate {
   readonly path: string;
   readonly equals?: unknown;
   readonly not_equals?: unknown;
+  /**
+   * Rev 21: the value at `path` is absent, or is this JSON value. For an optional member that a deployment which
+   * predates it omits, and that must be exactly this one where it is present (a policy's name).
+   */
+  readonly equals_when_present?: unknown;
   /** The value at `path` is the same JSON value as this one: equal canonical forms (RFC 8785), so member order does not matter. */
   readonly equals_canonical?: unknown;
   readonly exists?: boolean;

@@ -636,11 +636,13 @@ describe('rev 6 behaviours of the mock', () => {
       id: 'user_creator',
       kind: 'user',
       display_name: 'Creator',
+      email: 'user_creator@example.test',
     });
     expect(resolved.approver).toEqual({
       id: 'user_approver',
       kind: 'user',
       display_name: 'Approver',
+      email: 'user_approver@example.test',
     });
     expect((resolved.resolution_history as Json[])[0]?.by).toMatchObject({
       display_name: 'Approver',
@@ -691,6 +693,7 @@ describe('rev 6 behaviours of the mock', () => {
       id: 'user_approver',
       kind: 'user',
       display_name: 'Approver',
+      email: 'user_approver@example.test',
     });
     expect((asUser.waiting_on as Json).count).toBe(2);
     expect(

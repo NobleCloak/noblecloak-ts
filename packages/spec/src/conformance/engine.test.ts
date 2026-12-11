@@ -160,6 +160,23 @@ describe('check: differs_from', () => {
   });
 });
 
+describe('check: equals_when_present', () => {
+  const run = (predicate: Parameters<typeof check>[0], body: unknown): string[] => {
+    const failures: string[] = [];
+    check(predicate, body, failures, 'step');
+    return failures;
+  };
+  const predicate = { path: 'policy.name', equals_when_present: 'Ask first' };
+
+  it('passes when the member is absent or equal, and fails when it is another value', () => {
+    expect(run(predicate, { policy: { id: 'p' } })).toEqual([]);
+    expect(run(predicate, { policy: { name: 'Ask first' } })).toEqual([]);
+    expect(run(predicate, { policy: { name: 'p' } })).toEqual([
+      'step: policy.name should be absent or equal "Ask first" (got "p")',
+    ]);
+  });
+});
+
 describe('check: lacks', () => {
   const run = (predicate: Parameters<typeof check>[0], body: unknown): string[] => {
     const failures: string[] = [];

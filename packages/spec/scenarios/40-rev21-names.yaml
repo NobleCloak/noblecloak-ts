@@ -1,0 +1,336 @@
+# Contract revision 21: names on an approval (`PolicyRef.name`, `NamedPrincipalRef.email`, `Approval.tool_display_name`; see
+# Who is named on an approval). None is behind a feature: each is an optional member, so a rev 20 deployment omits all
+# three and these scenarios still pass on that absence. Each assertion is therefore "absent, or exactly X"
+# (`equals_when_present`, `differs_from`), except the email a service reader must never be shown, which is an absence
+# asserted unconditionally. Each scenario registers its own organisation-owned tool, so its identities meet no other
+# scenario's. `creator` is a service principal, `approver` a user of the same organisation.
+- id: rev21-policy-ref-carries-its-name
+  title: An approval names the policy that matched, and the policies of its requirements, by the policy's name, never by its id
+  tags: [hosted]
+  only: hosted
+  needs: [admin, approver]
+  requires: [policies, approvals]
+  serves_policy_subject_type: organization
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21n:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a policy that asks, with a name of its own
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          name: 'Names under test ${uniq}'
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r21n:${uniq}'] }
+          config: { mode: ask, exclude: [requester] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call it asks for opens an approval
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21n:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id }
+    - name: the approval names the policy by id, version and, where it names it, its name
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.policy.id, equals: '${policy_id}' }
+          - { path: data.policy.name, equals_when_present: 'Names under test ${uniq}' }
+          - { path: data.policy.name, differs_from: data.policy.id }
+    - name: a requirement names its policies the same way, when the approval has requirements
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - {
+              path: data.requirements.0.policies.0.name,
+              equals_when_present: 'Names under test ${uniq}',
+            }
+          - {
+              path: data.requirements.0.policies.0.name,
+              differs_from: data.requirements.0.policies.0.id,
+            }
+- id: rev21-email-only-to-same-org-user-readers
+  title: A principal named on an approval has an email only for a user reader of the same organisation, and a service reader is never shown one
+  tags: [both]
+  needs: [approver]
+  requires: approvals
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21m:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a service principal opens an approval
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21m:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200 }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - name: a user approves it
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 200 }
+    - name: a user reader of the organisation may be shown the approver's email, and never the id in its place
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.approver.kind, equals: user }
+          - { path: data.approver.email, differs_from: data.approver.id }
+          - {
+              path: data.resolution_history.0.by.email,
+              differs_from: data.resolution_history.0.by.id,
+            }
+    - name: the service principal that opened it reads the same user without an email, on the approver and in the history
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.approver.kind, equals: user }
+          - { path: data.approver.email, exists: false }
+          - { path: data.resolution_history.0.by.kind, equals: user }
+          - { path: data.resolution_history.0.by.email, exists: false }
+- id: rev21-service-principal-never-has-email
+  title: A service principal named on an approval never has an email, whoever reads it
+  tags: [both]
+  needs: [approver]
+  requires: approvals
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21s:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a service principal opens an approval
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21s:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: a user reader sees it named as the requester, without an email
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requester.kind, equals: service }
+          - { path: data.requester.email, exists: false }
+    - name: the service principal itself reads its own name without one
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requester.kind, equals: service }
+          - { path: data.requester.email, exists: false }
+- id: rev21-tool-display-name-from-the-catalog
+  title: An approval shows the catalog's display name for its tool when the catalog has one, never the tool_ref repeated or a name derived from it
+  tags: [both]
+  needs: [approver]
+  requires: approvals
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21t:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a tool registered through the API has no display name in the catalog
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21t:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { plain_id: data.id }
+    - name: so its approval has none, or one that is not its reference
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${plain_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.tool_display_name, differs_from: data.tool_ref }
+    - name: a call to a tool the deployment catalogs asks for approval
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { n: '${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { catalog_id: data.approval.id }
+    - name: its approval names the tool by its display name, never by its reference
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${catalog_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.tool_display_name, differs_from: data.tool_ref }
+          - { path: data.tool_display_name, not_equals: '${proxied_tool}' }
+- id: rev21-resumption-and-record-keep-bare-policy-refs
+  title: The signed Resumption and a record name the policy by id and version only, never by its name
+  tags: [hosted]
+  only: hosted
+  needs: [admin, approver]
+  requires: [policies, approvals]
+  serves_policy_subject_type: organization
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21r:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the approver opens an approval to learn its own id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21r:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approver_approval: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_approval}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: a named policy that asks the approver by name
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          name: 'Bare refs ${uniq}'
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r21r:${uniq}'] }
+          config: { mode: ask, approvers: [{ user: '${approver_id}' }] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call it asks for is approved
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21r:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 200 }
+    - name: the Resumption names the policy by id and version, with no name
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}/resumption' }
+      expect:
+        status: 200
+        body:
+          - { path: data.policy.id, equals: '${policy_id}' }
+          - { path: data.policy.name, exists: false }
+    - name: the approval it came from may name the policy
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.policy.id, equals: '${policy_id}' }
+          - { path: data.policy.name, equals_when_present: 'Bare refs ${uniq}' }
+    - name: a record of the same policy reads back with no name, single and listed
+      as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body:
+          tool_ref: 'ext:r21r:${uniq}'
+          decision: allow
+          policy: { id: '${policy_id}', version: 1 }
+      expect:
+        status: 201
+        body:
+          - { path: data.policy.id, equals: '${policy_id}' }
+          - { path: data.policy.name, exists: false }
+    - as: creator
+      request: { method: GET, path: '/v1/records?tool=ext:r21r:${uniq}&limit=200' }
+      expect:
+        status: 200
+        body:
+          - { path: data.0.policy.id, equals: '${policy_id}' }
+          - { path: data.0.policy.name, exists: false }

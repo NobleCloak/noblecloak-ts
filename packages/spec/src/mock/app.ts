@@ -151,6 +151,12 @@ export interface MockOptions {
    */
   readonly owned?: boolean;
   /**
+   * Rev 21: whether the mock names what an approval names: `PolicyRef.name`, `NamedPrincipalRef.email` and
+   * `Approval.tool_display_name`, which no feature gates. `false` starts it as a rev 20 deployment, which omits all
+   * three. Absent: served.
+   */
+  readonly names?: boolean;
+  /**
    * Rev 21: the user who created each service principal (service principal sub → creating user sub), all of the
    * mock's one organisation. Where `approvals.created_by_owned` is served, that user is the owner of the principal's
    * approvals: `created_by=owned` lists them, and it reads them as their creator for `waiting_on`, the arguments rule
@@ -340,6 +346,7 @@ const nameOfSub = (sub: string): string =>
 const SEED_TOOLS: Pick<
   ToolRow,
   | 'tool_ref'
+  | 'title'
   | 'transport'
   | 'side_effect_level'
   | 'mode'
@@ -366,6 +373,7 @@ const SEED_TOOLS: Pick<
   },
   {
     tool_ref: 'mcp:tracker:create_issue',
+    title: 'Create issue',
     transport: 'mcp',
     side_effect_level: 'write',
     mode: 'ask',
@@ -382,6 +390,7 @@ const SEED_TOOLS: Pick<
   },
   {
     tool_ref: 'ext:local:send_email',
+    title: 'Send email',
     transport: 'external',
     side_effect_level: 'external',
     mode: 'ask',
@@ -707,6 +716,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const tagsServed = (): boolean => served.has('approvals') && options.tags !== false;
   /** Rev 21: `approvals.created_by_owned` is served where approvals are, unless `MockOptions.owned` is `false`. */
   const ownedServed = (): boolean => served.has('approvals') && options.owned !== false;
+  /** Rev 21: the names of an approval are served unless `MockOptions.names` is `false` (a rev 20 deployment omits them). */
+  const namesServed = (): boolean => options.names !== false;
   /** Rev 21: the user who created each service principal (see `MockOptions.servicePrincipalCreators`). */
   const servicePrincipalCreators: Readonly<Record<string, string>> =
     options.servicePrincipalCreators ?? {
@@ -2385,11 +2396,39 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * A reference to a principal, with the name the mock knows it by. The defect names a principal by its id.
    * (The mock names every principal, so the best-effort case, a name it cannot give, does not arise.)
    */
-  const refOf = (id: string, kind: string): Obj => ({
+  const refOf = (id: string, kind: string, audience?: { reader: Principal; org: string }): Obj => ({
     id,
     kind,
     display_name: broken('display_name_is_the_id') ? id : nameOfSub(id),
+    ...(audience !== undefined && namesServed() && showsEmail(audience, kind)
+      ? { email: `${id}@example.test` }
+      : {}),
   });
+  /**
+   * Rev 21: whether `audience.reader` is shown the email of a named principal of kind `kind`: a user principal of the
+   * approval's organisation (`audience.org`) reading a user. A service, agent or guest reader never is, and a named
+   * service or agent principal never has one. The defect gives it to every reader that is not a user, whoever is
+   * named.
+   */
+  const showsEmail = (audience: { reader: Principal; org: string }, kind: string): boolean =>
+    broken('email_to_non_user_reader')
+      ? audience.reader.kind !== 'user'
+      : audience.reader.kind === 'user' && audience.reader.org === audience.org && kind === 'user';
+
+  /**
+   * Rev 21: `ref` with the name of the policy it references, for `Approval.policy` and the policies of a requirement
+   * only (a record and the Resumption keep `{id, version}`). The name is the stored version's, else the policy's read
+   * view's; a policy the mock holds no version of is left bare. The defect names the policy by its id.
+   */
+  const withPolicyName = <T extends { id: string; version: number }>(
+    ref: T
+  ): T & { name?: string } => {
+    if (!namesServed()) return ref;
+    if (broken('policy_name_is_id')) return { ...ref, name: ref.id };
+    const versions = state.policyVersions.get(ref.id) ?? [];
+    const named = versions.find((v) => v.version === ref.version) ?? readVersion(versions);
+    return named === undefined ? ref : { ...ref, name: named.name };
+  };
 
   const FINAL_STATES: readonly string[] = ['consumed', 'rejected', 'expired', 'withdrawn'];
 
@@ -2461,10 +2500,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           o
         )
     );
-    const listed = eligible.slice(0, 5).map((x) => refOf(String(x.id), 'user'));
+    const audience = { reader, org: o.org };
+    const listed = eligible.slice(0, 5).map((x) => refOf(String(x.id), 'user', audience));
     // The defect names someone who may not decide: the creator, ahead of the eligible.
     if (broken('waiting_on_lists_ineligible') && o.creatorKind !== 'service')
-      listed.unshift(refOf(o.creatorSub, 'user'));
+      listed.unshift(refOf(o.creatorSub, 'user', audience));
     return {
       count: eligible.length + (broken('waiting_on_lists_ineligible') ? 1 : 0),
       ...(countOnly ? {} : { principals: listed.slice(0, 5) }),
@@ -2496,6 +2536,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     singleRead = false,
     withState = singleRead
   ): Obj => {
+    const audience = { reader, org: o.org };
     const out: Obj = {
       id: o.id,
       state: o.state,
@@ -2511,16 +2552,23 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       outcome_record_id: o.outcomeRecordId ?? null,
       resolution_history: o.history.map((entry) => ({
         ...entry,
-        by: refOf(entry.by.id, entry.by.kind),
+        by: refOf(entry.by.id, entry.by.kind, audience),
       })),
     };
-    if (!broken('requester_missing')) out.requester = refOf(o.creatorSub, o.creatorKind);
+    // Rev 21: the catalog's display name for the tool: the seed tool's `title`, never the reference. A tool with no
+    // title has none; the defect names it by its reference.
+    const title = toolOfApproval(o)?.title;
+    if (namesServed()) {
+      if (title !== undefined && title !== o.toolRef) out.tool_display_name = title;
+      else if (broken('tool_display_name_is_ref')) out.tool_display_name = o.toolRef;
+    }
+    if (!broken('requester_missing')) out.requester = refOf(o.creatorSub, o.creatorKind, audience);
     if (withState) out.arguments_state = argumentsStateOf(o, reader);
     const waiting = waitingOnOf(o, reader, singleRead);
     if (waiting !== undefined) out.waiting_on = waiting;
     if (o.resolution !== undefined) out.resolution = o.resolution;
     const policy = policyOfApproval(o);
-    if (policy !== undefined) out.policy = policy;
+    if (policy !== undefined) out.policy = withPolicyName(policy);
     // Rev 21: on every representation to every reader who sees the approval, always an array, where tags are served.
     if (tagsServed()) out.tags = [...o.tags];
     // The creator's alone (rev 21: and its owner's), on every representation it reads; the defect gives it to every
@@ -2575,8 +2623,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         const eligibleCount = eligibleCountOf(o, r);
         return {
           ...r,
-          policies: r.policies.map((policy) => ({ ...policy })),
-          approvals: r.approvals.map((a) => ({ ...a, by: refOf(a.by.id, a.by.kind) })),
+          policies: r.policies.map((policy) => withPolicyName({ ...policy })),
+          approvals: r.approvals.map((a) => ({
+            ...a,
+            by: refOf(a.by.id, a.by.kind, audience),
+          })),
           ...(eligibleCount === undefined ? {} : { eligible_count: eligibleCount }),
         };
       });
@@ -2588,7 +2639,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       };
     if (o.runId !== undefined && o.runKind !== undefined)
       out.run = { id: o.runId, kind: o.runKind };
-    if (o.approver !== undefined) out.approver = refOf(o.approver.id, o.approver.kind);
+    if (o.approver !== undefined) out.approver = refOf(o.approver.id, o.approver.kind, audience);
     // Echoed as it was sent: an approval opened without a continuation has none to echo, though its
     // continuation_kind reads mcp_held.
     if (
@@ -5877,6 +5928,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       t as unknown as Obj,
       'mode',
       'org',
+      'title',
       'default_policy',
       'policy_id',
       'dispatched_under_other_identity',

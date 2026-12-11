@@ -154,6 +154,11 @@ export interface ToolRow {
   side_effect_level: string;
   data_routing: string;
   owner: { kind: string; id: string };
+  /**
+   * Mock-only (rev 21): the catalog's display name for the tool, read as `Approval.tool_display_name`. Set on some seed
+   * tools and never equal to `tool_ref`; a tool registered through the API has none, and it is not a `Tool` member.
+   */
+  title?: string;
   /** Mock-only: the fixture lookup that stands in for a policy. */
   mode: 'always_allow' | 'ask' | 'deny';
   /** Mock-only: no explicit policy matches this tool, so its decision carries no `policy`. */

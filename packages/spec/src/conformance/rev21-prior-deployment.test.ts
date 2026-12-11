@@ -107,3 +107,54 @@ describe('the rev 21 owned-approvals scenarios', () => {
       expect(result, result.id).toMatchObject({ outcome: 'skipped', skipKind: 'capability' });
   });
 });
+
+const NAMES = loadScenarios()
+  .filter((s) => s.id.startsWith('rev21-') && s.features === undefined)
+  .map((s) => s.id);
+
+describe('the rev 21 names scenarios', () => {
+  it('are the five of scenario 40, which no feature gates', () => {
+    expect(NAMES).toEqual([
+      'rev21-policy-ref-carries-its-name',
+      'rev21-email-only-to-same-org-user-readers',
+      'rev21-service-principal-never-has-email',
+      'rev21-tool-display-name-from-the-catalog',
+      'rev21-resumption-and-record-keep-bare-policy-refs',
+    ]);
+  });
+
+  it('pass on a hosted deployment, and on an edge one but for the two that need policies authored', async () => {
+    const hosted = await runAgainstMock({
+      deployment: 'hosted',
+      spec: loadCommittedDocument(),
+      only: NAMES,
+    });
+    expect(hosted.results.map((r) => [r.id, r.outcome, r.failures])).toEqual(
+      NAMES.map((id) => [id, 'passed', []])
+    );
+    const edge = await runAgainstMock({
+      deployment: 'edge',
+      spec: loadCommittedDocument(),
+      only: NAMES,
+    });
+    const needPolicies = [
+      'rev21-policy-ref-carries-its-name',
+      'rev21-resumption-and-record-keep-bare-policy-refs',
+    ];
+    expect(edge.results.map((r) => [r.id, r.outcome])).toEqual(
+      NAMES.map((id) => [id, needPolicies.includes(id) ? 'skipped' : 'passed'])
+    );
+  });
+
+  it('still pass, on absence, against a rev 20 deployment that omits every name', async () => {
+    const run = await runAgainstMock({
+      deployment: 'hosted',
+      spec: loadCommittedDocument(),
+      only: NAMES,
+      restrictions: { names: false },
+    });
+    expect(run.results.map((r) => [r.id, r.outcome, r.failures])).toEqual(
+      NAMES.map((id) => [id, 'passed', []])
+    );
+  });
+});

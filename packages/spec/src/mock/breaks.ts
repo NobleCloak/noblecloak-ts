@@ -245,6 +245,10 @@ export const BREAKS = [
   'owner_not_treated_as_creator',
   'owner_not_creator_for_arguments',
   'owner_not_requester_for_self_approval',
+  // Rev 21: names on an approval (no feature flag).
+  'email_to_non_user_reader',
+  'policy_name_is_id',
+  'tool_display_name_is_ref',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];

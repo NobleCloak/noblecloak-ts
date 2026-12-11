@@ -1509,6 +1509,25 @@ export const MATRIX: readonly Flip[] = [
     deployment: 'hosted',
     fails: ['rev21-owner-cannot-approve-their-service-principals-approval'],
   },
+  {
+    // Rev 21: an email goes to every reader that is not a user, so a service reader is shown the user it names and the
+    // service principal named as requester has one.
+    flip: 'email_to_non_user_reader',
+    deployment: 'hosted',
+    fails: ['rev21-email-only-to-same-org-user-readers', 'rev21-service-principal-never-has-email'],
+  },
+  {
+    // Rev 21: the policy is named by its id.
+    flip: 'policy_name_is_id',
+    deployment: 'hosted',
+    fails: ['rev21-policy-ref-carries-its-name'],
+  },
+  {
+    // Rev 21: a tool the catalog has no display name for is named by its reference.
+    flip: 'tool_display_name_is_ref',
+    deployment: 'hosted',
+    fails: ['rev21-tool-display-name-from-the-catalog'],
+  },
 ];
 
 export interface FlipResult {
