@@ -1,6 +1,7 @@
 # Contract revision 21: owned approvals (`created_by=owned` and owner visibility, under the feature
-# approvals.created_by_owned; see Who is named on an approval). `service_owner` is a user of the organisation and
-# `owned_service` a service principal that user created, so `service_owner` is its owner; `other_service` is a service
+# approvals.created_by_owned; see Who is named on an approval). `service_owner` is a user of the organisation who is
+# never eligible to approve (as `member` is), and `owned_service` a service principal that user created, so
+# `service_owner` is its owner; `other_service` is a service
 # principal `service_owner` did not create. Each scenario registers its own organisation-owned tool, so that its
 # identities meet no other scenario's, and reads a list for the ids it saved rather than for its length, since an
 # owner's earlier approvals may be on it.
@@ -115,6 +116,21 @@
         status: 200
         body:
           - { path: data, contains_where: { key: id, equals: '${owned_id}' } }
+- id: rev21-owned-includes-a-revoked-principals-approval
+  title: The owner lists, with created_by=owned, the pending approval of a service principal it created that the operator has revoked
+  tags: [both]
+  needs: [service_owner]
+  fixtures: [revoked_owned_approval_id]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  steps:
+    - name: the revoked principal's pending approval is on the owner's owned list
+      as: service_owner
+      request: { method: GET, path: '/v1/approvals?created_by=owned&state=pending' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_where: { key: id, equals: '${revoked_owned_approval_id}' } }
 - id: rev21-owned-refused-for-a-service-principal
   title: created_by=owned is a user principal's to ask; a service principal gets 400 invalid_request on the list and on the stream
   tags: [both, negative]
@@ -188,9 +204,8 @@
           - { path: data.waiting_on, exists: false }
           - { path: data.on_deny, exists: false }
           - { path: data.continuation, exists: false }
-    # The arguments: the owner is shown them as the creator is. (Where the owner is also eligible to approve, as a
-    # user may be, this step holds on eligibility too; the mock's own tests pin the owner on an approval it may not
-    # approve.)
+    # The arguments: the owner is shown them as the creator is. `service_owner` is a user who is never eligible to
+    # approve (as `member` is), so this step holds only through ownership.
     - name: a tool that shows its arguments to approvers
       as: admin
       request:

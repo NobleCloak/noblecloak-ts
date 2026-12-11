@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { BREAKS } from '../mock/breaks.js';
 import { loadCommittedDocument } from '../spec/testing.js';
-import { MOCK_FIXTURES } from '../conformance/against-mock.js';
+import { MOCK_FIXTURES, seedRevokedOwnedApproval } from '../conformance/against-mock.js';
 import { startMock } from '../mock/serve.js';
 import type { Report, ScenarioResult } from '../conformance/types.js';
 import { formatSkipWarning, unconfiguredSkips } from '../conformance/run.js';
@@ -87,7 +87,11 @@ describe('nc-conform against a running mock', () => {
     });
     try {
       const t = await mock.tokens();
+      const revokedOwnedApprovalId = await seedRevokedOwnedApproval(mock);
       const flags: Record<string, string> = {
+        ...(revokedOwnedApprovalId === undefined
+          ? {}
+          : { '--revoked-owned-approval-id': revokedOwnedApprovalId }),
         '--base-url': mock.baseUrl,
         '--token': t.creator,
         '--approver-token': t.approver,

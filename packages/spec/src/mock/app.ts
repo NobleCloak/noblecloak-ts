@@ -154,8 +154,9 @@ export interface MockOptions {
    * Rev 21: the user who created each service principal (service principal sub → creating user sub), all of the
    * mock's one organisation. Where `approvals.created_by_owned` is served, that user is the owner of the principal's
    * approvals: `created_by=owned` lists them, and it reads them as their creator for `waiting_on`, the arguments rule
-   * and `on_deny`, never for `continuation`. Absent: `{ svc_owned: 'user_owner' }` (`MockTokens.owned_service` and
-   * `MockTokens.service_owner`), principals no scenario before rev 21 uses.
+   * and `on_deny`, never for `continuation`. Absent: `{ svc_owned: 'user_owner', svc_owned_retired: 'user_owner' }`
+   * (`MockTokens.owned_service`, `MockTokens.retired_owned_service` and `MockTokens.service_owner`), principals no
+   * scenario before rev 21 uses.
    */
   readonly servicePrincipalCreators?: Readonly<Record<string, string>>;
   /**
@@ -275,11 +276,17 @@ export interface MockTokens {
   readonly approver_token_without_resolve_scope: string;
   /**
    * Rev 21: a user of the organisation that created the service principal `owned_service` (by default; see
-   * `MockOptions.servicePrincipalCreators`): its owner. It is not an administrator.
+   * `MockOptions.servicePrincipalCreators`): its owner. It is not an administrator and, like `member`, never eligible
+   * to approve, so it reads the arguments of its service principal's approvals only as their owner.
    */
   readonly service_owner: string;
   /** Rev 21: a service principal of the organisation that `service_owner` created. */
   readonly owned_service: string;
+  /**
+   * Rev 21: a second service principal `service_owner` created, for a run to open the approval of the
+   * `revoked_owned_approval_id` fixture with before it retires the principal (see `seedRevokedOwnedApproval`).
+   */
+  readonly retired_owned_service: string;
 }
 
 /** The default `client_id` of the mock's approver surface. */
@@ -295,6 +302,11 @@ const MEMBER_SUB = 'user_member';
 const OWNER_SUB = 'user_owner';
 /** Rev 21: the service principal `OWNER_SUB` created (`MockTokens.owned_service`). */
 const OWNED_SERVICE_SUB = 'svc_owned';
+/**
+ * Rev 21: a second service principal `OWNER_SUB` created (`MockTokens.retired_owned_service`), which a mock run opens
+ * one approval with and then retires (control `retire_service_principal`): the `revoked_owned_approval_id` fixture.
+ */
+export const RETIRED_OWNED_SERVICE_SUB = 'svc_owned_retired';
 
 /**
  * The organisation's administrators: `user_admin`, and the adapter's service principal, which is what the
@@ -683,9 +695,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const ownedServed = (): boolean => served.has('approvals') && options.owned !== false;
   /** Rev 21: the user who created each service principal (see `MockOptions.servicePrincipalCreators`). */
   const servicePrincipalCreators: Readonly<Record<string, string>> =
-    options.servicePrincipalCreators ?? { [OWNED_SERVICE_SUB]: OWNER_SUB };
+    options.servicePrincipalCreators ?? {
+      [OWNED_SERVICE_SUB]: OWNER_SUB,
+      [RETIRED_OWNED_SERVICE_SUB]: OWNER_SUB,
+    };
   /** Rev 21: the service principals revoked now: those of the option, and those mock control revoked since a reset. */
   const revokedServicePrincipals = new Set<string>(options.revokedServicePrincipals ?? []);
+  /** Rev 21: the service principals mock control retired: revoked for the rest of the mock's life, a reset included. */
+  const retiredServicePrincipals = new Set<string>();
   /**
    * Rev 21: whether `reader` owns `o`: `o` was created by a service principal of `reader`'s organisation that `reader`
    * created, revoked or not. Only a user owns anything.
@@ -705,6 +722,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const readsAsCreator = (o: Obligation, reader: Principal): boolean =>
     (o.org === reader.org && o.creatorSub === reader.sub) ||
     (ownedServed() && !broken('owner_not_treated_as_creator') && ownsApproval(o, reader));
+  /**
+   * `readsAsCreator` for the arguments rule and `arguments_state`. The defect `owner_not_creator_for_arguments` drops
+   * the owner here only, so it still reads `waiting_on` and `on_deny` as the creator.
+   */
+  const readsArgumentsAsCreator = (o: Obligation, reader: Principal): boolean =>
+    (o.org === reader.org && o.creatorSub === reader.sub) ||
+    (!broken('owner_not_creator_for_arguments') && readsAsCreator(o, reader));
   /**
    * Rev 21: a policy's `tags` (and a rule's) are taken where tags are served and the mock composes policies for a
    * decision (`rulesServed`: hosted, serving `policies`); elsewhere a policy carrying them is refused 422, as a member
@@ -1123,7 +1147,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (typeof result === 'string')
       return problem(c, 401, result, `The token was refused: ${result}.`);
     // Rev 21: a revoked service principal's token is refused, though its approvals stay its owner's.
-    if (result.kind === 'service' && revokedServicePrincipals.has(result.sub))
+    if (
+      result.kind === 'service' &&
+      (revokedServicePrincipals.has(result.sub) || retiredServicePrincipals.has(result.sub))
+    )
       return problem(c, 401, 'invalid_token', 'The service principal was revoked.');
     if (result.dpopBound && !broken('accept_dpop_as_bearer')) {
       return problem(
@@ -1485,7 +1512,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /**
    * Whether `reader` is a principal the mock would accept as an approver of `o` while it is pending: a
    * user, not its creator unless the token was issued to the approver surface, and not the organisation's
-   * `member`. With `withBreaks` the two defects that let a service principal or the creator resolve apply,
+   * `member` (nor, rev 21, `user_owner`). With `withBreaks` the two defects that let a service principal or the creator resolve apply,
    * as they do for the resolve routes. Rev 16: on an approval with requirements, also eligible for one of them (met
    * or not, so eligibility does not depend on the state); `mayResolveNow` asks for an unmet one.
    */
@@ -1524,6 +1551,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       fromApproverSurface(reader) ||
       (withBreaks && broken('allow_creator_self_resolve'))) &&
     reader.sub !== MEMBER &&
+    // Rev 21: the owner of `svc_owned` is, like `member`, a user who is never eligible to approve, so what it reads of
+    // its service principal's approvals it reads as their owner, never as an approver.
+    reader.sub !== OWNER_SUB &&
     // Rev 14: a deployment-applied approval changes the organisation's policies, so only an administrator
     // approves it. The defect lets any user who is eligible for an ordinary approval approve it.
     (!isDeploymentApplied(o.toolRef) ||
@@ -2312,7 +2342,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       tool?.show_arguments_to_approvers === true ||
       broken('arguments_without_opt_in') ||
       broken('arguments_kept_when_setting_off');
-    const creator = readsAsCreator(o, reader);
+    const creator = readsArgumentsAsCreator(o, reader);
     return (
       (singleRead || broken('arguments_beyond_the_single_read')) &&
       optedIn &&
@@ -2343,7 +2373,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (broken('arguments_state_wrong')) return 'shown';
     if (FINAL_STATES.includes(o.state)) {
       // The defect tells a reader who may not decide a final approval `withheld`, where `final` is the answer to every reader.
-      const creator = readsAsCreator(o, reader);
+      const creator = readsArgumentsAsCreator(o, reader);
       if (broken('final_state_withheld_from_ineligible') && !(creator || isEligible(reader, o)))
         return 'withheld';
       return 'final';
@@ -2352,7 +2382,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const setOn = tool?.show_arguments_to_approvers === true;
     if (broken('ineligible_reader_learns_tool_setting') && !setOn) return 'not_enabled';
     // Rev 21: the owner of a service principal's approval is told what its creator is told.
-    const creator = readsAsCreator(o, reader);
+    const creator = readsArgumentsAsCreator(o, reader);
     if (!(creator || isEligible(reader, o) || broken('arguments_to_ineligible_reader')))
       return 'withheld';
     if (!setOn) return 'not_enabled';
@@ -6414,6 +6444,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       // Rev 21: the owner and the service principal it created (the default `servicePrincipalCreators`).
       service_owner: await mint(OWNER_SUB),
       owned_service: await mint(OWNED_SERVICE_SUB, { kind: 'service' }),
+      retired_owned_service: await mint(RETIRED_OWNED_SERVICE_SUB, { kind: 'service' }),
     };
   };
   if (options.control === true) {
@@ -6485,7 +6516,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     // `eligibility_lookup_down` (boolean) says the deployment cannot determine who is eligible: `waiting_on`
     // is then left out of the creator's read, which still succeeds. `consent` ({ authorization_url, deny? })
     // completes an authorization as following it to the consent page does, and answers where it returns.
-    // `revoke_service_principal` (rev 21; a sub) revokes a service principal until the next reset.
+    // `revoke_service_principal` (rev 21; a sub) revokes a service principal until the next reset, and
+    // `retire_service_principal` (rev 21; a sub) for the rest of the mock's life.
     app.post('/__mock/control', async (c) => {
       let body: unknown;
       try {
@@ -6518,6 +6550,18 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
             'revoke_service_principal takes the sub of a service principal.'
           );
         revokedServicePrincipals.add(body.revoke_service_principal);
+      }
+      // Rev 21: `retire_service_principal` (a sub) revokes a service principal for the rest of the mock's life: a
+      // reset does not bring it back. A mock run retires the one behind its `revoked_owned_approval_id` fixture.
+      if (body.retire_service_principal !== undefined) {
+        if (typeof body.retire_service_principal !== 'string')
+          return problem(
+            c,
+            400,
+            'invalid_request',
+            'retire_service_principal takes the sub of a service principal.'
+          );
+        retiredServicePrincipals.add(body.retire_service_principal);
       }
       if (isObj(body.limits)) {
         const {

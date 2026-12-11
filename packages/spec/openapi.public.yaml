@@ -148,8 +148,11 @@ info:
     the owner of a service principal included (rev 21; see Who is named on an approval), sees
     `continuation_kind` and no `continuation`. A wider read for a service principal arrives later as a
     scope, not as a change to this rule. Approvals created by a service principal are therefore readable
-    by that principal only, among service principals: replacing a revoked principal with a new one orphans the old one's open
-    approvals for the new one. On a deployment that lists `approvals.created_by_owned` (rev 21), the user who created the revoked principal still finds them with `created_by=owned`.
+    by no other service principal: replacing a revoked principal with a new one orphans the old one's open
+    approvals, which the new one cannot read. A user principal already reads every approval of its
+    organisation, the revoked principal's included. On a deployment that lists `approvals.created_by_owned`
+    (rev 21), the user who created the revoked principal finds them with `created_by=owned`, a filter over
+    what that user already reads and not a grant of visibility.
 
     **Approval tags.** Rev 21, on a deployment that lists the feature `approvals.tags`. A tag is a short label
     that routes an approval for display: it matches `^[a-z0-9][a-z0-9_-]{0,39}$`, and there are at most 8 per
@@ -213,7 +216,10 @@ info:
     count and up to five named principals), for the arguments rule and for `on_deny`, on every
     representation where the creator reads them; the service principal itself still reads the count only.
     The owner is the user principal the deployment recorded as the creator of the service principal, and
-    stays its owner when the service principal is revoked or expires. It is never treated as the creator
+    stays its owner when the service principal is revoked or expires. An owner is a user principal of the
+    same organisation as the service principal. A service principal no user created (one created by the
+    deployment's staff, or by another service principal) has no owner, and neither does one whose creating
+    user has been removed from the organisation, from that removal on. It is never treated as the creator
     for `continuation`, which stays the service principal's alone, nor for withdraw, consume or the
     Resumption, and it resolves the approval only where the deployment's own rule for who resolves makes
     it eligible. A deployment that does not list the feature treats only the creating principal as the
@@ -3837,7 +3843,7 @@ components:
       in: query
       required: false
       description: |
-        `me` returns only the approvals whose creating principal is the caller. Rev 21, on a deployment that lists the feature `approvals.created_by_owned`: `owned` returns the caller's own approvals and those created by a service principal whose creator is the caller, a revoked or expired service principal included. Only a user principal may ask for `owned`: a service or agent principal gets 400 `invalid_request`. A deployment that does not list the feature answers `owned` 400 `invalid_request`, as it answers any value other than `me`. Any other value is 400 `invalid_request`. It combines with the other filters as AND, on the list and on the stream alike.
+        `me` returns only the approvals whose creating principal is the caller. Rev 21, on a deployment that lists the feature `approvals.created_by_owned`: `owned` returns the caller's own approvals and those created by a service principal whose creator is the caller, a revoked or expired service principal included. It is a filter over the approvals a user already reads (every approval of its organisation), not a grant of visibility. Only a user principal may ask for `owned`: a service or agent principal gets 400 `invalid_request`. A deployment that does not list the feature answers `owned` 400 `invalid_request`, as it answers any value other than `me`. Any other value is 400 `invalid_request`. It combines with the other filters as AND, on the list and on the stream alike.
       schema:
         type: string
         enum:

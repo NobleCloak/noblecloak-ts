@@ -243,6 +243,7 @@ export const BREAKS = [
   // Rev 21: created_by=owned and owner visibility.
   'owned_ignores_service_principals',
   'owner_not_treated_as_creator',
+  'owner_not_creator_for_arguments',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];

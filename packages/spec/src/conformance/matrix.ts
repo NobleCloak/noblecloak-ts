@@ -1486,12 +1486,19 @@ export const MATRIX: readonly Flip[] = [
     fails: [
       'rev21-owned-lists-own-and-owned-service-approvals',
       'rev21-owned-includes-revoked-service-principals',
+      'rev21-owned-includes-a-revoked-principals-approval',
       'rev21-owned-stream-matches-list',
     ],
   },
   {
     // Rev 21: the owner of a service principal reads its approvals as any other reader does.
     flip: 'owner_not_treated_as_creator',
+    deployment: 'hosted',
+    fails: ['rev21-owner-reads-as-creator-but-not-continuation'],
+  },
+  {
+    // Rev 21: the owner reads waiting_on and on_deny as the creator, but not the arguments.
+    flip: 'owner_not_creator_for_arguments',
     deployment: 'hosted',
     fails: ['rev21-owner-reads-as-creator-but-not-continuation'],
   },

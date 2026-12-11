@@ -235,6 +235,15 @@ describe('owner visibility (rev 21)', () => {
     );
   });
 
+  it('says who has no owner, and that an owner is of the same organisation', () => {
+    expect(info).toContain(
+      'An owner is a user principal of the same organisation as the service principal.'
+    );
+    expect(info).toContain(
+      "A service principal no user created (one created by the deployment's staff, or by another service principal) has no owner, and neither does one whose creating user has been removed from the organisation, from that removal on."
+    );
+  });
+
   it('applies the owner to the arguments rule', () => {
     expect(info).toContain(
       'Rev 21: where the deployment lists `approvals.created_by_owned`, the owner of an approval is treated as its creator for this rule and for `arguments_state`'
@@ -246,7 +255,10 @@ describe('owner visibility (rev 21)', () => {
       'every other reader, the owner of a service principal included (rev 21; see Who is named on an approval), sees `continuation_kind` and no `continuation`'
     );
     expect(info).toContain(
-      'the user who created the revoked principal still finds them with `created_by=owned`'
+      'the user who created the revoked principal finds them with `created_by=owned`, a filter over what that user already reads and not a grant of visibility'
+    );
+    expect(info).toContain(
+      "A user principal already reads every approval of its organisation, the revoked principal's included"
     );
   });
 

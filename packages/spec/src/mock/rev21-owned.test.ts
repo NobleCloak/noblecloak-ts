@@ -236,9 +236,55 @@ describe('the mock, rev 21: created_by=owned and owner visibility', () => {
     expect((await m.call(m.tokens.other_service, 'GET', '/v1/approvals')).status).toBe(401);
   });
 
-  it('refuses a revoke that names no string', async () => {
+  it('refuses a revoke or a retire that names no string', async () => {
     const m = await make();
     expect(await m.control({ revoke_service_principal: 3 })).toBe(400);
+    expect(await m.control({ retire_service_principal: 3 })).toBe(400);
+  });
+
+  it('keeps a retired principal revoked across a reset, and its approval on the owner list', async () => {
+    const m = await make();
+    const ref = await m.tool();
+    const id = await m.open(m.tokens.retired_owned_service, ref, { n: 1 });
+    expect(await m.control({ retire_service_principal: 'svc_owned_retired' })).toBe(200);
+    expect(await m.control({ reset: true })).toBe(200);
+    expect((await m.call(m.tokens.retired_owned_service, 'GET', '/v1/approvals')).status).toBe(401);
+    expect(await m.ids('?created_by=owned&state=pending', m.tokens.service_owner)).toContain(id);
+  });
+
+  it("never makes the owner eligible to approve: it reads its service principal's arguments as the owner only", async () => {
+    const m = await make();
+    const ref = await m.tool(true);
+    const id = await m.open(m.tokens.owned_service, ref, { amount: 3 });
+    const asOwner = await m.read(id, m.tokens.service_owner);
+    expect(asOwner.arguments).toEqual({ amount: 3 });
+    expect(asOwner).not.toHaveProperty('available_actions');
+    const off = await make({ owned: false });
+    const offRef = await off.tool(true);
+    const offId = await off.open(off.tokens.owned_service, offRef, { amount: 3 });
+    const offRead = await off.read(offId, off.tokens.service_owner);
+    expect(offRead).not.toHaveProperty('arguments');
+    expect(offRead.arguments_state).toBe('withheld');
+  });
+
+  it('still delivers to the open owned stream the event of an approval whose principal was revoked meanwhile', async () => {
+    const m = await make();
+    const ref = await m.tool();
+    const id = await m.open(m.tokens.owned_service, ref, { n: 1 });
+    const digest = String((await m.read(id, m.tokens.service_owner)).action_digest);
+    const delivered = await m.events(
+      '?created_by=owned',
+      async () => {
+        expect(await m.control({ revoke_service_principal: 'svc_owned' })).toBe(200);
+        const approved = await m.call(m.tokens.approver, 'POST', `/v1/approvals/${id}/approve`, {
+          expected_action_digest: digest,
+        });
+        expect(approved.status, JSON.stringify(approved.body)).toBe(200);
+      },
+      m.tokens.service_owner
+    );
+    const event = delivered.find((e) => e.id === id);
+    expect(event?.state).toBe('approved');
   });
 
   it('answers owned 400 to a service principal and to an agent', async () => {

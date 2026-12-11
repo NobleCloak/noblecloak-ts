@@ -2,10 +2,12 @@
 import {
   MOCK_MODULE_ORIGIN,
   RESERVED_TOOL_PREFIX,
+  RETIRED_OWNED_SERVICE_SUB,
   SYSTEM_TOOL_REFS,
   TOOL_REF_IN_USE,
 } from '../mock/app.js';
 import { startMock } from '../mock/serve.js';
+import type { RunningMock } from '../mock/serve.js';
 import type { MockOptions } from '../mock/app.js';
 import type { Break } from '../mock/breaks.js';
 import { loadSpec } from '../spec/load.js';
@@ -131,6 +133,48 @@ export const NO_RUNS_RUN: MockRun = {
   ],
 };
 
+/**
+ * Rev 21: what an operator does before passing `--revoked-owned-approval-id`, done against the mock. The mock's second
+ * service principal that `service_owner` created opens one approval, and is then retired through mock control (revoked
+ * for the rest of the mock's life, so the reset after a control scenario does not bring it back). The approval's expiry
+ * is moved past any clock a run advances, so it is still pending when the scenario reads it. Returns its id, or
+ * undefined where the mock serves no approvals.
+ */
+export async function seedRevokedOwnedApproval(mock: RunningMock): Promise<string | undefined> {
+  const tokens = await mock.tokens();
+  const send = (token: string, method: string, path: string, body: unknown): Promise<Response> =>
+    fetch(`${mock.baseUrl}${path}`, {
+      method,
+      headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const toolRef = 'ext:mock:revoked-owned';
+  const registered = await send(tokens.admin, 'POST', '/v1/tools', {
+    tool_ref: toolRef,
+    transport: 'external',
+    input_schema: { type: 'object' },
+    side_effect_level: 'write',
+    owner_kind: 'org',
+  });
+  if (registered.status !== 201) return undefined;
+  const opened = await send(tokens.retired_owned_service, 'POST', '/v1/approvals', {
+    action: { tool_ref: toolRef, arguments: { seeded: true } },
+    continuation: { kind: 'langgraph', delivery: 'pull' },
+  });
+  if (opened.status !== 201) return undefined;
+  const id = ((await opened.json()) as { data: { id: string } }).data.id;
+  const obligation = mock.state.obligations.get(id);
+  if (obligation !== undefined) obligation.expiresAt = new Date('9999-12-31T00:00:00Z');
+  const retired = await fetch(`${mock.baseUrl}/__mock/control`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ retire_service_principal: RETIRED_OWNED_SERVICE_SUB }),
+  });
+  if (!retired.ok)
+    throw new Error(`retiring the owned service principal: ${String(retired.status)}`);
+  return id;
+}
+
 /** Starts a mock with `run.breaks` flipped, runs the suite against it and stops it. */
 export async function runAgainstMock(run: MockRun): Promise<Report> {
   const spec = run.spec ?? loadSpec(PUBLIC_SOURCE());
@@ -149,6 +193,7 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
   );
   try {
     const tokens = await mock.tokens();
+    const revokedOwnedApprovalId = await seedRevokedOwnedApproval(mock);
     const target: Target = {
       baseUrl: mock.baseUrl,
       deployment: run.deployment,
@@ -173,7 +218,12 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
         service_owner: tokens.service_owner,
         owned_service: tokens.owned_service,
       },
-      fixtures: MOCK_FIXTURES,
+      fixtures: {
+        ...MOCK_FIXTURES,
+        ...(revokedOwnedApprovalId === undefined
+          ? {}
+          : { revoked_owned_approval_id: revokedOwnedApprovalId }),
+      },
       clockControl: `${mock.baseUrl}/__mock/advance`,
       mockControl: `${mock.baseUrl}/__mock/control`,
       ...(run.capabilities === undefined ? {} : { fetch: overlayCapabilities(run.capabilities) }),

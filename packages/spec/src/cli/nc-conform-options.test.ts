@@ -295,6 +295,14 @@ describe('the rev 5 flags', () => {
     ).toBe('https://app.example.com/back');
   });
 
+  it('maps --revoked-owned-approval-id to the revoked_owned_approval_id fixture (rev 21)', () => {
+    expect(parseConformArgs(BASE).target.fixtures.revoked_owned_approval_id).toBeUndefined();
+    expect(
+      parseConformArgs([...BASE, '--revoked-owned-approval-id', 'apr_1']).target.fixtures
+        .revoked_owned_approval_id
+    ).toBe('apr_1');
+  });
+
   it('maps --admin-role to the admin_role fixture (rev 11), and leaves it unset otherwise', () => {
     expect(parseConformArgs(BASE).target.fixtures.admin_role).toBeUndefined();
     expect(

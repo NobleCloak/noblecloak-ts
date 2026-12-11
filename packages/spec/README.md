@@ -78,7 +78,7 @@ nc-conform --base-url https://govern.example.com \
   [--wrong-audience-token ...] [--forged-token ...] [--expired-token ...] \
   [--dpop-bound-token ...] [--no-org-token ...] [--no-scope-token ...] [--other-service-token ...] \
   [--approver-surface-token ...] [--approver-token-without-resolve-scope ...] \
-  [--service-owner-token ...] [--owned-service-token ...] \
+  [--service-owner-token ...] [--owned-service-token ...] [--revoked-owned-approval-id <id>] \
   [--reserved-tool-ref <ref>] [--system-tool-ref <ref>] [--tool-ref-in-use <ref>] [--on-deny-tool-ref <ref>] [--on-deny-silent-tool-ref <ref>] [--no-on-deny] \
   [--admin-role <key>] [--connection-server-url <url>] [--oauth-return-to <url>] \
   [--clock-control <url>] [--mock-control <url>] \
@@ -128,12 +128,17 @@ capability skip, and with the member but without the token it is an `unconfigure
 deployment that restricts approving to some users, a user outside them): the scenarios that show such a user
 reads an approval's digest and never its arguments, and sees no available actions (rev 15), need it. Absent, those scenarios are skipped as
 unconfigured, so a run exits 1 unless it passes `--allow-skips` or the token, as for `--other-service-token`.
-`--service-owner-token` (rev 21) is a user of the organisation, not an administrator, and `--owned-service-token` a
-service principal that user created, so the user is its owner. The scenarios of `approvals.created_by_owned`
-(`created_by=owned` and owner visibility) need both, and some also `--other-service-token`, a service principal the
-owner did not create; without them they are `unconfigured` skips, as for `--member-token`. One of them
-(`rev21-owned-includes-revoked-service-principals`) revokes the owned service principal through mock control, so it
-runs only with `--mock-control`.
+`--service-owner-token` (rev 21) is a user of the organisation that is neither an administrator nor eligible to
+approve (as for `--member-token`: on a deployment that restricts approving to some users, a user outside them), and
+`--owned-service-token` a service principal that user created, so the user is its owner. Because the owner may not
+approve, what it reads of the arguments of that principal's approvals it reads only as their owner. The scenarios of
+`approvals.created_by_owned` (`created_by=owned` and owner visibility) need both, and some also
+`--other-service-token`, a service principal the owner did not create; without them they are `unconfigured` skips, as
+for `--member-token`. One of them (`rev21-owned-includes-revoked-service-principals`) revokes the owned service
+principal through mock control, so it runs only with `--mock-control`. `--revoked-owned-approval-id` (rev 21) is the
+id of a pending approval opened by another service principal that the `--service-owner-token` user created and that
+the operator has since revoked; `rev21-owned-includes-a-revoked-principals-approval` checks the owner still lists it
+with `created_by=owned&state=pending`, and is an `unconfigured` skip without it.
 `--entitled-token` is a user whose organisation holds the paid entitlements (`hosted-paid-routes` calls the paid routes with it).
 The rev 18 scenarios that open a `role` row as `entitled` and approve it as `admin` need it to be a user of the
 organisation of `--token` and `--admin-token`, an organisation that holds `policies.role_subjects`, and the rev 18 refusal
