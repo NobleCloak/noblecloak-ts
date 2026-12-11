@@ -79,6 +79,24 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
   const retryDetail = useCallback(() => {
     store.retryDetail();
   }, [store]);
+  const readCard = useCallback(
+    (id: string) => {
+      store.readCard(id);
+    },
+    [store]
+  );
+  const releaseCard = useCallback(
+    (id: string) => {
+      store.releaseCard(id);
+    },
+    [store]
+  );
+  const retryCard = useCallback(
+    (id: string) => {
+      store.retryCard(id);
+    },
+    [store]
+  );
   const approve = useCallback<ApprovalsController['approve']>(
     (id, o) => store.approve(id, o),
     [store]
@@ -99,6 +117,9 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
       openDetail,
       closeDetail,
       retryDetail,
+      readCard,
+      releaseCard,
+      retryCard,
       approve,
       deny,
       loadMore,
@@ -112,6 +133,9 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
       openDetail,
       closeDetail,
       retryDetail,
+      readCard,
+      releaseCard,
+      retryCard,
       approve,
       deny,
       loadMore,

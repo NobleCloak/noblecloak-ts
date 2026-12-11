@@ -178,6 +178,41 @@ describe('fakeController', () => {
     expect(result.ok && result.approval.tool_ref).toBe('ext:billing:detail');
   });
 
+  it('records the card actions', () => {
+    const controller = fakeController();
+    controller.readCard?.('apr_1');
+    controller.releaseCard?.('apr_1');
+    controller.retryCard?.('apr_1');
+    expect(controller.calls).toEqual([
+      { method: 'readCard', args: ['apr_1'] },
+      { method: 'releaseCard', args: ['apr_1'] },
+      { method: 'retryCard', args: ['apr_1'] },
+    ]);
+  });
+
+  it.each(['loaded', 'refreshing'] as const)(
+    'resolves a %s pending card with no detail open, answering with the card approval',
+    async (status) => {
+      const card = detailStates('apr_1', { approval: { tool_ref: 'ext:billing:card' } })[status];
+      const controller = fakeController({ details: new Map([['apr_1', card]]) });
+      const result = await controller.approve('apr_1');
+      expect(result.ok && result.approval.tool_ref).toBe('ext:billing:card');
+    }
+  );
+
+  it.each(DETAIL_STATUSES.filter((status) => status !== 'loaded' && status !== 'refreshing'))(
+    'refuses a resolve while the card is %s',
+    async (status) => {
+      const controller = fakeController({
+        details: new Map([['apr_1', detailStates('apr_1')[status]]]),
+      });
+      expect(await controller.approve('apr_1')).toMatchObject({
+        ok: false,
+        error: { kind: 'precondition', code: 'detail_not_read' },
+      });
+    }
+  );
+
   it('lets a test replace an action', async () => {
     const controller = fakeController({
       approve: () =>

@@ -121,7 +121,10 @@ export interface RecentState {
   readonly error?: ApprovalsError;
 }
 
-/** The one open approval, with the explicit states of its read. Actions are possible only in `loaded`. */
+/**
+ * The one open approval, or one card, with the explicit states of its read. Actions on the open detail are possible
+ * only in `loaded`; on a card, in `loaded` or `refreshing` (with the digest the card shows).
+ */
 export type ApprovalDetailState = { readonly id: string } & (
   | { readonly status: 'loading' }
   | {
@@ -216,6 +219,12 @@ export interface ApprovalsSnapshot {
   readonly resolving: ReadonlySet<string>;
   /** The one open approval, if any. */
   readonly detail?: ApprovalDetailState;
+  /**
+   * The single read of each card (`readCard`), keyed by approval id; absent while no card is read, and from a
+   * controller that predates cards. It holds the focused approval too when that was read as a card; `detail` is
+   * read on its own.
+   */
+  readonly details?: ReadonlyMap<string, ApprovalDetailState>;
   /** The recently resolved requests (contract rev 6); absent from a controller that predates them. */
   readonly recent?: RecentState;
 }
@@ -247,6 +256,18 @@ export interface ApprovalsController extends ApprovalsSnapshot {
    * answers `conflict` and is not sent.
    */
   approveMany?(ids: readonly string[], shown: ReadonlyMap<string, string>): Promise<ManyResult>;
+  /**
+   * Starts the single read of a card into `details`, or keeps the one held or in flight (then nothing is sent).
+   * At most 4 card reads are in flight at once; the rest wait in order.
+   */
+  readCard?(id: string): void;
+  /**
+   * The card left the view: it may be evicted, least recently used first, once more than 50 cards are held. It is
+   * not dropped now, and never while it is the open detail or has a decision on its way. `readCard` keeps it again.
+   */
+  releaseCard?(id: string): void;
+  /** Reads a card again now, when its read failed (`unavailable`, `error`, `forbidden`, `unauthorized`). */
+  retryCard?(id: string): void;
 }
 
 /**
@@ -254,8 +275,9 @@ export interface ApprovalsController extends ApprovalsSnapshot {
  * the three checks, in this order and with no request on a refusal:
  * 1. a resolve already in flight for the id: `conflict` with `resolve_in_flight` (local);
  * 2. the approval already resolved: `conflict` with `already_resolved` (local);
- * 3. the detail gate: `precondition` with `detail_not_read` (local), unless `detail.id === id` and the
- *    detail is `loaded` and pending.
+ * 3. the detail gate: `precondition` with `detail_not_read` (local), unless the card of the id
+ *    (`details`) is `loaded` or `refreshing` and pending, or else `detail.id === id` and the detail is `loaded`
+ *    and pending. The digest sent is the one that card or detail shows.
  */
 export interface ApprovalsStore {
   subscribe(listener: () => void): () => void;
@@ -266,6 +288,9 @@ export interface ApprovalsStore {
   openDetail(id: string): void;
   closeDetail(): void;
   retryDetail(): void;
+  readCard(id: string): void;
+  releaseCard(id: string): void;
+  retryCard(id: string): void;
   approve(id: string, options?: ResolveOptions): Promise<ResolveResult>;
   deny(id: string, options?: ResolveOptions): Promise<ResolveResult>;
   loadMore(): Promise<void>;

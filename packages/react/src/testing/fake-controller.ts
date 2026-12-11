@@ -117,7 +117,16 @@ export function detailStates(id: string, options: DetailStateOptions = {}): Deta
 }
 
 export interface FakeCall {
-  readonly method: 'refresh' | 'openDetail' | 'closeDetail' | 'retryDetail' | 'approve' | 'deny';
+  readonly method:
+    | 'refresh'
+    | 'openDetail'
+    | 'closeDetail'
+    | 'retryDetail'
+    | 'readCard'
+    | 'releaseCard'
+    | 'retryCard'
+    | 'approve'
+    | 'deny';
   readonly args: readonly unknown[];
 }
 
@@ -127,9 +136,10 @@ type Resolution = Exclude<components['schemas']['ResolveResolution'], 'escalated
 
 /**
  * A ready, live, empty controller. Any member can be overridden; the actions record their calls in
- * `calls` and `approve`/`deny` follow the store's gate: they resolve the open detail when it is `loaded` and
- * pending, and answer `precondition/detail_not_read` otherwise. A test replaces an action to stage any
- * other failure (an override is not recorded).
+ * `calls` and `approve`/`deny` follow the store's gate: they resolve the card of the id (`details`) when it is
+ * `loaded` or `refreshing` and pending, else the open detail when it is `loaded` and pending, and answer
+ * `precondition/detail_not_read` otherwise. A test replaces an action to stage any other failure (an override is
+ * not recorded).
  */
 export function fakeController(overrides: Partial<ApprovalsController> = {}): FakeController {
   const calls: FakeCall[] = [];
@@ -143,10 +153,18 @@ export function fakeController(overrides: Partial<ApprovalsController> = {}): Fa
     options: ResolveOptions | undefined
   ): Promise<ResolveResult> => {
     record(method, options === undefined ? [id] : [id, options]);
-    // The store's gate: a queue row alone is never enough, only the open detail, read and pending,
-    // can be resolved. `self.detail` is read at call time, so an override of `detail` is honoured.
-    const detail = self.detail;
-    if (detail?.id !== id || detail.status !== 'loaded' || detail.approval.state !== 'pending') {
+    // The store's gate: a queue row alone is never enough, only a card or the open detail, read and
+    // pending, can be resolved. `self.details` and `self.detail` are read at call time, so an override is honoured.
+    const card = self.details?.get(id);
+    const focused = self.detail;
+    const detail =
+      (card?.status === 'loaded' || card?.status === 'refreshing') &&
+      card.approval.state === 'pending'
+        ? card
+        : focused?.id === id && focused.status === 'loaded' && focused.approval.state === 'pending'
+          ? focused
+          : undefined;
+    if (detail === undefined) {
       return Promise.resolve({
         ok: false,
         error: {
@@ -181,6 +199,15 @@ export function fakeController(overrides: Partial<ApprovalsController> = {}): Fa
     },
     retryDetail: () => {
       record('retryDetail', []);
+    },
+    readCard: (id) => {
+      record('readCard', [id]);
+    },
+    releaseCard: (id) => {
+      record('releaseCard', [id]);
+    },
+    retryCard: (id) => {
+      record('retryCard', [id]);
     },
     approve: (id, options) => resolveRow('approve', 'approved', id, options),
     deny: (id, options) => resolveRow('deny', 'rejected', id, options),

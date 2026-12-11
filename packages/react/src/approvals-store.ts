@@ -25,11 +25,13 @@ import {
 } from './approvals-parse.js';
 import type { ApprovalPage } from './approvals-parse.js';
 import { createExec, jsonOf } from './approvals-exec.js';
+import { createCardSet } from './approvals-cards.js';
 import { createDetailReader, toSummary } from './approvals-detail.js';
 import { after, cancel, clearAll, createBackoff } from './approvals-timing.js';
 import type { Backoff, Timer } from './approvals-timing.js';
 import type {
   Approval,
+  ApprovalDetailState,
   ApprovalSummary,
   ApprovalsConnection,
   ApprovalsError,
@@ -214,6 +216,28 @@ export function createApprovalsStoreFor(
       expireSession(cause);
     },
   });
+  /** The single read of each card, beside the focused detail; the focused card and one being decided are never evicted. */
+  const cards = createCardSet(
+    {
+      exec,
+      signal: () => life?.signal,
+      active: () => active(),
+      commit: () => {
+        commit();
+      },
+      reportFault,
+      onRead: (summary) => {
+        reconcileRow(summary);
+      },
+      onGone: (id) => {
+        tombstone(id);
+      },
+      onUnauthorized: (cause) => {
+        expireSession(cause);
+      },
+    },
+    { keep: (id) => reader.state()?.id === id || resolving.has(id) }
+  );
 
   let snapshot: ApprovalsSnapshot = enabled
     ? {
@@ -231,6 +255,8 @@ export function createApprovalsStoreFor(
     a.size === b.size && [...a].every((k) => b.has(k));
 
   function commit(): void {
+    // The same map while no card changed, so an unchanged store keeps its snapshot.
+    const details = cards.states();
     if (
       snapshot.approvals === queue &&
       snapshot.status === status &&
@@ -238,6 +264,7 @@ export function createApprovalsStoreFor(
       snapshot.connection === connection &&
       snapshot.truncated === truncated &&
       snapshot.detail === reader.state() &&
+      (snapshot.details === details || (snapshot.details === undefined && details.size === 0)) &&
       snapshot.recent === recent &&
       sameKeys(snapshot.resolving, resolving)
     ) {
@@ -254,6 +281,7 @@ export function createApprovalsStoreFor(
         ? snapshot.resolving
         : new Set(resolving.keys()),
       ...(openDetail === undefined ? {} : { detail: openDetail }),
+      ...(details.size === 0 ? {} : { details }),
       ...(recent === undefined ? {} : { recent }),
     };
     for (const listener of [...listeners]) {
@@ -390,6 +418,8 @@ export function createApprovalsStoreFor(
     ) {
       reader.set({ id: open.id, status: 'unauthorized', error: cause });
     }
+    // The cards the same way: `refresh()` or `retryCard()` reads them again.
+    cards.expire(cause);
     status = 'error';
     error = cause;
     connection = 'offline';
@@ -640,6 +670,8 @@ export function createApprovalsStoreFor(
       if (row !== undefined && reader.differsFrom(row)) reader.noteChange();
       else catchUpCreator(row === undefined);
     }
+    // A card whose row the list shows otherwise is read again (one coalesced read per card).
+    for (const row of page.approvals) cards.noteRow(row);
     scheduleExpiry(r);
     armPeriodic(r, periodicDelay());
     commit();
@@ -866,6 +898,7 @@ export function createApprovalsStoreFor(
         reader.invalidate();
         reader.set({ id, status: 'resolved', approval: summary });
       }
+      cards.markResolved(id, summary);
       scheduleExpiry(r);
       commit();
       return;
@@ -879,6 +912,7 @@ export function createApprovalsStoreFor(
       requestListSoon(r);
     }
     if (reader.state()?.id === id) reader.noteChange();
+    cards.noteRow(summary);
     commit();
   }
 
@@ -906,9 +940,14 @@ export function createApprovalsStoreFor(
       if (approval?.id !== id) return undefined;
       const summary = toSummary(approval);
       reconcileRow(summary);
+      // A card that shows another digest is read again (coalesced with any re-read already owed).
+      cards.noteRow(summary);
       return summary;
     }
-    if (reply.kind === 'error' && reply.error.kind === 'not_found') tombstone(id);
+    if (reply.kind === 'error' && reply.error.kind === 'not_found') {
+      tombstone(id);
+      cards.markGone(id);
+    }
     // The session ends only for the life that sent the decision: a store since stopped or restarted is left alone.
     if (reply.kind === 'error' && reply.error.kind === 'unauthorized' && live()) {
       expireSession(reply.error);
@@ -950,6 +989,7 @@ export function createApprovalsStoreFor(
           reader.invalidate();
           reader.set({ id, status: 'resolved', approval: summary });
         }
+        cards.markResolved(id, summary);
         commit();
       }
       return { ok: true, approval: summary };
@@ -975,6 +1015,7 @@ export function createApprovalsStoreFor(
           reader.invalidate();
           reader.set({ id, status: 'not_found' });
         }
+        cards.markGone(id);
         commit();
       }
       return { ok: false, error: failure };
@@ -1009,23 +1050,27 @@ export function createApprovalsStoreFor(
     // 2. An id the store knows is no longer pending.
     // The open detail that read the id as resolved or gone says so for as long as it stays open, past the
     // tombstone a later complete list clears.
-    const detail = reader.state();
-    if (
-      tombstones.has(id) ||
-      (detail?.id === id && (detail.status === 'resolved' || detail.status === 'not_found'))
-    ) {
+    // A card that read the id as resolved or gone says so the same way.
+    const focused = reader.state();
+    const card = cards.state(id);
+    const gone = (d: ApprovalDetailState | undefined): boolean =>
+      d?.id === id && (d.status === 'resolved' || d.status === 'not_found');
+    if (tombstones.has(id) || gone(focused) || gone(card)) {
       return Promise.resolve({ ok: false, error: localConflict('already_resolved') });
     }
-    // 3. The detail gate: only the one open, loaded, pending approval can be decided.
-    if (
-      detail?.id !== id ||
-      detail.status !== 'loaded' ||
-      detail.approval.state !== 'pending' ||
-      !active()
-    ) {
+    // 3. The detail gate: the card of the id, read and pending (`loaded`, or `refreshing` while it still shows
+    // what it read); else the open detail of the id, `loaded` and pending. Nothing else can be decided.
+    const detail =
+      (card?.status === 'loaded' || card?.status === 'refreshing') &&
+      card.approval.state === 'pending'
+        ? card
+        : focused?.id === id && focused.status === 'loaded' && focused.approval.state === 'pending'
+          ? focused
+          : undefined;
+    if (detail === undefined || !active()) {
       return Promise.resolve({ ok: false, error: detailNotRead() });
     }
-    // 4. The request, with the digest of the read that enabled the action.
+    // 4. The request, with the digest the card or detail that enabled the action shows.
     const digest = expectedActionDigest ?? detail.approval.action_digest;
     const promise = sendResolve(id, resolution, digest, reason).finally(() => {
       resolving.delete(id);
@@ -1184,6 +1229,7 @@ export function createApprovalsStoreFor(
             reader.invalidate();
             reader.set({ id, status: 'resolved', approval: summary });
           }
+          cards.markResolved(id, summary);
         }
         results.push({ id, ok: true, approval: summary });
         continue;
@@ -1199,8 +1245,10 @@ export function createApprovalsStoreFor(
       }
       const failure = errorFromResponse(status, problem);
       if (live()) {
-        if (failure.kind === 'not_found') tombstone(id);
-        else if (failure.kind === 'forbidden' && failure.code === 'not_eligible') {
+        if (failure.kind === 'not_found') {
+          tombstone(id);
+          cards.markGone(id);
+        } else if (failure.kind === 'forbidden' && failure.code === 'not_eligible') {
           suppressed.set(id, Date.now() + SUPPRESS_MS);
           removeRow(id);
         } else if (failure.kind === 'conflict') conflicted = true;
@@ -1309,6 +1357,7 @@ export function createApprovalsStoreFor(
     truncated = false;
     error = undefined;
     reader.set(undefined);
+    cards.clear();
     if (!enabled) {
       status = 'idle';
       connection = 'offline';
@@ -1329,6 +1378,8 @@ export function createApprovalsStoreFor(
     life?.abort();
     life = undefined;
     reader.set(undefined);
+    // Every card read, waiting or timed, goes with the run.
+    cards.clear();
     if (enabled) {
       status = 'loading';
       connection = 'offline';
@@ -1358,6 +1409,7 @@ export function createApprovalsStoreFor(
       const first = startRun();
       // A detail the expired session left `unauthorized` is read again with the new one.
       reader.reopenUnauthorized();
+      cards.reopenUnauthorized();
       return first;
     },
     openDetail: (id) => {
@@ -1368,6 +1420,15 @@ export function createApprovalsStoreFor(
     },
     retryDetail: () => {
       reader.retry();
+    },
+    readCard: (id) => {
+      cards.read(id);
+    },
+    releaseCard: (id) => {
+      cards.release(id);
+    },
+    retryCard: (id) => {
+      cards.retry(id);
     },
     loadMore,
     loadRecent,

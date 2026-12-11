@@ -192,4 +192,30 @@ describe('the controller the hook returns', () => {
       expect(await result.current.deny(opened.id)).toMatchObject({ ok: false });
     });
   });
+
+  it('passes the card actions through: readCard fills details, approve decides the card', async () => {
+    const opened = await openApproval(h.baseUrl, h.tokens.creator);
+    const { result } = renderHook(() => useApprovals(options()));
+    await waitFor(() => {
+      expect(result.current.status).toBe('ready');
+    });
+    act(() => {
+      result.current.readCard?.(opened.id);
+    });
+    await waitFor(() => {
+      expect(result.current.details?.get(opened.id)?.status).toBe('loaded');
+    });
+    act(() => {
+      result.current.retryCard?.(opened.id);
+      result.current.releaseCard?.(opened.id);
+    });
+    // Released, not dropped: one card is far under the cap.
+    expect(result.current.details?.get(opened.id)?.status).toBe('loaded');
+    expect(result.current.detail).toBeUndefined();
+    let decision: Awaited<ReturnType<typeof result.current.approve>> | undefined;
+    await act(async () => {
+      decision = await result.current.approve(opened.id);
+    });
+    expect(decision).toMatchObject({ ok: true });
+  });
 });
