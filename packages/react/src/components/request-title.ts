@@ -3,7 +3,7 @@ import type { ApprovalSummary, NamedPrincipalRef } from '../approvals-types.js';
 import { clipText } from './format.js';
 import { escapeInvisible } from './format-json.js';
 import type { Translate } from './labels.js';
-import { humanizeTool, toolParts } from './tool-words.js';
+import { humanizeTool, isProviderName, toolParts } from './tool-words.js';
 
 export { toolParts, type ToolParts } from './tool-words.js';
 
@@ -137,12 +137,33 @@ export function requestVia(approval: TitledApproval, t: Translate): string | und
     : t('rowVia', { agent: shown(agent) });
 }
 
+/** The words of the active sentence labels (outside their placeholders), lower-cased: the words an action must not supply. */
+function templateWords(t: Translate): ReadonlySet<string> {
+  const found = new Set<string>();
+  for (const key of ['rowTitleAction', 'rowTitleActionNoSource', 'rowVia'] as const) {
+    for (const word of t(key)
+      .replace(/\{\w+\}/g, ' ')
+      .match(/[\p{L}\p{N}]+/gu) ?? []) {
+      found.add(word.toLowerCase());
+    }
+  }
+  return found;
+}
+
+/** True when the action holds a word of the sentence around it ("using", "wants", "via"), which could fake its structure. */
+function readsAsTemplate(action: string, t: Translate): boolean {
+  const own = templateWords(t);
+  return (action.match(/[\p{L}\p{N}]+/gu) ?? []).some((word) => own.has(word.toLowerCase()));
+}
+
 /**
  * What a request is, in a sentence, for a row, the heading of its detail and the confirm dialog. A call is the
- * requester wanting to use the tool, with where the tool comes from; a policy-set proposal is a policy setup from the
+ * requester wanting to do an action using a source (`humanizeTool`); a tool that cannot be put in words, or whose
+ * words hold a word of the sentence labels, keeps the quoted "use {tool}" form; a policy-set proposal is a policy setup from the
  * requester. The title never says which agent a proposal is for: the agent is the caller's unverified hint, and what
- * the proposal targets is in its parsed policy (the detail shows it). With no requester name the sentence has none
- * (the id is in the detail), and the agent is never put in its place. Every value from the service is escaped,
+ * the proposal targets is in its parsed policy (the detail shows it). With no requester name the sentence says
+ * "Someone" or "A service principal" (`principalName`), never the id (it is in the detail), and the agent is never put
+ * in its place. Every value from the service is escaped,
  * names and the parts of a tool reference are isolated and cut short, so the text is safe in a `<bdi>`.
  */
 export function requestTitle(approval: TitledApproval, t: Translate): string {
@@ -154,15 +175,15 @@ export function requestTitle(approval: TitledApproval, t: Translate): string {
   }
   const words = typeof approval.tool_ref === 'string' ? humanizeTool(approval.tool_ref) : undefined;
   const whoText = principalName(approval.requester, t);
-  if (words?.humanized === true) {
+  if (words?.humanized === true && !readsAsTemplate(words.action, t)) {
     const action = shown(clipText(words.action, TOOL_MAX));
-    return words.source === undefined
-      ? t('rowTitleActionNoSource', { who: whoText, action })
-      : t('rowTitleAction', {
-          who: whoText,
-          action,
-          source: refPartText(words.source, SOURCE_MAX),
-        });
+    if (words.source === undefined) return t('rowTitleActionNoSource', { who: whoText, action });
+    // A source the service wrote that equals a provider name is quoted, so it cannot pass for the friendly source.
+    const source =
+      words.providerSource !== true && isProviderName(words.source)
+        ? shown(`“${quotedBody(words.source)}”`)
+        : refPartText(words.source, SOURCE_MAX);
+    return t('rowTitleAction', { who: whoText, action, source });
   }
   return t('rowTitleTool', { who: whoText, tool: toolText(approval.tool_ref, t) });
 }

@@ -8,6 +8,7 @@ describe('humanizeTool', () => {
       action: 'send email',
       source: 'Gmail',
       humanized: true,
+      providerSource: true,
     });
     expect(humanizeTool('int_gcal_create_event').source).toBe('Google Calendar');
   });
@@ -40,6 +41,12 @@ describe('humanizeTool', () => {
       action: 'unknownvendor do thing',
       humanized: true,
     });
+  });
+
+  it('does not humanize a known provider with nothing after it, and marks only a provider prefix as friendly', () => {
+    expect(humanizeTool('int_gmail__').humanized).toBe(false);
+    expect(humanizeTool('int_gmail_send').providerSource).toBe(true);
+    expect(humanizeTool('Gmail:send').providerSource).toBeUndefined();
   });
 
   it('never reads an inherited member as a provider', () => {

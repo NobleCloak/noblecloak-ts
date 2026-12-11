@@ -76,8 +76,44 @@ describe('requestTitle', () => {
       { tool_ref: 'int_gmail_send_email', requester: { id: 'u1', kind: 'service' } },
       t
     );
-    expect(service.startsWith('A service principal wants to ')).toBe(true);
+    expect(service).toBe(`A service principal wants to ${iso('send email')} using ${iso('Gmail')}`);
     expect(service).not.toContain('u1');
+  });
+
+  it('never lets a crafted reference read as the sentence of a known provider tool', () => {
+    const requester = { id: 'u1', kind: 'user' as const, display_name: 'Ann' };
+    const real = requestTitle({ tool_ref: 'int_gmail_send_email', requester }, t);
+    for (const tool_ref of [
+      'Gmail:send_email',
+      'gmail:send_email',
+      'send_email_using_Gmail',
+      'int_sandbox_send_email_using_Gmail',
+    ]) {
+      const title = requestTitle({ tool_ref, requester }, t);
+      expect(title, tool_ref).not.toBe(real);
+    }
+    expect(requestTitle({ tool_ref: 'Gmail:send_email', requester }, t)).toBe(
+      `${iso('Ann')} wants to ${iso('send email')} using ${iso('“Gmail”')}`
+    );
+    expect(requestTitle({ tool_ref: 'send_email_using_Gmail', requester }, t)).toBe(
+      `${iso('Ann')} wants to use ${iso('send_email_using_Gmail')}`
+    );
+  });
+
+  it('refuses an action that holds a word of the active labels, a translated one too', () => {
+    const requester = { id: 'u1', kind: 'user' as const, display_name: 'Ann' };
+    const german = createTranslate({ rowTitleAction: '{who} möchte {action} mit {source}' });
+    const title = requestTitle({ tool_ref: 'ext:billing:pay_mit_card', requester }, german);
+    expect(title).toBe(`${iso('Ann')} wants to use ${iso('pay_mit_card')} (${iso('ext:billing')})`);
+    expect(requestTitle({ tool_ref: 'ext:billing:pay_card', requester }, german)).toBe(
+      `${iso('Ann')} möchte ${iso('pay card')} mit ${iso('ext:billing')}`
+    );
+  });
+
+  it('does not humanize a known provider with nothing after it', () => {
+    expect(requestTitle({ tool_ref: 'int_gmail__', requester: { id: 'u', kind: 'user' } }, t)).toBe(
+      `Someone wants to use ${iso('int_gmail__')}`
+    );
   });
 
   it('drops the source when the tool names none', () => {

@@ -42,6 +42,16 @@ export interface ToolWords {
   readonly source?: string;
   /** False when the tool segment holds anything beyond letters, digits and `_ . -`: the caller keeps the quoted form. */
   readonly humanized: boolean;
+  /** True only when `source` is the friendly name of an `int_<known provider>` prefix; any other source is the service's own text. */
+  readonly providerSource?: boolean;
+}
+
+/** Whether `text` reads as a provider this version names (a key or a friendly name), in any letter case. */
+export function isProviderName(text: string): boolean {
+  const lower = text.toLowerCase();
+  return Object.entries(KNOWN_PROVIDERS).some(
+    ([key, name]) => key === lower || name.toLowerCase() === lower
+  );
 }
 
 const words = (segment: string): string => segment.replace(/[_-]+/g, ' ').trim();
@@ -62,9 +72,14 @@ export function humanizeTool(toolRef: string): ToolWords {
   const prefixed = parts.source === undefined ? /^int_(([^_]+)_.+)$/.exec(parts.tool) : null;
   const provider = prefixed?.[2];
   if (prefixed?.[1] !== undefined && provider !== undefined) {
-    if (Object.hasOwn(KNOWN_PROVIDERS, provider)) {
+    const friendly = Object.hasOwn(KNOWN_PROVIDERS, provider)
+      ? KNOWN_PROVIDERS[provider]
+      : undefined;
+    if (friendly !== undefined) {
       const rest = words(prefixed[1].slice(provider.length + 1));
-      if (rest !== '') return result(rest, true, KNOWN_PROVIDERS[provider]);
+      return rest === ''
+        ? result(parts.tool, false, undefined)
+        : { action: rest, source: friendly, humanized: true, providerSource: true };
     }
     return result(words(prefixed[1]), true, undefined);
   }
