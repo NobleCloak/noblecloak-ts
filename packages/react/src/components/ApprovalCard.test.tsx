@@ -14,7 +14,7 @@ import { approvalSummary, detailStates, fakeController } from '../testing/fake-c
 import type { FakeController } from '../testing/fake-controller.js';
 import { ApprovalCard } from './approval-card.js';
 import type { ApprovalCardMode } from './approval-card.js';
-import { cardIsWhole, FIELD_CLIP, FIELD_MAX } from './card-content.js';
+import { cardIsWhole, FIELD_CLIP, FIELD_MAX, numbersExact } from './card-content.js';
 import { createTranslate, DEFAULT_LABELS } from './labels.js';
 
 afterEach(cleanup);
@@ -87,6 +87,16 @@ describe('cardIsWhole', () => {
     expect(cardIsWhole(nine, t)).toBe(false);
     // A number a double cannot hold as sent is not shown whole as a field.
     expect(cardIsWhole({ big: 2 ** 60 }, t)).toBe(false);
+  });
+});
+
+describe('numbersExact', () => {
+  it('is true only when every number at any depth reads as sent', () => {
+    expect(numbersExact('{"a":1,"b":[2.5,{"c":-3}]}')).toBe(true);
+    expect(numbersExact('{"a":1,"b":[2.5,{"c":1.0}]}')).toBe(false);
+    expect(numbersExact('{"a":1e2}')).toBe(false);
+    expect(numbersExact('{"a":1.9999999999999999999}')).toBe(false);
+    expect(numbersExact('not json')).toBe(false);
   });
 });
 
@@ -169,20 +179,43 @@ describe('ApprovalCard', () => {
     expect(approveCalls(controller)).toEqual([]);
   });
 
-  it('2d. keys that read alike once put in words are shown as written', () => {
-    renderCard({ args: { amount: 5, amount_: 500 } });
-    const terms = Array.from(document.querySelectorAll('.nc-card-fields dt')).map(
-      (node) => node.textContent
-    );
-    expect(terms).toEqual(['amount', 'amount_']);
+  const fieldTerms = (): (string | null)[] =>
+    Array.from(document.querySelectorAll('.nc-card-fields dt')).map((node) => node.textContent);
+
+  it('2d. keys are shown exactly as written, never put in words', () => {
+    renderCard({ args: { amount: 5, amount_: 500, to_: 'a', 'send-to': 'b', account_id: 'c' } });
+    expect(fieldTerms()).toEqual(['amount', 'amount_', 'to_', 'send-to', 'account_id']);
   });
 
-  it('2e. keys are put in words and escaped', () => {
-    renderCard({ args: { account_id: 'x', 'a‮b': 'y' } });
-    const terms = Array.from(document.querySelectorAll('.nc-card-fields dt')).map(
-      (node) => node.textContent
-    );
-    expect(terms).toEqual(['account id', 'a\\u202Eb']);
+  it('2e. a key with a blank, an invisible character or nothing at all is shown quoted', () => {
+    renderCard({
+      args: { amount: 5, 'amount ': 500, 'a  b': 1, 'a b': 2, '': 3, 'a‮b': 4 },
+    });
+    const terms = fieldTerms();
+    expect(terms).toEqual(['amount', '"amount "', '"a  b"', '"a b"', '""', '"a\\u202Eb"']);
+    // Every label reads differently from every other.
+    expect(new Set(terms).size).toBe(terms.length);
+  });
+
+  it('2f. a number sent with more precision than the card can show is read in the full call', async () => {
+    const user = userEvent.setup();
+    const sent = '1.9999999999999999999';
+    renderCard({ args: { qty: Number(sent) }, argumentsSource: `{"qty":${sent}}` });
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Read full message to approve' }));
+    expect(document.querySelector('pre.nc-json')?.textContent).toContain(sent);
+  });
+
+  it('2g. a full call longer than its first view needs "Show all" before Approve turns on', async () => {
+    const user = userEvent.setup();
+    const { controller } = renderCard({ args: { body: 'B'.repeat(5000) } });
+    await user.click(screen.getByRole('button', { name: 'Read full message to approve' }));
+    expect(approveButton().disabled).toBe(true);
+    expect(screen.getByText(DEFAULT_LABELS.decisionCallNotWhole)).toBeDefined();
+    await user.click(screen.getByRole('button', { name: DEFAULT_LABELS.callShowAll }));
+    expect(approveButton().disabled).toBe(false);
+    await user.click(approveButton());
+    expect(approveCalls(controller)).toEqual([{ method: 'approve', args: ['apr_1'] }]);
   });
 
   it('3. a delete-level card asks for confirmation before approving', async () => {
@@ -199,14 +232,18 @@ describe('ApprovalCard', () => {
   });
 
   it.each([
-    ['withheld', DEFAULT_LABELS.callWithheld],
-    ['not_enabled', DEFAULT_LABELS.callNotEnabled],
-    ['not_sent', DEFAULT_LABELS.callNotSent],
+    ['withheld', DEFAULT_LABELS.cardWithheld],
+    ['not_enabled', DEFAULT_LABELS.cardNotEnabled],
+    ['not_sent', DEFAULT_LABELS.cardNotSent],
+    [undefined, DEFAULT_LABELS.cardDigestOnlyOpen],
   ] as const)(
-    '4. arguments_state %s says why the call is not shown, with no empty fields box',
+    '4. arguments_state %s says why the call is not shown, naming no digest, with no empty fields box',
     (state, sentence) => {
-      const { container } = renderCard({ row: { arguments_state: state } });
+      const { container } = renderCard(
+        state === undefined ? {} : { row: { arguments_state: state } }
+      );
       expect(screen.getByText(sentence)).toBeDefined();
+      expect(container.textContent.toLowerCase()).not.toContain('digest');
       expect(container.querySelector('.nc-card-fields')).toBeNull();
       expect(screen.getByRole('button', { name: 'Approve' })).toBeDefined();
     }
@@ -228,6 +265,9 @@ describe('ApprovalCard', () => {
     const approve = approveButton();
     expect(approve.disabled).toBe(true);
     expect(screen.getByText(DEFAULT_LABELS.decisionDigestChanged)).toBeDefined();
+    // The card re-reads by itself: it says it is updating, not "open it again".
+    expect(screen.getByText(DEFAULT_LABELS.cardUpdating)).toBeDefined();
+    expect(screen.queryByText(DEFAULT_LABELS.errorConflict)).toBeNull();
     await user.click(approve);
     expect(approveCalls(controller)).toEqual([]);
   });

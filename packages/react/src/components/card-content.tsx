@@ -4,6 +4,7 @@ import type { JsonObject } from '../approvals-types.js';
 import { CallView, callIsWhole, digestOnlyLabel, formatCall } from './call-view.js';
 import type { CallViewProps } from './call-view.js';
 import { clipText } from './format.js';
+import { escapeInvisible } from './format-json.js';
 import type { FormattedJson } from './format-json.js';
 import type { ApprovalsLabelKey, Translate } from './labels.js';
 import { Safe } from './safe.js';
@@ -44,9 +45,32 @@ export interface CardView {
 }
 
 /**
+ * Whether every number in `source` (the call's text as sent), at any depth, reads exactly as the parsed number the
+ * card shows (`String(n)`): `1.9999999999999999999` parses to 2, `1.0` to 1, `1e2` to 100, so none of them is. Where
+ * the runtime cannot give a reviver the sent text, a number that is not an integer is not trusted. Text that is not
+ * JSON is not exact.
+ */
+export function numbersExact(source: string): boolean {
+  let exact = true;
+  try {
+    JSON.parse(source, (_key: string, value: unknown, context?: { source?: string }) => {
+      if (typeof value === 'number') {
+        const sent = context?.source;
+        if (sent === undefined ? !Number.isInteger(value) : sent !== String(value)) exact = false;
+      }
+      return value;
+    });
+  } catch {
+    return false;
+  }
+  return exact;
+}
+
+/**
  * The one place a card decides what it shows and whether that is the whole call, so the content it renders and the
  * Approve it enables read the same result. `source` is the call's text as sent: a key it names twice is not in the
- * parsed fields, so a call with one is never whole as fields and is read through the full call, which says so.
+ * parsed fields, and a number sent with more than a double holds is shown parsed, so a call with either is never
+ * whole as fields and is read through the full call, which shows the text as sent.
  */
 export function cardView(
   args: JsonObject | undefined,
@@ -56,27 +80,42 @@ export function cardView(
   t: Translate
 ): CardView {
   if (args === undefined) return { fieldsWhole: true, shown: undefined, whole: true };
-  const fieldsWhole = cardIsWhole(args, t) && callIsWhole(formatCall(args, true, t, source));
+  const fieldsWhole =
+    cardIsWhole(args, t) &&
+    callIsWhole(formatCall(args, true, t, source)) &&
+    (source === undefined || numbersExact(source));
   if (!expanded) return { fieldsWhole, shown: undefined, whole: fieldsWhole };
   const shown = formatCall(args, showAll, t, source);
   return { fieldsWhole, shown, whole: callIsWhole(shown) };
 }
 
-/** What a key segment may be made of to be put in words; any other key is shown as written. */
-const WORDABLE = /^[A-Za-z0-9_.-]+$/;
-const keyWords = (key: string): string => {
-  if (!WORDABLE.test(key)) return key;
-  const words = key.replace(/[_-]+/g, ' ').trim();
-  return words === '' ? key : words;
+/**
+ * A key as its label: exactly as written, never put in words (the label must name the field the tool reads). A key
+ * that is empty or holds a blank or an invisible character is shown JSON-quoted with escapes, as the full call shows
+ * keys, so `amount` and `amount ` (or `""`) cannot pass for one another.
+ */
+export function keyLabel(key: string): string {
+  return key === '' || /\s/u.test(key) || escapeInvisible(key) !== key
+    ? escapeInvisible(JSON.stringify(key))
+    : key;
+}
+
+/** Why the card shows no arguments: the reason `digestOnlyLabel` chose, in words that name no digest (the card has none). */
+const CARD_WHY: Readonly<Record<string, ApprovalsLabelKey>> = {
+  callDigestOnlyLoaded: 'cardDigestOnlyOpen',
+  callDigestOnlyResolved: 'cardDigestOnlyFinal',
+  callNoArgumentsReturned: 'cardNoArgumentsReturned',
+  callNotEnabled: 'cardNotEnabled',
+  callNotSent: 'cardNotSent',
+  callWithheld: 'cardWithheld',
 };
 
-/**
- * The label of each key: in words, as a tool is (`account_id` reads `account id`), unless two keys would then read
- * alike (`amount` and `amount_`): then every key is shown as written, so no two fields can pass for one another.
- */
-function keyLabels(keys: readonly string[]): readonly string[] {
-  const labels = keys.map(keyWords);
-  return new Set(labels).size === labels.length ? labels : keys;
+export function cardWhyLabel(
+  phase: CallViewProps['phase'],
+  argumentsState: string | undefined
+): ApprovalsLabelKey {
+  const key = digestOnlyLabel(phase, argumentsState);
+  return (Object.hasOwn(CARD_WHY, key) ? CARD_WHY[key] : undefined) ?? 'cardDigestOnlyOpen';
 }
 
 /** A field's value as text: a string as it is, anything else as its compact JSON (`-0` kept). */
@@ -119,7 +158,7 @@ export interface CardContentProps {
 }
 
 /**
- * A card's call: the fields as label/value rows (keys in words, every key and value escaped and isolated, values as
+ * A card's call: the fields as label/value rows (keys as written, every key and value escaped and isolated, values as
  * text), or, when the arguments are not shown, the sentence that says why and no empty box. When the fields are not
  * the whole call they are cut, the rest counted, and a button shows the full call (`CallView`) in their place.
  */
@@ -147,7 +186,7 @@ export function CardContent({
   }, [expanded]);
 
   if (args === undefined) {
-    return <p className="nc-card-why">{t(digestOnlyLabel(phase, argumentsState))}</p>;
+    return <p className="nc-card-why">{t(cardWhyLabel(phase, argumentsState))}</p>;
   }
   const view = cardView(args, argumentsSource, expanded, showAll, t);
   if (expanded) {
@@ -171,15 +210,14 @@ export function CardContent({
   if (entries.length === 0) return <p className="nc-card-why">{t('cardNoArguments')}</p>;
   const clip = !view.fieldsWhole;
   const listed = clip ? entries.slice(0, FIELD_MAX) : entries;
-  const labels = keyLabels(entries.map(([key]) => key));
   const more = entries.length - listed.length;
   return (
     <>
       <dl className="nc-card-fields">
-        {listed.map(([key, value], index) => (
+        {listed.map(([key, value]) => (
           <div key={key}>
             <dt>
-              <Safe>{labels[index]}</Safe>
+              <Safe>{keyLabel(key)}</Safe>
             </dt>
             <dd>
               <FieldValue value={value} clip={clip} />

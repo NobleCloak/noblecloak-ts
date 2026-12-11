@@ -143,20 +143,24 @@ export function ApprovalCard({
       const showActions = deciding && !resolved && (view.whole || expanded);
       body = (
         <>
-          {digestChanged && deciding && !resolved ? (
+          {/* The row moved past the read: the store re-reads the card by itself, so the card says it is updating. */}
+          {rowAhead && deciding && !resolved ? (
+            <p role="status" aria-busy="true">
+              {t('cardUpdating')}
+            </p>
+          ) : null}
+          {digestChanged && !rowAhead && deciding && !resolved ? (
             <Alert variant="danger" role="alert" className="nc-error">
               <p>{t('errorConflict')}</p>
-              {rowAhead ? null : (
-                <Button
-                  type="button"
-                  variant="secondary"
-                  onClick={() => {
-                    setReviewedDigest(currentDigest);
-                  }}
-                >
-                  {t('digestChangedAcknowledge')}
-                </Button>
-              )}
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  setReviewedDigest(currentDigest);
+                }}
+              >
+                {t('digestChangedAcknowledge')}
+              </Button>
             </Alert>
           ) : null}
           <CardContent

@@ -89,6 +89,17 @@ export const DEFAULT_LABELS = {
   cardLoadingContent: 'Loading what it wants to do…',
   cardMoreFields: '{count} more fields',
   cardNoArguments: 'This call has no arguments.',
+  // Why a card shows no arguments. The card shows no digest, so unlike the detail's `call*` sentences these name none.
+  cardDigestOnlyOpen:
+    'The arguments of this call are not shown to you. You are approving the call as the agent sent it.',
+  cardDigestOnlyFinal: 'The arguments of this call are not shown.',
+  cardNoArgumentsReturned: 'No arguments were returned for this request.',
+  cardNotEnabled:
+    'This tool is not set to show its calls to approvers. You are approving the call as the agent sent it.',
+  cardNotSent:
+    'The request that opened this approval did not carry the call itself, so none is shown. You are approving the call as the agent sent it.',
+  cardWithheld: 'The call itself is not shown to you.',
+  cardUpdating: 'Updating to the latest version…',
   pillLevel: '{level}',
 
   // Detail
