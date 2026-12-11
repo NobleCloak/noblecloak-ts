@@ -11,6 +11,7 @@ export type {
   ApprovalDetailStatus,
   ApprovalRequestController,
   ApprovalSummary,
+  AudienceState,
   ApprovalsConnection,
   ApprovalsController,
   ApprovalsError,

@@ -125,6 +125,8 @@ export interface FakeCall {
     | 'readCard'
     | 'releaseCard'
     | 'retryCard'
+    | 'loadOthers'
+    | 'loadMoreOthers'
     | 'approve'
     | 'deny';
   readonly args: readonly unknown[];
@@ -208,6 +210,14 @@ export function fakeController(overrides: Partial<ApprovalsController> = {}): Fa
     },
     retryCard: (id) => {
       record('retryCard', [id]);
+    },
+    loadOthers: () => {
+      record('loadOthers', []);
+      return Promise.resolve();
+    },
+    loadMoreOthers: () => {
+      record('loadMoreOthers', []);
+      return Promise.resolve();
     },
     approve: (id, options) => resolveRow('approve', 'approved', id, options),
     deny: (id, options) => resolveRow('deny', 'rejected', id, options),

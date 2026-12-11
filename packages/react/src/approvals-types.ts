@@ -206,6 +206,17 @@ export interface UseApprovalsOptions {
 export type ApprovalsStatus = 'idle' | 'loading' | 'ready' | 'error';
 export type ApprovalsConnection = 'connecting' | 'live' | 'polling' | 'offline';
 
+/** One audience's list: what "waiting on others" (the approvals the caller created) holds. */
+export interface AudienceState {
+  readonly status: ApprovalsStatus;
+  /** Rows: never carry `arguments`. */
+  readonly approvals: readonly ApprovalSummary[];
+  readonly error?: ApprovalsError;
+  /** True when the list has more than the first page. */
+  readonly truncated: boolean;
+  readonly connection: ApprovalsConnection;
+}
+
 /** What a store holds and a hook returns, without the actions. */
 export interface ApprovalsSnapshot {
   /** Queue rows: never carry `arguments`. */
@@ -227,6 +238,11 @@ export interface ApprovalsSnapshot {
   readonly details?: ReadonlyMap<string, ApprovalDetailState>;
   /** The recently resolved requests (contract rev 6); absent from a controller that predates them. */
   readonly recent?: RecentState;
+  /**
+   * The pending approvals the caller created (`created_by=me`, "waiting on others"); absent until `loadOthers` is
+   * first called, and from a controller that predates it. Read a row's card through `readCard`.
+   */
+  readonly others?: AudienceState;
 }
 
 export interface ResolveOptions {
@@ -247,6 +263,13 @@ export interface ApprovalsController extends ApprovalsSnapshot {
   loadRecent?(): Promise<void>;
   /** Reads the next, older page of the recently resolved requests. */
   loadMoreRecent?(): Promise<void>;
+  /**
+   * Starts "waiting on others" (`others`): the first call builds and starts the creator store and resolves once its
+   * first read settles; a later call reads the list again. Nothing of the creator audience runs before it.
+   */
+  loadOthers?(): Promise<void>;
+  /** Reads the next page of `others`; nothing is sent before `loadOthers`. */
+  loadMoreOthers?(): Promise<void>;
   /**
    * Approves each of `ids` as the queue lists it, in one call to the batch route, with the digest each row
    * showed (a request that changed meanwhile conflicts instead of being approved). It opens no detail: use
