@@ -110,6 +110,19 @@ describe('requestTitle', () => {
     );
   });
 
+  it('refuses a connector word only: "via" is refused, "to" and "wants" are not', () => {
+    const requester = { id: 'u1', kind: 'user' as const, display_name: 'Ann' };
+    expect(requestTitle({ tool_ref: 'ext:b:add_to_cart', requester }, t)).toBe(
+      `${iso('Ann')} wants to ${iso('add to cart')} using ${iso('ext:b')}`
+    );
+    expect(requestTitle({ tool_ref: 'ext:b:wants_it', requester }, t)).toBe(
+      `${iso('Ann')} wants to ${iso('wants it')} using ${iso('ext:b')}`
+    );
+    expect(requestTitle({ tool_ref: 'ext:b:send_via_post', requester }, t)).toBe(
+      `${iso('Ann')} wants to use ${iso('send_via_post')} (${iso('ext:b')})`
+    );
+  });
+
   it('does not humanize a known provider with nothing after it', () => {
     expect(requestTitle({ tool_ref: 'int_gmail__', requester: { id: 'u', kind: 'user' } }, t)).toBe(
       `Someone wants to use ${iso('int_gmail__')}`

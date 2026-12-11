@@ -137,22 +137,26 @@ export function requestVia(approval: TitledApproval, t: Translate): string | und
     : t('rowVia', { agent: shown(agent) });
 }
 
-/** The words of the active sentence labels (outside their placeholders), lower-cased: the words an action must not supply. */
-function templateWords(t: Translate): ReadonlySet<string> {
+/**
+ * The connector words of the active labels, lower-cased: the literal words after `{action}` in `rowTitleAction`
+ * ("using", or a translation) and those of `rowVia` ("via"). An action holding one could fake where it ends.
+ */
+function connectorWords(t: Translate): ReadonlySet<string> {
+  const action = t('rowTitleAction');
+  const at = action.indexOf('{action}');
+  const after = at < 0 ? action : action.slice(at + '{action}'.length);
   const found = new Set<string>();
-  for (const key of ['rowTitleAction', 'rowTitleActionNoSource', 'rowVia'] as const) {
-    for (const word of t(key)
-      .replace(/\{\w+\}/g, ' ')
-      .match(/[\p{L}\p{N}]+/gu) ?? []) {
+  for (const text of [after, t('rowVia')]) {
+    for (const word of text.replace(/\{\w+\}/g, ' ').match(/[\p{L}\p{N}]+/gu) ?? []) {
       found.add(word.toLowerCase());
     }
   }
   return found;
 }
 
-/** True when the action holds a word of the sentence around it ("using", "wants", "via"), which could fake its structure. */
+/** True when the action holds a connector word ("using", "via"), which could fake the end of the action or a source. */
 function readsAsTemplate(action: string, t: Translate): boolean {
-  const own = templateWords(t);
+  const own = connectorWords(t);
   return (action.match(/[\p{L}\p{N}]+/gu) ?? []).some((word) => own.has(word.toLowerCase()));
 }
 
