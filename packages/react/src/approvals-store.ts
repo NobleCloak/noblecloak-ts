@@ -208,6 +208,8 @@ export function createApprovalsStoreFor(
     reportFault,
     onRead: (summary) => {
       reconcileRow(summary);
+      // The card of the same id is read again when this newer read differs from what it shows.
+      cards.noteRow(summary);
     },
     onGone: (id) => {
       tombstone(id);
@@ -228,6 +230,9 @@ export function createApprovalsStoreFor(
       reportFault,
       onRead: (summary) => {
         reconcileRow(summary);
+        // The open detail of the same id is read again when this newer read differs from what it shows. The card
+        // itself is not noted: its own state is set after this call, so it would differ from itself.
+        if (reader.state()?.id === summary.id && reader.differsFrom(summary)) reader.noteChange();
       },
       onGone: (id) => {
         tombstone(id);
@@ -1079,14 +1084,19 @@ export function createApprovalsStoreFor(
       return Promise.resolve({ ok: false, error: detailNotRead() });
     }
     // The card and the open detail of the id show different calls: which one the person saw is not known, so
-    // neither digest is sent. Both are read again, and a decision is possible once they agree.
+    // neither digest is sent. Both are read again, and a decision is possible once they agree. An open detail being
+    // read again still shows what it read, so it counts too: a card's newer read puts it there.
+    const focusedShown =
+      focused?.id === id && (focused.status === 'loaded' || focused.status === 'refreshing')
+        ? focused
+        : undefined;
     if (
       cardReady !== undefined &&
-      focusedReady !== undefined &&
-      cardReady.approval.action_digest !== focusedReady.approval.action_digest
+      focusedShown !== undefined &&
+      cardReady.approval.action_digest !== focusedShown.approval.action_digest
     ) {
       reader.noteChange();
-      cards.noteRow(focusedReady.approval);
+      cards.noteRow(focusedShown.approval);
       return Promise.resolve({
         ok: false,
         error: makeError(

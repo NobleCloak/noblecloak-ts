@@ -421,6 +421,40 @@ describe('the card and the open detail of one id (fix round 1)', () => {
     ]);
   });
 
+  it('12. a newer read of the open detail reads the card of the same id again, with no list or event', async () => {
+    const server = cannedServer('apr_p');
+    const l = await started(server.rec);
+    l.store.openDetail('apr_p');
+    l.store.readCard('apr_p');
+    await advanceUntil(
+      () => l.snapshot().detail?.status === 'loaded' && cardStatus(l, 'apr_p') === 'loaded'
+    );
+    server.digest = D2;
+    // The open detail is read again (closed and opened): only its read sees the change.
+    l.store.closeDetail();
+    l.store.openDetail('apr_p');
+    await advanceUntil(() => l.snapshot().detail?.status === 'loaded' && focusedDigest(l) === D2);
+    await advanceUntil(() => cardStatus(l, 'apr_p') === 'loaded' && cardDigest(l, 'apr_p') === D2);
+    const [ok] = await Promise.all([l.store.approve('apr_p'), advance(100)]);
+    expect(ok).toMatchObject({ ok: true });
+    expect(resolvePosts(server.rec, 'apr_p').map((b) => b.expected_action_digest)).toEqual([D2]);
+  });
+
+  it('13. a newer read of a card reads the open detail of the same id again, with no list or event', async () => {
+    const server = cannedServer('apr_q');
+    const l = await started(server.rec);
+    l.store.openDetail('apr_q');
+    await advanceUntil(() => l.snapshot().detail?.status === 'loaded');
+    server.digest = D2;
+    l.store.readCard('apr_q');
+    await advanceUntil(() => cardStatus(l, 'apr_q') === 'loaded' && cardDigest(l, 'apr_q') === D2);
+    // No approve, list or event: only the card's read can tell the open detail.
+    await advanceUntil(() => l.snapshot().detail?.status === 'loaded' && focusedDigest(l) === D2);
+    const [ok] = await Promise.all([l.store.approve('apr_q'), advance(100)]);
+    expect(ok).toMatchObject({ ok: true });
+    expect(resolvePosts(server.rec, 'apr_q').map((b) => b.expected_action_digest)).toEqual([D2]);
+  });
+
   it('11. a decision that lands while the card is being read again is not overwritten by the late read', async () => {
     const stream = handStream();
     let reads = 0;
