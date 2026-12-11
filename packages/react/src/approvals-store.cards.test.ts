@@ -15,8 +15,6 @@ import {
 import type { Harness, Live, Recorder } from './testing/approvals-harness.js';
 import { advance, advanceUntil, fakeTime } from './testing/approvals-fake-time.js';
 import type { ApprovalDetailStatus } from './approvals-types.js';
-import { createCardSet } from './approvals-cards.js';
-import type { Exec, Reply } from './approvals-exec.js';
 
 let h: Harness;
 let mockFetch: typeof fetch;
@@ -69,46 +67,6 @@ const resolvePosts = (rec: Recorder, id: string): { expected_action_digest?: str
 
 const D1 = `sha256:${'1'.repeat(64)}`;
 const D2 = `sha256:${'2'.repeat(64)}`;
-
-describe('createCardSet', () => {
-  it('invalidateAll drops the reads waiting and in flight, and the cards keep what they show', async () => {
-    const sent: ((reply: Reply) => void)[] = [];
-    const exec: Exec = () =>
-      new Promise<Reply>((resolve) => {
-        sent.push(resolve);
-      });
-    const ac = new AbortController();
-    let commits = 0;
-    const set = createCardSet(
-      {
-        exec,
-        signal: () => ac.signal,
-        active: () => true,
-        commit: () => {
-          commits += 1;
-        },
-        reportFault: () => undefined,
-        onRead: () => undefined,
-        onGone: () => undefined,
-        onUnauthorized: () => undefined,
-      },
-      { concurrency: 1 }
-    );
-    set.read('x');
-    set.read('y');
-    await Promise.resolve();
-    expect(sent).toHaveLength(1);
-    const shown = set.states();
-    expect([...shown.values()].map((s) => s.status)).toEqual(['loading', 'loading']);
-    set.invalidateAll();
-    sent[0]?.({ kind: 'ok', data: JSON.stringify({ data: cannedApproval('x') }) });
-    for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    // The waiting read of y was never sent, and the reply for x was not applied.
-    expect(sent).toHaveLength(1);
-    expect(set.states()).toBe(shown);
-    expect(commits).toBe(2);
-  });
-});
 
 describe('per-card reads (details)', () => {
   it('1. readCard holds each card as loaded, and the focused detail stays undefined', async () => {
@@ -377,5 +335,126 @@ describe('per-card reads (details)', () => {
       error: { kind: 'conflict', code: 'already_resolved', local: true },
     });
     expect(resolvePosts(rec, 'apr_g')).toHaveLength(1);
+  });
+});
+
+/**
+ * One canned approval `id` whose digest the test changes, with no stream events: a GET reads the current digest,
+ * and a decision is accepted only with it (409 otherwise).
+ */
+function cannedServer(id: string): { rec: Recorder; digest: string } {
+  const stream = handStream();
+  const rec = recorder(mockFetch);
+  const server = { rec, digest: D1 };
+  rec.intercept((c) => {
+    if (c.path === '/v1/approvals/stream') return stream.response();
+    if (c.method === 'GET' && c.path === `/v1/approvals/${id}`) {
+      return jsonResponse({ data: cannedApproval(id, { action_digest: server.digest }) });
+    }
+    if (c.method === 'POST' && c.path === `/v1/approvals/${id}/resolve`) {
+      const sent = (c.body as { expected_action_digest?: string }).expected_action_digest;
+      return sent === server.digest
+        ? jsonResponse({
+            data: cannedApproval(id, { action_digest: server.digest, state: 'approved' }),
+          })
+        : problemResponse(409, 'approval_conflict');
+    }
+    return undefined;
+  });
+  return server;
+}
+
+const focusedDigest = (l: Live): string | undefined => {
+  const d = l.snapshot().detail;
+  return d !== undefined && 'approval' in d ? d.approval.action_digest : undefined;
+};
+
+describe('the card and the open detail of one id (fix round 1)', () => {
+  it('9. they show different digests: approve sends nothing, conflicts locally, and both are read again', async () => {
+    const server = cannedServer('apr_m');
+    const l = await started(server.rec);
+    l.store.openDetail('apr_m');
+    await advanceUntil(() => l.snapshot().detail?.status === 'loaded');
+    expect(focusedDigest(l)).toBe(D1);
+    // The service changes the call; the card is read after the change, the open detail before it.
+    server.digest = D2;
+    l.store.readCard('apr_m');
+    await advanceUntil(() => cardStatus(l, 'apr_m') === 'loaded');
+    expect(cardDigest(l, 'apr_m')).toBe(D2);
+    expect(await l.store.approve('apr_m')).toMatchObject({
+      ok: false,
+      error: { kind: 'conflict', code: 'approval_conflict', local: true },
+    });
+    expect(resolvePosts(server.rec, 'apr_m')).toEqual([]);
+    await advanceUntil(
+      () =>
+        l.snapshot().detail?.status === 'loaded' &&
+        focusedDigest(l) === D2 &&
+        cardStatus(l, 'apr_m') === 'loaded' &&
+        cardDigest(l, 'apr_m') === D2
+    );
+    const [ok] = await Promise.all([l.store.approve('apr_m'), advance(100)]);
+    expect(ok).toMatchObject({ ok: true });
+    expect(resolvePosts(server.rec, 'apr_m').map((b) => b.expected_action_digest)).toEqual([D2]);
+  });
+
+  it('10. a 409 from the open detail reads the card of the same id again, so a retry sends the new digest', async () => {
+    const server = cannedServer('apr_n');
+    const l = await started(server.rec);
+    l.store.openDetail('apr_n');
+    l.store.readCard('apr_n');
+    await advanceUntil(
+      () => l.snapshot().detail?.status === 'loaded' && cardStatus(l, 'apr_n') === 'loaded'
+    );
+    server.digest = D2;
+    const [conflict] = await Promise.all([l.store.approve('apr_n'), advance(100)]);
+    expect(conflict).toMatchObject({ ok: false, error: { kind: 'conflict' } });
+    expect(conflict.ok ? undefined : conflict.error.local).toBeUndefined();
+    // With no list and no event, only the 409's re-read can tell the card.
+    await advanceUntil(() => cardStatus(l, 'apr_n') === 'loaded' && cardDigest(l, 'apr_n') === D2);
+    expect(focusedDigest(l)).toBe(D2);
+    const [ok] = await Promise.all([l.store.approve('apr_n'), advance(100)]);
+    expect(ok).toMatchObject({ ok: true });
+    expect(resolvePosts(server.rec, 'apr_n').map((b) => b.expected_action_digest)).toEqual([
+      D1,
+      D2,
+    ]);
+  });
+
+  it('11. a decision that lands while the card is being read again is not overwritten by the late read', async () => {
+    const stream = handStream();
+    let reads = 0;
+    let releaseRead: (() => void) | undefined;
+    const rec = recorder(mockFetch);
+    rec.intercept(async (c) => {
+      if (c.path === '/v1/approvals/stream') return stream.response();
+      if (c.method === 'GET' && c.path === '/v1/approvals/apr_l') {
+        reads += 1;
+        const digest = reads === 1 ? D1 : D2;
+        if (reads === 2) {
+          await new Promise<void>((r) => {
+            releaseRead = r;
+          });
+        }
+        return jsonResponse({ data: cannedApproval('apr_l', { action_digest: digest }) });
+      }
+      if (c.method === 'POST' && c.path === '/v1/approvals/apr_l/resolve') {
+        return jsonResponse({ data: cannedApproval('apr_l', { state: 'approved' }) });
+      }
+      return undefined;
+    });
+    const l = await started(rec);
+    l.store.readCard('apr_l');
+    await advanceUntil(() => cardStatus(l, 'apr_l') === 'loaded');
+    stream.push(eventFrame(cannedApproval('apr_l', { action_digest: D2 })));
+    await advanceUntil(() => releaseRead !== undefined);
+    expect(cardStatus(l, 'apr_l')).toBe('refreshing');
+    const [ok] = await Promise.all([l.store.approve('apr_l'), advance(100)]);
+    expect(ok).toMatchObject({ ok: true });
+    expect(cardStatus(l, 'apr_l')).toBe('resolved');
+    releaseRead?.();
+    await advance(2000);
+    expect(cardStatus(l, 'apr_l')).toBe('resolved');
+    expect(reads).toBe(2);
   });
 });

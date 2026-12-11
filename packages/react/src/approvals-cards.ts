@@ -36,8 +36,6 @@ export interface CardSet {
   markResolved(id: string, summary: ApprovalSummary): void;
   /** The approval is gone: the card drops its reads and says so. The caller commits. */
   markGone(id: string): void;
-  /** Drops every read in flight, waiting or timed; the cards keep what they show. */
-  invalidateAll(): void;
   /**
    * The session is over: every read is dropped, and a card left waiting on one (`loading`, `refreshing`,
    * `unavailable`) becomes `unauthorized`. The caller commits.
@@ -235,10 +233,6 @@ export function createCardSet(
       card.reader.invalidate();
       dropWaiting(card);
       card.reader.set({ id, status: 'not_found' });
-    },
-    invalidateAll() {
-      for (const card of cards.values()) card.reader.invalidate();
-      dropWaiting();
     },
     expire(cause) {
       for (const card of cards.values()) {

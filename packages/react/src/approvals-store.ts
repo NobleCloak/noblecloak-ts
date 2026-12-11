@@ -925,7 +925,12 @@ export function createApprovalsStoreFor(
   ): Promise<ApprovalSummary | undefined> {
     if (reader.state()?.id === id) {
       const read = await reader.read(id);
-      if (read !== undefined) return toSummary(read);
+      if (read !== undefined) {
+        const summary = toSummary(read);
+        // A card of the same id that shows another digest is read again, so a retry does not resend the old one.
+        cards.noteRow(summary);
+        return summary;
+      }
       // The read was superseded: a stream event that resolved the approval first turns the detail
       // `resolved` and drops reads in flight. The 409 still needs the approval as it is now.
       if (reader.isOpenAndUnresolved(id)) return undefined;
@@ -1060,15 +1065,37 @@ export function createApprovalsStoreFor(
     }
     // 3. The detail gate: the card of the id, read and pending (`loaded`, or `refreshing` while it still shows
     // what it read); else the open detail of the id, `loaded` and pending. Nothing else can be decided.
-    const detail =
+    const cardReady =
       (card?.status === 'loaded' || card?.status === 'refreshing') &&
       card.approval.state === 'pending'
         ? card
-        : focused?.id === id && focused.status === 'loaded' && focused.approval.state === 'pending'
-          ? focused
-          : undefined;
+        : undefined;
+    const focusedReady =
+      focused?.id === id && focused.status === 'loaded' && focused.approval.state === 'pending'
+        ? focused
+        : undefined;
+    const detail = cardReady ?? focusedReady;
     if (detail === undefined || !active()) {
       return Promise.resolve({ ok: false, error: detailNotRead() });
+    }
+    // The card and the open detail of the id show different calls: which one the person saw is not known, so
+    // neither digest is sent. Both are read again, and a decision is possible once they agree.
+    if (
+      cardReady !== undefined &&
+      focusedReady !== undefined &&
+      cardReady.approval.action_digest !== focusedReady.approval.action_digest
+    ) {
+      reader.noteChange();
+      cards.noteRow(focusedReady.approval);
+      return Promise.resolve({
+        ok: false,
+        error: makeError(
+          'conflict',
+          'approval_conflict',
+          'This request changed while you were looking at it.',
+          { local: true }
+        ),
+      });
     }
     // 4. The request, with the digest the card or detail that enabled the action shows.
     const digest = expectedActionDigest ?? detail.approval.action_digest;

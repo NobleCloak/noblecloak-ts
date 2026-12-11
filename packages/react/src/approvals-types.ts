@@ -222,7 +222,7 @@ export interface ApprovalsSnapshot {
   /**
    * The single read of each card (`readCard`), keyed by approval id; absent while no card is read, and from a
    * controller that predates cards. It holds the focused approval too when that was read as a card; `detail` is
-   * read on its own.
+   * read on its own. Its iteration order is not meaningful: look cards up by id.
    */
   readonly details?: ReadonlyMap<string, ApprovalDetailState>;
   /** The recently resolved requests (contract rev 6); absent from a controller that predates them. */
@@ -277,7 +277,8 @@ export interface ApprovalsController extends ApprovalsSnapshot {
  * 2. the approval already resolved: `conflict` with `already_resolved` (local);
  * 3. the detail gate: `precondition` with `detail_not_read` (local), unless the card of the id
  *    (`details`) is `loaded` or `refreshing` and pending, or else `detail.id === id` and the detail is `loaded`
- *    and pending. The digest sent is the one that card or detail shows.
+ *    and pending. The digest sent is the one that card or detail shows. When both are so and show different
+ *    digests, `conflict` with `approval_conflict` (local) instead, and both are read again.
  */
 export interface ApprovalsStore {
   subscribe(listener: () => void): () => void;
