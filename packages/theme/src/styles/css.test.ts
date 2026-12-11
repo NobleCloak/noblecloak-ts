@@ -21,6 +21,36 @@ const fonts = read('src/styles/fonts.css');
 const reactStyles = read('../react/src/styles.css');
 const MAIN = { 'tokens.css': tokens, 'components.css': components };
 
+describe('card tokens', () => {
+  const rootDeclarations = parseRules(tokens)
+    .filter((rule) => rule.selector === '.nc-root' && rule.atRule === '')
+    .map((rule) => rule.body)
+    .join(';');
+  const cardRule = parseRules(components).find((rule) => rule.selector === '.nc-root .nc-card');
+
+  it.each([
+    ['--nc-i-shadow', 'var(--nc-shadow, 0 1px 2px rgb(0 0 0 / 0.06))'],
+    ['--nc-i-card-radius', 'var(--nc-card-radius, var(--nc-i-radius))'],
+    ['--nc-i-card-border', 'var(--nc-card-border, var(--nc-i-border))'],
+  ])('%s is defined under .nc-root and .nc-card reads it', (name, value) => {
+    expect(rootDeclarations.replace(/\s+/g, ' ')).toContain(`${name}: ${value};`);
+    expect(cardRule?.body).toContain(`var(${name})`);
+  });
+
+  it('.nc-card maps each token to its own property', () => {
+    const body = cardRule?.body ?? '';
+    expect(body).toMatch(/border-color:\s*var\(--nc-i-card-border\)/);
+    expect(body).toMatch(/border-radius:\s*var\(--nc-i-card-radius\)/);
+    expect(body).toMatch(/box-shadow:\s*var\(--nc-i-shadow\)/);
+  });
+
+  it('the approval card in @noblecloak/react reads the same three names', () => {
+    const rule = parseRules(reactStyles).find((r) => r.selector === '.nc-root .nc-approval-card');
+    for (const name of ['--nc-i-shadow', '--nc-i-card-radius', '--nc-i-card-border'])
+      expect(rule?.body).toContain(`var(${name})`);
+  });
+});
+
 describe('scope: nothing reaches outside .nc-root', () => {
   it.each(Object.entries(MAIN))('%s: every selector starts at .nc-root', (_, css) => {
     expect(parseRules(css).length).toBeGreaterThan(0);

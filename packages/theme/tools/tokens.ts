@@ -70,6 +70,9 @@ export const TOKEN_MEANINGS: Readonly<Record<string, string>> = {
   '--nc-warning': 'Warning colour (Badge, Alert); the default meets WCAG AA on --nc-bg.',
   '--nc-font-mono': 'Monospace font family (code Input, code and JSON blocks).',
   '--nc-ring': 'Focus ring colour; defaults to --nc-accent.',
+  '--nc-shadow': 'Box shadow of a Card (and of the approval cards built on it).',
+  '--nc-card-radius': 'Corner radius of a Card; defaults to --nc-radius.',
+  '--nc-card-border': 'Border colour of a Card; defaults to --nc-border.',
 };
 
 /** The eight names @noblecloak/react@0.4.2 ships, in its order. */

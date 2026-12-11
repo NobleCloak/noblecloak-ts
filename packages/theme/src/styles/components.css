@@ -393,7 +393,9 @@
 .nc-root .nc-card {
   display: block;
   border-width: 1px;
-  border-radius: var(--nc-i-radius);
+  border-color: var(--nc-i-card-border);
+  border-radius: var(--nc-i-card-radius);
+  box-shadow: var(--nc-i-shadow);
   background: var(--nc-i-surface);
   color: var(--nc-i-fg);
 }

@@ -116,7 +116,7 @@
 
 /*
  * A card is the theme's Card; the module pads it and gives it the theme's card shadow, radius and border colour
- * (`--nc-i-shadow`, `--nc-i-card-radius`, `--nc-i-card-border`; unset, the Card's own look stays).
+ * (`--nc-i-shadow`, `--nc-i-card-radius`, `--nc-i-card-border`, defined in @noblecloak/theme's tokens).
  */
 .nc-root .nc-approval-card {
   padding: 1rem 1.25rem;
