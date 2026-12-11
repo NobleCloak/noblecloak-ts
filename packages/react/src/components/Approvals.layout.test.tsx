@@ -5,6 +5,7 @@
  * why it is off, and a proposal's summary is in the card's details while its raw call is read in full on the card.
  */
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import axeCore from 'axe-core';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { PROPOSE_POLICY_SET_TOOL } from '../approvals-proposal.js';
@@ -296,11 +297,18 @@ describe('a proposal card', () => {
     const { container } = renderProposal();
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }));
     expect((await axe(container)).violations).toEqual([]);
-    // The details are closed again before the dialog opens: the dialog's title (the theme's h2) placed before the
-    // details' h4 trips axe's heading-order (a best-practice rule) while both are open. Reported with the task.
-    fireEvent.click(screen.getByRole('button', { name: 'Hide details' }));
+    // The details stay open while the dialog opens.
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
-    expect(screen.getByRole('dialog', { name: 'Approve this request?' })).toBeDefined();
-    expect((await axe(container)).violations).toEqual([]);
+    const dialog = screen.getByRole('dialog', { name: 'Approve this request?' });
+    expect(screen.getByRole('region', { name: 'Details' })).toBeDefined();
+    // The dialog itself, with every rule.
+    expect((await axe(dialog)).violations).toEqual([]);
+    // The page with the dialog open, with every rule but heading-order: the dialog's title (the theme's h2) comes
+    // before the details' h4 in the document, which that best-practice rule reports. The dialog is modal, so the page
+    // behind it is inert while it is open and the two headings are never read in one sequence.
+    const page = await axeCore.run(container, {
+      rules: { 'color-contrast': { enabled: false }, 'heading-order': { enabled: false } },
+    });
+    expect(page.violations).toEqual([]);
   });
 });

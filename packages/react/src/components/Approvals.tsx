@@ -5,6 +5,7 @@ import { batchBlock, type BatchBlock } from '../approvals-batch.js';
 import type { ApprovalSummary, ApprovalsController } from '../approvals-types.js';
 import { RenderBoundary } from './boundary.js';
 import { CardList } from './card-list.js';
+import { FocusedRequest } from './focused-request.js';
 import { createTranslate } from './labels.js';
 import type { ApprovalsLabelKey, ApprovalsLabels, Translate } from './labels.js';
 import { BatchBar } from './batch.js';
@@ -121,7 +122,8 @@ function ApprovalsBody({
   const othersHeadingId = useId();
   const historyHeadingId = useId();
   const focusedHeadingId = useId();
-  const mineHeadingRef = useRef<HTMLHeadingElement>(null);
+  // The heading of the tab's panel shown (one panel is mounted at a time): where focus goes when nothing nearer stays.
+  const panelHeadingRef = useRef<HTMLHeadingElement>(null);
   const items = useRef(new Map<string, HTMLLIElement>());
   // Seeded from the clock at first render; on a server the first ages can differ from the client's.
   const [now, setNow] = useState(() => Date.now());
@@ -201,12 +203,13 @@ function ApprovalsBody({
     setDecided((current) => new Set(current).add(id));
     // A controller that predates cards showed this card as its open detail, as does a host's deep link: it is closed.
     if (controller.detail?.id === id) controller.closeDetail();
-    // Focus goes to the next card's heading, or to the list's heading after the last one.
+    // Focus goes to the next card's heading, or to the shown panel's heading after the last one, or after the card
+    // above the tabs (which is in no panel).
     const index = mine.findIndex((approval) => approval.id === id);
     const next = index === -1 ? undefined : mine[index + 1];
     const heading =
       next === undefined ? null : items.current.get(next.id)?.querySelector<HTMLElement>('h3');
-    (heading ?? mineHeadingRef.current)?.focus();
+    (heading ?? panelHeadingRef.current)?.focus();
   };
 
   const beforeCard = (approval: ApprovalSummary): ReactNode => {
@@ -249,7 +252,8 @@ function ApprovalsBody({
       label: tabLabel(
         t,
         'tabMine',
-        controller.status === 'ready' ? controller.approvals.length : undefined,
+        // The cards the tab shows: a request decided here has left it before the controller's list catches up.
+        controller.status === 'ready' ? mine.length : undefined,
         controller.truncated
       ),
     },
@@ -284,6 +288,7 @@ function ApprovalsBody({
         now={now}
         heading={t('othersHeading')}
         headingId={othersHeadingId}
+        headingRef={panelHeadingRef}
         emptyKey="othersEmpty"
         loading={status === 'idle' || status === 'loading'}
         loadingKey="othersLoading"
@@ -319,6 +324,7 @@ function ApprovalsBody({
         now={now}
         heading={t('recentHeading')}
         headingId={historyHeadingId}
+        headingRef={panelHeadingRef}
         emptyKey="recentEmpty"
         loading={loading}
         loadingKey="recentLoading"
@@ -349,7 +355,7 @@ function ApprovalsBody({
           now={now}
           heading={t('queueHeading')}
           headingId={mineHeadingId}
-          headingRef={mineHeadingRef}
+          headingRef={panelHeadingRef}
           loading={status === 'idle' || status === 'loading'}
           loadingKey="queueLoading"
           error={controller.error}
@@ -391,8 +397,8 @@ function ApprovalsBody({
     );
   }
 
-  // The approval a host opened by id (`openDetail`, a deep link) that the tab shown does not list: it is shown as a card
-  // of its own above the tab, read like any other card, until it is closed or decided.
+  // The request a host opened by id (`openDetail`, a deep link) that the tab shown does not list: it is shown above the
+  // tab in every state of its read, until it is closed or decided.
   const shown =
     view === 'others'
       ? controller.others?.approvals
@@ -402,31 +408,25 @@ function ApprovalsBody({
   const opened = controller.detail;
   const focused =
     opened !== undefined &&
-    'approval' in opened &&
     !decided.has(opened.id) &&
     !(shown ?? []).some((approval) => approval.id === opened.id)
-      ? opened.approval
+      ? opened
       : undefined;
 
   return (
     <>
       {focused === undefined ? null : (
-        <CardList
-          approvals={[focused]}
-          mode={focused.state === 'pending' ? 'decide' : 'history'}
+        <FocusedRequest
+          detail={focused}
           controller={controller}
           t={t}
           now={now}
-          heading={t('detailHeadingFallback')}
           headingId={focusedHeadingId}
-          loading={false}
-          loadingKey="detailLoading"
-          onRetry={() => {
-            controller.retryDetail();
-          }}
-          retryKey="detailRetryNow"
           onSignIn={signIn}
           onResolved={onResolved}
+          onClosed={() => {
+            panelHeadingRef.current?.focus();
+          }}
         />
       )}
       {tabs.length > 1 ? (

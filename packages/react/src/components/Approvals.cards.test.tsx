@@ -271,6 +271,37 @@ describe('reads in view', () => {
     expect(calledWith(controller, 'releaseCard')).toEqual(['apr_4']);
   });
 
+  it('releases the cards in view when the list unmounts: on a tab switch and when the module goes', async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(4),
+      loadRecent: () => Promise.resolve(),
+      recent: { status: 'ready', approvals: [], more: false, loadingMore: false },
+    });
+    const view = render(<Approvals controller={controller} />);
+    const items = cards().map((card) => card.closest('li') as Element);
+    act(() => {
+      live().fire(items.slice(0, 2), true);
+    });
+    // A card that came and went is released once, when it left.
+    act(() => {
+      live().fire(items.slice(3, 4), true);
+      live().fire(items.slice(3, 4), false);
+    });
+    expect(calledWith(controller, 'releaseCard')).toEqual(['apr_4']);
+    // Waiting for me's list unmounts: the two cards still in view are released, and no other.
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    expect(calledWith(controller, 'releaseCard')).toEqual(['apr_4', 'apr_1', 'apr_2']);
+    // Back on Waiting for me, the new list reads what comes into view, and the module going releases it.
+    await user.click(screen.getByRole('button', { name: /Waiting for me/ }));
+    const again = cards().map((card) => card.closest('li') as Element);
+    act(() => {
+      live().fire(again.slice(2, 3), true);
+    });
+    view.unmount();
+    expect(calledWith(controller, 'releaseCard')).toEqual(['apr_4', 'apr_1', 'apr_2', 'apr_3']);
+  });
+
   it('observes nothing for an older controller, which has no card reads', () => {
     const controller = fakeController({ approvals: queueRows(3) });
     delete controller.readCard;
@@ -398,6 +429,102 @@ describe('a request opened from a link (openDetail) that no tab lists', () => {
     expect(screen.queryByRole('list', { name: 'Request details' })).toBeNull();
   });
 
+  const openOn = (detail: ApprovalDetailState, extra: Partial<ApprovalsController> = {}) => {
+    const controller = fakeController({ approvals: queueRows(1), detail, ...extra });
+    render(<Approvals controller={controller} />);
+    return controller;
+  };
+  const slot = (): HTMLElement => {
+    const heading = screen.getByRole('heading', { level: 2, name: 'Request details' });
+    const parent = heading.parentElement;
+    if (parent === null) throw new Error('the heading has no parent');
+    return parent;
+  };
+
+  it('says it is loading while the read is on its way', () => {
+    openOn(detailStates('apr_link').loading);
+    expect(within(slot()).getByRole('status').textContent).toBe('Loading the request…');
+  });
+
+  it('says a request that is gone is gone, and Close calls closeDetail and focuses the panel', async () => {
+    const user = userEvent.setup();
+    const controller = openOn(detailStates('apr_link').not_found);
+    expect(slot().textContent).toContain('This request is gone, or you can no longer see it.');
+    await user.click(screen.getByRole('button', { name: 'Close this request' }));
+    expect(controller.calls.filter((call) => call.method === 'closeDetail')).toHaveLength(1);
+    expect(document.activeElement).toBe(
+      screen.getByRole('heading', { level: 2, name: 'Approval requests' })
+    );
+  });
+
+  it('says one the person may not see is not theirs to see, with the request id', () => {
+    const forbidden = detailStates('apr_link').forbidden;
+    openOn({
+      ...forbidden,
+      error: { ...forbidden.error, requestId: 'req_42' },
+    });
+    const alert = within(slot()).getByRole('alert');
+    expect(alert.textContent).toContain('You do not have access to this request.');
+    expect(alert.textContent).toContain('req_42');
+  });
+
+  it('says a failed read failed, and Retry calls retryDetail', async () => {
+    const user = userEvent.setup();
+    const controller = openOn(detailStates('apr_link').error);
+    expect(within(slot()).getByRole('alert')).toBeDefined();
+    await user.click(within(slot()).getByRole('button', { name: 'Try again' }));
+    expect(controller.calls.filter((call) => call.method === 'retryDetail')).toHaveLength(1);
+    expect(controller.calls.filter((call) => call.method === 'retryCard')).toEqual([]);
+  });
+
+  it('says an unavailable service is unavailable, with Retry, and a signed-out person gets the sign-in button', async () => {
+    const user = userEvent.setup();
+    const controller = openOn(detailStates('apr_link').unavailable);
+    expect(within(slot()).getByRole('alert').textContent).toBeTruthy();
+    await user.click(within(slot()).getByRole('button', { name: 'Try again' }));
+    expect(controller.calls.filter((call) => call.method === 'retryDetail')).toHaveLength(1);
+    cleanup();
+    const onSignIn = vi.fn();
+    render(
+      <Approvals
+        controller={fakeController({
+          approvals: queueRows(1),
+          detail: detailStates('apr_link').unauthorized,
+        })}
+        onSignIn={onSignIn}
+      />
+    );
+    await user.click(within(slot()).getByRole('button', { name: 'Sign in again' }));
+    expect(onSignIn).toHaveBeenCalledTimes(1);
+  });
+
+  it('can be closed when it is a decided request, which has no decision to make', async () => {
+    const user = userEvent.setup();
+    const controller = openOn(detailStates('apr_link').resolved);
+    expect(within(slot()).queryByRole('button', { name: 'Approve' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Close this request' }));
+    expect(controller.calls.filter((call) => call.method === 'closeDetail')).toHaveLength(1);
+  });
+
+  it('decided while History is shown, moves focus to the History heading', async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(1),
+      details: new Map([['apr_1', detailStates('apr_1').loaded]]),
+      detail: detailStates('apr_link').loaded,
+      loadRecent: () => Promise.resolve(),
+      recent: { status: 'ready', approvals: [], more: false, loadingMore: false },
+    });
+    render(<Approvals controller={controller} />);
+    await user.click(screen.getByRole('button', { name: 'History' }));
+    await user.click(within(slot()).getByRole('button', { name: 'Approve' }));
+    await waitFor(() => {
+      expect(document.activeElement).toBe(
+        screen.getByRole('heading', { level: 2, name: 'Recently decided requests' })
+      );
+    });
+  });
+
   it('is not shown twice when the open request is already on the chosen tab', () => {
     const controller = fakeController({
       approvals: queueRows(1),
@@ -407,6 +534,56 @@ describe('a request opened from a link (openDetail) that no tab lists', () => {
     render(<Approvals controller={controller} />);
     expect(screen.queryByRole('list', { name: 'Request details' })).toBeNull();
     expect(screen.getAllByRole('article')).toHaveLength(1);
+  });
+});
+
+describe('a listed card that shows the open detail because its own read is absent', () => {
+  it('retries the detail, not the card read it does not have', async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(1),
+      detail: detailStates('apr_1').error,
+    });
+    render(<Approvals controller={controller} />);
+    await user.click(within(at(cards(), 0)).getByRole('button', { name: 'Try again' }));
+    expect(controller.calls.filter((call) => call.method === 'retryDetail')).toHaveLength(1);
+    expect(controller.calls.filter((call) => call.method === 'retryCard')).toEqual([]);
+  });
+
+  it("retries the card's own read when it has one", async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(1),
+      details: new Map([['apr_1', detailStates('apr_1').error]]),
+    });
+    render(<Approvals controller={controller} />);
+    await user.click(within(at(cards(), 0)).getByRole('button', { name: 'Try again' }));
+    expect(calledWith(controller, 'retryCard')).toEqual(['apr_1']);
+    expect(controller.calls.filter((call) => call.method === 'retryDetail')).toEqual([]);
+  });
+});
+
+describe('the Waiting for me badge', () => {
+  it('counts the cards shown: one decided here leaves the count before the list catches up', async () => {
+    const user = userEvent.setup();
+    const rows = queueRows(2);
+    render(
+      <Approvals
+        controller={fakeController({
+          approvals: rows,
+          details: new Map(rows.map((row) => [row.id, detailStates(row.id).loaded])),
+          loadRecent: () => Promise.resolve(),
+        })}
+      />
+    );
+    expect(screen.getByRole('button', { name: /Waiting for me/ }).textContent).toBe(
+      'Waiting for me 2'
+    );
+    await user.click(within(at(cards(), 0)).getByRole('button', { name: 'Approve' }));
+    await screen.findByText('Approved. The request has left your queue.');
+    expect(screen.getByRole('button', { name: /Waiting for me/ }).textContent).toBe(
+      'Waiting for me 1'
+    );
   });
 });
 

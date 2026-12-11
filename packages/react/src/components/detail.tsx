@@ -56,7 +56,7 @@ export const FINAL_STATES: ReadonlySet<string> = new Set([
  * the deadline is taken then and the text counts down from it each second, to "Trying again now…" at zero.
  * `since` is the detail object: a fresh one (a new retry) restarts the count.
  */
-function RetryCountdown({
+export function RetryCountdown({
   retryingInMs,
   since,
   t,

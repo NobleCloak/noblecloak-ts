@@ -141,6 +141,8 @@ export const DEFAULT_LABELS = {
   // Detail
   detailHeadingFallback: 'Request details',
   detailClose: 'Close',
+  /** The request a host opened by id (a deep link) that no tab lists, shown above the tabs: closing it calls `closeDetail`. */
+  focusedClose: 'Close this request',
   detailLoading: 'Loading the request…',
   detailRefreshing: 'Updating…',
   detailNotFound: 'This request is gone, or you can no longer see it.',

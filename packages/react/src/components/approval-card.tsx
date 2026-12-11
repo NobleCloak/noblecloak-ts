@@ -108,8 +108,11 @@ export function ApprovalCard({
   const via = requestVia(shown, t);
   const level = shown.side_effect_level;
   const deciding = mode === 'decide';
+  // A retry asks again where the read shown came from: the card's own read, or the open detail it fell back to.
+  const readIsCards =
+    controller.readCard !== undefined && controller.details?.get(row.id) !== undefined;
   const retry = (): void => {
-    if (controller.readCard !== undefined) controller.retryCard?.(row.id);
+    if (readIsCards) controller.retryCard?.(row.id);
     else controller.retryDetail();
   };
 
