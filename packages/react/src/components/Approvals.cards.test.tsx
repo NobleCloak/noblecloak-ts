@@ -537,6 +537,91 @@ describe('a request opened from a link (openDetail) that no tab lists', () => {
   });
 });
 
+describe('the focused card is the open detail (design C.0)', () => {
+  /** Nine fields: more than a card shows, so the card offers "Read full message to approve". */
+  const nine: JsonObject = Object.fromEntries(
+    Array.from({ length: 9 }, (_, i) => [`f${String(i)}`, i])
+  );
+
+  it('"Read full message to approve" makes the card the open detail', async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(2),
+      details: new Map([
+        ['apr_1', detailStates('apr_1').loaded],
+        ['apr_2', detailStates('apr_2', { arguments: nine }).loaded],
+      ]),
+    });
+    render(<Approvals controller={controller} />);
+    await user.click(
+      within(at(cards(), 1)).getByRole('button', { name: 'Read full message to approve' })
+    );
+    expect(calledWith(controller, 'openDetail')).toEqual(['apr_2']);
+  });
+
+  it('"Show details" makes the card the open detail; hiding them does not', async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(2),
+      details: new Map([
+        ['apr_1', detailStates('apr_1').loaded],
+        ['apr_2', detailStates('apr_2').loaded],
+      ]),
+    });
+    render(<Approvals controller={controller} />);
+    const second = at(cards(), 1);
+    await user.click(within(second).getByRole('button', { name: 'Show details' }));
+    await user.click(within(second).getByRole('button', { name: 'Hide details' }));
+    expect(calledWith(controller, 'openDetail')).toEqual(['apr_2']);
+  });
+
+  it('a decision started on a card makes it the open detail before it is sent', async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(1),
+      details: new Map([['apr_1', detailStates('apr_1').loaded]]),
+    });
+    render(<Approvals controller={controller} />);
+    await user.click(within(at(cards(), 0)).getByRole('button', { name: 'Deny' }));
+    const methods = controller.calls.map((call) => call.method);
+    expect(methods.indexOf('openDetail')).toBeGreaterThanOrEqual(0);
+    expect(methods.indexOf('openDetail')).toBeLessThan(methods.indexOf('deny'));
+  });
+
+  it('the card that already is the open detail is not opened again', async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(1),
+      details: new Map([['apr_1', detailStates('apr_1').loaded]]),
+      detail: detailStates('apr_1').loaded,
+    });
+    render(<Approvals controller={controller} />);
+    await user.click(within(at(cards(), 0)).getByRole('button', { name: 'Show details' }));
+    expect(calledWith(controller, 'openDetail')).toEqual([]);
+  });
+
+  it('a listed card that is the open detail offers Close, which calls closeDetail and keeps the card', async () => {
+    const user = userEvent.setup();
+    const controller = fakeController({
+      approvals: queueRows(2),
+      details: new Map([
+        ['apr_1', detailStates('apr_1').loaded],
+        ['apr_2', detailStates('apr_2').loaded],
+      ]),
+      detail: detailStates('apr_2').loaded,
+    });
+    render(<Approvals controller={controller} />);
+    expect(within(at(cards(), 0)).queryByRole('button', { name: 'Close this request' })).toBeNull();
+    const second = at(cards(), 1);
+    await user.click(within(second).getByRole('button', { name: 'Close this request' }));
+    expect(controller.calls.filter((call) => call.method === 'closeDetail')).toHaveLength(1);
+    expect(second.isConnected).toBe(true);
+    expect(document.activeElement).toBe(within(second).getByRole('heading', { level: 3 }));
+    // One Close: the card is in the list, so no focused request is shown above the tabs.
+    expect(screen.getAllByRole('button', { name: 'Close this request' })).toHaveLength(1);
+  });
+});
+
 describe('a listed card that shows the open detail because its own read is absent', () => {
   it('retries the detail, not the card read it does not have', async () => {
     const user = userEvent.setup();

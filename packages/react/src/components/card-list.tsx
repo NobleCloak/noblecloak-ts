@@ -59,6 +59,11 @@ export interface CardListProps {
   readonly itemRef?: (id: string, element: HTMLLIElement | null) => void;
   /** Rendered in a card's list item before the card (the checkbox of "Approve selected"). */
   readonly before?: (approval: ApprovalSummary) => ReactNode;
+  /**
+   * Given, the focused card (the controller's open detail) offers Close, which calls this. A list that has a Close of
+   * its own beside it (the focused request above the tabs) leaves it out.
+   */
+  readonly onCloseFocused?: () => void;
 }
 
 /**
@@ -150,9 +155,16 @@ export function CardList({
   onResolved,
   itemRef,
   before,
+  onCloseFocused,
 }: CardListProps) {
   const { Button } = useNc();
   const observe = useReadsInView(controller, approvals);
+  // A card expanded, its details shown or a decision started on it becomes the focused card: the controller's open
+  // detail, which `ActAsMyself` and hosts read. The card already focused is not opened again (that would read it again).
+  const focusedId = controller.detail?.id;
+  const focus = (id: string): void => {
+    if (focusedId !== id) controller.openDetail(id);
+  };
   return (
     <div className="nc-card-list">
       <h2 id={headingId} ref={headingRef} tabIndex={-1}>
@@ -197,8 +209,12 @@ export function CardList({
                   t={t}
                   now={now}
                   mode={mode}
+                  onFocus={focus}
                   onSignIn={onSignIn}
                   {...(onResolved === undefined ? {} : { onResolved })}
+                  {...(onCloseFocused === undefined || focusedId !== approval.id
+                    ? {}
+                    : { onClose: onCloseFocused })}
                 />
               </RenderBoundary>
             </li>

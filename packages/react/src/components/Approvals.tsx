@@ -176,6 +176,11 @@ function ApprovalsBody({
     else items.current.set(id, element);
   }, []);
 
+  // The focused card in a tab's list offers Close, which ends the open detail; the card stays in its list.
+  const closeFocused = (): void => {
+    controller.closeDetail();
+  };
+
   const signIn =
     onSignIn ??
     (() => {
@@ -201,8 +206,9 @@ function ApprovalsBody({
     if (!mounted.current) return;
     setMessage(t(decision === 'approved' ? 'resultApproved' : 'resultDenied'));
     setDecided((current) => new Set(current).add(id));
-    // A controller that predates cards showed this card as its open detail, as does a host's deep link: it is closed.
-    if (controller.detail?.id === id) controller.closeDetail();
+    // The decided card was the open detail (a decision makes its card the focused one, as does a host's deep link):
+    // it is closed. Read through the ref, since the decision started from an older render.
+    if (latest.current.detail?.id === id) latest.current.closeDetail();
     // Focus goes to the next card's heading, or to the shown panel's heading after the last one, or after the card
     // above the tabs (which is in no panel).
     const index = mine.findIndex((approval) => approval.id === id);
@@ -310,6 +316,7 @@ function ApprovalsBody({
               }
         }
         onSignIn={signIn}
+        onCloseFocused={closeFocused}
       />
     );
   } else if (view === 'history') {
@@ -341,6 +348,7 @@ function ApprovalsBody({
           void controller.loadMoreRecent?.();
         }}
         onSignIn={signIn}
+        onCloseFocused={closeFocused}
       />
     );
   } else {
@@ -379,6 +387,7 @@ function ApprovalsBody({
           onResolved={onResolved}
           itemRef={itemRef}
           before={beforeCard}
+          onCloseFocused={closeFocused}
         />
         <BatchBar
           controller={controller}

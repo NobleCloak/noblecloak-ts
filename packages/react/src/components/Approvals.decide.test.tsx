@@ -95,8 +95,13 @@ describe('deciding', () => {
     const second = at(cards, 1);
     await user.click(within(first).getByRole('button', { name: 'Approve' }));
     await screen.findByText('Approved. The request has left your queue.');
-    // No detail was open, so none is closed.
-    expect(host.calls.filter((call) => call.method === 'closeDetail')).toEqual([]);
+    // The decision made the card the focused one; decided, that detail is closed.
+    expect(
+      host.calls.filter((call) => call.method === 'openDetail' || call.method === 'closeDetail')
+    ).toEqual([
+      { method: 'openDetail', args: ['apr_1'] },
+      { method: 'closeDetail', args: [] },
+    ]);
     expect(first.isConnected).toBe(false);
     expect(document.activeElement).toBe(within(second).getByRole('heading', { level: 3 }));
   });
@@ -160,7 +165,7 @@ describe('deciding', () => {
     host.unmount();
     release({ ok: true, approval: approvalSummary({ state: 'approved' }) });
     await Promise.resolve();
-    expect(host.calls.map((call) => call.method)).toEqual(['readCard', 'approve']);
+    expect(host.calls.map((call) => call.method)).toEqual(['readCard', 'openDetail', 'approve']);
   });
 });
 

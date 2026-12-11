@@ -268,7 +268,13 @@ describe('T33: no arguments remain in the DOM once the card is gone', () => {
     const host = renderHost({ approvals: queueRows(1), detailFor: marked });
     expect(document.body.textContent).toContain(MARKER);
     await user.click(screen.getByRole('button', { name: 'Approve' }));
-    expect(host.calls.map((call) => call.method)).toEqual(['readCard', 'approve']);
+    // The decision makes the card the focused one (`openDetail`), and closes it once decided.
+    expect(host.calls.map((call) => call.method)).toEqual([
+      'readCard',
+      'openDetail',
+      'approve',
+      'closeDetail',
+    ]);
     expect(document.body.textContent).toContain('Approved. The request has left your queue.');
     expect(document.body.textContent).not.toContain(MARKER);
   });

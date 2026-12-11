@@ -1,4 +1,4 @@
-import { useId, useMemo, useState } from 'react';
+import { useId, useMemo, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import type {
@@ -34,8 +34,13 @@ export interface ApprovalCardProps {
   readonly t: Translate;
   readonly now: number;
   readonly mode: ApprovalCardMode;
-  /** Called with the id when the person opens the card's full call, so the host can treat it as the focused card. */
+  /**
+   * Called with the id when the person opens the card's full call, shows its details or starts a decision on it, so the
+   * list can make it the focused card. Without it, a controller that predates cards is asked `openDetail` directly.
+   */
   readonly onFocus?: (id: string) => void;
+  /** Given, the card offers Close (it is the focused card), which calls this. */
+  readonly onClose?: () => void;
   readonly onSignIn?: () => void;
   readonly onResolved?: (id: string, decision: 'approved' | 'denied') => void;
 }
@@ -74,11 +79,16 @@ export function ApprovalCard({
   now,
   mode,
   onFocus,
+  onClose,
   onSignIn = noop,
   onResolved = noop,
 }: ApprovalCardProps) {
   const { Alert, Button, Card } = useNc();
   const headingId = useId();
+  const headingRef = useRef<HTMLHeadingElement>(null);
+  const focus = (): void => {
+    onFocus?.(row.id);
+  };
   const [reason, setReason] = useState('');
   const [expanded, setExpanded] = useState(false);
   const [showAll, setShowAll] = useState(false);
@@ -141,8 +151,8 @@ export function ApprovalCard({
             type="button"
             variant="secondary"
             onClick={() => {
-              controller.openDetail(row.id);
-              onFocus?.(row.id);
+              if (onFocus === undefined) controller.openDetail(row.id);
+              else onFocus(row.id);
             }}
           >
             {t('cardShowDetails')}
@@ -226,7 +236,7 @@ export function ApprovalCard({
             expanded={expanded}
             onExpand={() => {
               setExpanded(true);
-              onFocus?.(row.id);
+              focus();
             }}
             showAll={showAll}
             onShowAll={() => {
@@ -254,6 +264,7 @@ export function ApprovalCard({
               onReasonChange={setReason}
               onSignIn={onSignIn}
               onResolved={onResolved}
+              onStart={focus}
             />
           ) : null}
           {proposal?.status === 'unreadable' ? (
@@ -262,7 +273,7 @@ export function ApprovalCard({
               <p>{t('proposalUnreadable')}</p>
             </Alert>
           ) : null}
-          <CardDetails approval={read.approval} t={t} now={now}>
+          <CardDetails approval={read.approval} t={t} now={now} onShow={focus}>
             {proposal?.status !== 'ok' ? null : proposalWhole ? (
               <ProposalSection proposal={proposal.proposal} t={t} />
             ) : (
@@ -279,7 +290,7 @@ export function ApprovalCard({
   return (
     <Card className="nc-approval-card" role="article" aria-labelledby={headingId}>
       {/* Focus target: after a decision, `Approvals` moves focus to the next card's heading. */}
-      <h3 id={headingId} tabIndex={-1}>
+      <h3 id={headingId} ref={headingRef} tabIndex={-1}>
         <bdi>{title}</bdi>
       </h3>
       {/* The whole reference, so two tools that read alike (`issue_refund`, `issue-refund`) are told apart on the card
@@ -306,6 +317,19 @@ export function ApprovalCard({
         </p>
       ) : null}
       {body}
+      {onClose === undefined ? null : (
+        <Button
+          type="button"
+          variant="secondary"
+          onClick={() => {
+            onClose();
+            // The button leaves with the focus: the card's heading takes it.
+            headingRef.current?.focus();
+          }}
+        >
+          {t('focusedClose')}
+        </Button>
+      )}
     </Card>
   );
 }

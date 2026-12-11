@@ -70,6 +70,8 @@ export interface CardDetailsProps {
   readonly approval: ApprovalSummary;
   readonly t: Translate;
   readonly now: number;
+  /** Called when the person opens the details (not when they hide them). */
+  readonly onShow?: () => void;
   /** Shown at the end of the opened details: the raw approval. */
   readonly children?: ReactNode;
 }
@@ -80,7 +82,7 @@ export interface CardDetailsProps {
  * ("Someone" when unnamed), the policy is "A policy (version N)". Opening it moves focus to its heading; closing
  * it returns focus to the toggle.
  */
-export function CardDetails({ approval, t, now, children }: CardDetailsProps) {
+export function CardDetails({ approval, t, now, onShow, children }: CardDetailsProps) {
   const { Button } = useNc();
   const [open, setOpen] = useState(false);
   const headingId = useId();
@@ -110,6 +112,7 @@ export function CardDetails({ approval, t, now, children }: CardDetailsProps) {
         aria-controls={regionId}
         onClick={() => {
           acted.current = true;
+          if (!open) onShow?.();
           setOpen(!open);
         }}
       >

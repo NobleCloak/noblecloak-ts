@@ -70,7 +70,8 @@ describe('who is named on a request', () => {
     const raw = card.querySelector('.nc-raw')?.textContent ?? '';
     expect(raw).toContain('Ada Lovelace (user_ada)');
     expect(raw).toContain('Ledger agent (agent_ledger)');
-    expect(host.calls.map((c) => c.method)).toEqual(['readCard']);
+    // Showing the details makes the card the focused one.
+    expect(host.calls.map((c) => c.method)).toEqual(['readCard', 'openDetail']);
   });
 
   it('shows a name that repeats its id once, and a name the service did not send as the id', () => {
