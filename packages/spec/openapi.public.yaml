@@ -579,8 +579,10 @@ paths:
         body. `actor.run_id` names an `external` run the caller owns and selects its scope; without it the
         principal scope applies. `continuation` is stored if and only if the decision is `step_up`; one
         continuation per obligation, so a different one for the same open identity is 409
-        `continuation_conflict` and an identical one (the same JSON value; member order does not matter) is the idempotent retry. `expect_approval_id` is a
-        hint only: this route never consumes.
+        `continuation_conflict` and an identical one (the same JSON value; member order does not matter) is the idempotent retry. Rev 20, where the
+        feature `continuations.conflict_approval_id` is listed: a `continuation_conflict` with the open obligation carries `approval_id`, the open
+        approval whose continuation differs, when the caller may read it (see Who sees an approval), and the stored continuation stays as it was (see
+        `ConflictContinuation`). `expect_approval_id` is a hint only: this route never consumes.
 
         A deployment that does not advertise `approvals` (see `GET /v1/capabilities`) has nowhere to keep a
         continuation and opens no obligation. It answers 422 `continuation_unsupported` if, and only if,
@@ -661,6 +663,15 @@ paths:
         rejected-duplicate rule (see Terminal states free the identity). The `continuation` rule of `/v1/decisions`
         applies to each element: on a deployment that does not advertise `approvals`, one element that is
         `step_up` and carries a `continuation` refuses the whole batch with 422 `continuation_unsupported`.
+        Rev 20: a batch whose elements that would step up offer different continuations for one identity (the
+        same principal or run scope, tool and arguments) is refused whole as well, with 409 `continuation_conflict`,
+        before any element is decided. Nothing is stored, so that 409 carries no `approval_id`. A batch element
+        that conflicts with an open obligation already stored refuses the batch whole as well, with the 409 of
+        `/v1/decisions`, which names that obligation's approval where the feature `continuations.conflict_approval_id`
+        is listed. That check also runs before any element is decided, so a batch refused for a continuation conflict stores nothing: no earlier
+        element has opened an approval. An element is checked against the earlier elements of the batch first: one
+        that disagrees with an earlier element is refused without an `approval_id`, even if it would also conflict
+        with a stored obligation.
 
         At most 100 requests: a body above that is a schema violation (400 `invalid_request`). A deployment
         may accept fewer and says so in `limits.decisions_batch_max_items` on `GET /v1/capabilities`; a
@@ -4049,7 +4060,16 @@ components:
             $ref: "#/components/schemas/Problem"
     ConflictContinuation:
       description: |
-        The open obligation already has a different continuation.
+        The open obligation already has a different continuation. Rev 20, where the feature `continuations.conflict_approval_id` is listed:
+        the problem carries `approval_id`, the open approval whose continuation differs, when the caller may read it under Who sees an
+        approval. The member is absent for a conflict between two elements of one batch (nothing is stored) and when the
+        conflicting obligation is no longer found. Status, problem type and what is stored are unchanged: the stored
+        continuation stays the approval's continuation and is not replaced. A client that wants that approval reads its
+        Resumption and consumes it as for any approval; it checks first that the approval is the one it means (the
+        `tool_ref` and `action_digest` of the Resumption, and, for a client that matches approvals to sessions, the
+        correlation of the stored continuation), because the identity is scoped to the principal, or to the run `actor.run_id` selects, never to a session, so the
+        approval may have been opened by another session of the same principal. The server never reads the correlation.
+        A deployment that does not list the feature never sets the member, and the conflict is a refusal, as before rev 20.
       x-noblecloak-problem-types:
         - continuation_conflict
       content:
@@ -4058,7 +4078,7 @@ components:
             $ref: "#/components/schemas/Problem"
     ConflictCreateApproval:
       description: |
-        The open obligation already has a different continuation, or an identical call was rejected within the window of the duplicate-requests policy (`rejected_duplicate`, with `rejected_approval_id`).
+        The open obligation already has a different continuation (`continuation_conflict`; rev 20, with `approval_id` under the feature `continuations.conflict_approval_id`, as for `ConflictContinuation`), or an identical call was rejected within the window of the duplicate-requests policy (`rejected_duplicate`, with `rejected_approval_id`).
       x-noblecloak-problem-types:
         - continuation_conflict
         - rejected_duplicate
@@ -4315,6 +4335,11 @@ components:
           minLength: 1
           description: |
             Only on `rejected_duplicate`: the most recent rejected approval, within the window, whose identity the request repeats, readable under the rules of Who sees an approval.
+        approval_id:
+          type: string
+          minLength: 1
+          description: |
+            Rev 20, only on `continuation_conflict`, and only where the deployment lists the feature `continuations.conflict_approval_id`: the open approval whose continuation differs from the one offered, present only when the caller can read that approval under the rules of Who sees an approval. Absent for a conflict between two elements of one batch, where nothing is stored, and when the conflicting obligation is no longer found. The stored continuation is not replaced.
         connection_id:
           type: string
           minLength: 1
@@ -7348,7 +7373,7 @@ components:
           items:
             type: string
           description: |
-            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. An edge deployment omits the hosted-only features and the families that are hosted-only.
+            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. An edge deployment omits the hosted-only features and the families that are hosted-only.
         authzen_configuration:
           type: string
           format: uri

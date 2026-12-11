@@ -58,13 +58,19 @@ function problemOf(status: number, error: unknown): Problem {
     isObject(error) && typeof error.rejected_approval_id === 'string'
       ? error.rejected_approval_id
       : undefined;
+  const code = type.slice(type.lastIndexOf('/') + 1);
+  const approvalId =
+    code === 'continuation_conflict' && isObject(error) && typeof error.approval_id === 'string'
+      ? error.approval_id
+      : undefined;
   return {
     status,
-    code: type.slice(type.lastIndexOf('/') + 1),
+    code,
     ...(detail === undefined ? {} : { detail }),
     ...(reason === undefined ? {} : { reason }),
     ...(refusalCode === undefined ? {} : { refusalCode }),
     ...(rejectedApprovalId === undefined ? {} : { rejectedApprovalId }),
+    ...(approvalId === undefined ? {} : { approvalId }),
   };
 }
 

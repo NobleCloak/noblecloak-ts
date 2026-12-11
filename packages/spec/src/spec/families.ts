@@ -55,6 +55,8 @@ export const FEATURES = [
   'approvals.requirements',
   // Rev 19: a requirement met by N distinct approvers (`approvals_needed`).
   'approvals.quorum',
+  // Rev 20: a `continuation_conflict` names the open approval whose continuation differs (`approval_id`).
+  'continuations.conflict_approval_id',
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

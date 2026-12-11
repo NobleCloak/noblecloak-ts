@@ -752,7 +752,7 @@ annotation and reports it lossy.
 
 ## Versioning
 
-This version implements **contract revision 19**, released as `contract-v1-rev19`; the CHANGELOG head names it. Rev 19 adds the
+This version implements **contract revision 20**, released as `contract-v1-rev20`; the CHANGELOG head names it. Rev 20 adds one optional member, `Problem.approval_id` (on a 409 `continuation_conflict` with a stored obligation, the open approval whose continuation differs, for a caller that may read it), the feature `continuations.conflict_approval_id`, and the rule that a batch whose elements offer different continuations for one identity is refused whole with 409 `continuation_conflict` and no `approval_id`. The mock advertises the feature where it serves approvals (`MockOptions.conflictApprovalId: false` starts it without), and `37-rev20-conflict-approval-id.yaml` has three scenarios gated on it; two breaks (`conflict_approval_id_omitted`, `batch_conflict_not_prescanned`) fail them. Rev 19 adds the
 optional members `ToolInvocationConfig.approvals_needed`, `PolicyRule.approvals_needed` and `ApprovalRequirement.eligible_count`,
 the feature `approvals.quorum`, and lifts "always 1" from `ApprovalRequirement.needed`: a reader that assumed 1 meets a
 larger count only from a deployment that lists the feature. Rev 18 adds a

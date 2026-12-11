@@ -1,0 +1,216 @@
+# Contract revision 20: a continuation_conflict with an open obligation names its approval (`approval_id`, under the
+# feature continuations.conflict_approval_id). The retry mode of the Claude Agent SDK connector sends a new
+# tool_use_id with every call of the same action, so its decision meets the open approval with a different
+# continuation. Each scenario declares serves_kind: claude_agent_sdk and serves_delivery: pull, since it sends that
+# continuation, and registers its own organisation-owned tool, so that its identity meets no other scenario's.
+# A caller that cannot read the conflicting approval gets no member (Who sees an approval). This file has no scenario for
+# it: an identity is scoped to the caller's own principal or run, so a deployment that scopes identity that way never
+# lets a conflict reach an approval its caller cannot read, and a scenario would have no caller to play.
+- id: rev20-conflict-names-the-open-approval-and-it-is-redeemed
+  title: A decision whose continuation differs only in tool_use_id is 409 continuation_conflict naming the open approval, the stored continuation is unchanged, and after approval its Resumption verifies and consume succeeds once
+  tags: [both, lifecycle]
+  needs: [approver]
+  requires: [approvals, records.chain]
+  features: [continuations.conflict_approval_id]
+  serves_kind: claude_agent_sdk
+  serves_delivery: pull
+  steps:
+    - name: register the external tool
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r20a:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the first call opens an approval with a retry continuation
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r20a:${uniq}', arguments: { to: 'a@example.com' } }
+          continuation:
+            kind: claude_agent_sdk
+            delivery: pull
+            correlation: { session_id: 'sess-${uniq}', tool_use_id: 'toolu-1-${uniq}', mode: retry }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.approval.created, equals: true }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - name: the retried call has a new tool_use_id, so its continuation differs, and the conflict names the open approval
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r20a:${uniq}', arguments: { to: 'a@example.com' } }
+          continuation:
+            kind: claude_agent_sdk
+            delivery: pull
+            correlation: { session_id: 'sess-${uniq}', tool_use_id: 'toolu-2-${uniq}', mode: retry }
+      expect:
+        status: 409
+        problem: continuation_conflict
+        body:
+          - { path: approval_id, equals: '${approval_id}' }
+    - name: the stored continuation is still the first one
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.continuation.correlation.tool_use_id, equals: 'toolu-1-${uniq}' }
+    - name: the approver approves it
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - name: the Resumption of the named approval matches the call and carries the first continuation
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}/resumption' }
+      expect:
+        status: 200
+        body:
+          - { path: data.action_digest, equals: '${digest}' }
+          - { path: data.continuation.correlation.tool_use_id, equals: 'toolu-1-${uniq}' }
+          - { path: data.resume_token, exists: true }
+      save: { token: data.resume_token }
+    - name: consume succeeds
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:r20a:${uniq}', arguments: { to: 'a@example.com' } }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: consumed }
+    - name: and only once
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:r20a:${uniq}', arguments: { to: 'a@example.com' } }
+      expect: { status: 409 }
+- id: rev20-create-approval-conflict-names-the-open-approval
+  title: POST /v1/approvals with a continuation that differs from the open approval's is 409 continuation_conflict naming it
+  tags: [both, negative]
+  requires: approvals
+  features: [continuations.conflict_approval_id]
+  serves_kind: claude_agent_sdk
+  serves_delivery: pull
+  steps:
+    - name: register the external tool
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r20b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: an approval is opened with a retry continuation
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r20b:${uniq}', arguments: { n: 1 } }
+          continuation:
+            kind: claude_agent_sdk
+            delivery: pull
+            correlation: { session_id: 'sess-${uniq}', tool_use_id: 'toolu-1-${uniq}', mode: retry }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the same call with another tool_use_id is a conflict that names it
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r20b:${uniq}', arguments: { n: 1 } }
+          continuation:
+            kind: claude_agent_sdk
+            delivery: pull
+            correlation: { session_id: 'sess-${uniq}', tool_use_id: 'toolu-2-${uniq}', mode: retry }
+      expect:
+        status: 409
+        problem: continuation_conflict
+        body:
+          - { path: approval_id, equals: '${approval_id}' }
+- id: rev20-in-batch-conflict-names-no-approval
+  title: A batch whose elements offer different continuations for one call is 409 continuation_conflict without approval_id, and nothing is stored
+  tags: [both, negative]
+  requires: approvals
+  features: [continuations.conflict_approval_id]
+  serves_kind: claude_agent_sdk
+  serves_delivery: pull
+  steps:
+    - name: register the external tool
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r20c:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: two elements of one call with different continuations refuse the batch
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions/batch
+        body:
+          requests:
+            - action: { tool_ref: 'ext:r20c:${uniq}', arguments: { n: 1 } }
+              continuation:
+                kind: claude_agent_sdk
+                delivery: pull
+                correlation:
+                  { session_id: 'sess-${uniq}', tool_use_id: 'toolu-1-${uniq}', mode: retry }
+            - action: { tool_ref: 'ext:r20c:${uniq}', arguments: { n: 1 } }
+              continuation:
+                kind: claude_agent_sdk
+                delivery: pull
+                correlation:
+                  { session_id: 'sess-${uniq}', tool_use_id: 'toolu-2-${uniq}', mode: retry }
+      expect:
+        status: 409
+        problem: continuation_conflict
+        body:
+          - { path: approval_id, exists: false }
+    - name: nothing was stored, so the call opens a fresh approval
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r20c:${uniq}', arguments: { n: 1 } }
+          continuation:
+            kind: claude_agent_sdk
+            delivery: pull
+            correlation: { session_id: 'sess-${uniq}', tool_use_id: 'toolu-3-${uniq}', mode: retry }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.approval.created, equals: true }
