@@ -164,6 +164,10 @@ describe('nc-conform arguments', () => {
       'as',
       '--approver-token-without-resolve-scope',
       'nrs',
+      '--service-owner-token',
+      'so',
+      '--owned-service-token',
+      'ows',
     ]);
     expect(target.baseUrl).toBe('https://govern.example.com');
     expect(target.tokens).toEqual({
@@ -180,6 +184,8 @@ describe('nc-conform arguments', () => {
       other_service: 'os',
       approver_surface_token: 'as',
       approver_token_without_resolve_scope: 'nrs',
+      service_owner: 'so',
+      owned_service: 'ows',
     });
   });
 

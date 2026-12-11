@@ -144,11 +144,12 @@ info:
     an approval `id` MUST be unguessable: not sequential and not derivable
     from the action, the scope or any other value a caller can compute. A deployment that issues
     guessable ids lets a service principal probe for the existence of approvals it cannot read. The
-    creating principal alone reads the `continuation` of an approval, in every state; every other reader sees
+    creating principal alone reads the `continuation` of an approval, in every state; every other reader,
+    the owner of a service principal included (rev 21; see Who is named on an approval), sees
     `continuation_kind` and no `continuation`. A wider read for a service principal arrives later as a
     scope, not as a change to this rule. Approvals created by a service principal are therefore readable
-    by that principal only: replacing a revoked principal with a new one orphans the old one's open
-    approvals.
+    by that principal only, among service principals: replacing a revoked principal with a new one orphans the old one's open
+    approvals for the new one. On a deployment that lists `approvals.created_by_owned` (rev 21), the user who created the revoked principal still finds them with `created_by=owned`.
 
     **Approval tags.** Rev 21, on a deployment that lists the feature `approvals.tags`. A tag is a short label
     that routes an approval for display: it matches `^[a-z0-9][a-z0-9_-]{0,39}$`, and there are at most 8 per
@@ -206,7 +207,17 @@ info:
     all). `Approval.on_deny` (rev 9) is the creator's alone too, but unlike `waiting_on` it appears on every
     representation of the approval the creator reads (the single read, a row of the list, a stream
     event), is a snapshot of the matching policy taken when the approval was created, and is absent for
-    every other reader.
+    every other reader. Owner visibility (rev 21): on a deployment that lists the feature
+    `approvals.created_by_owned`, the user who created the service principal that created an approval
+    (its owner) is treated as its creator for `waiting_on`, which it reads in the user-creator shape (the
+    count and up to five named principals), for the arguments rule and for `on_deny`, on every
+    representation where the creator reads them; the service principal itself still reads the count only.
+    The owner is the user principal the deployment recorded as the creator of the service principal, and
+    stays its owner when the service principal is revoked or expires. It is never treated as the creator
+    for `continuation`, which stays the service principal's alone, nor for withdraw, consume or the
+    Resumption, and it resolves the approval only where the deployment's own rule for who resolves makes
+    it eligible. A deployment that does not list the feature treats only the creating principal as the
+    creator.
 
     **Who sees the arguments of an approval.** A tool's `show_arguments_to_approvers` setting is off
     unless set; when it is on, the people who decide an approval of that tool see the call itself, and
@@ -242,7 +253,9 @@ info:
     and never `not_enabled`, `not_sent` or `shown`: such a reader learns nothing of the tool's setting
     or of how the request was made. The creator and a reader eligible to approve are told the first of
     `final`, `not_enabled`, `not_sent`, `shown` that applies, and never `withheld`. The state discloses
-    nothing of the arguments.
+    nothing of the arguments. Rev 21: where the deployment lists `approvals.created_by_owned`, the owner of
+    an approval is treated as its creator for this rule and for `arguments_state` (see Who is named on an
+    approval).
 
     **Who registers tools.** A deployment may allow only some principals to register or change tools, for
     example only an organisation's administrators. Any other principal is answered 403 `forbidden`,
@@ -908,7 +921,9 @@ paths:
         the caller may resolve answers 503 `service_unavailable` with `reason` `eligibility_lookup`. A user principal sees every approval of
         its organisation; a service principal sees only the approvals it created, with or without
         `created_by=me` (see Who sees an approval). Each row carries `continuation` only when the caller
-        created it. Rev 21: `tag` filters to the approvals carrying any of the tags named (see Approval tags).
+        created it. Rev 21: `tag` filters to the approvals carrying any of the tags named (see Approval tags),
+        and `created_by=owned` to those the caller created and those of the service principals it created,
+        where `approvals.created_by_owned` is listed (see the parameter).
       x-noblecloak-deployment: both
       parameters:
         - $ref: "#/components/parameters/ApprovalStateSet"
@@ -1312,7 +1327,9 @@ paths:
         when the caller created the approval. A deployment that cannot determine eligibility when the
         stream opens with `approver=me` answers 503 `service_unavailable` with `reason`
         `eligibility_lookup` and opens no stream. Rev 21: `tag` delivers only events whose approval carries
-        any of the tags named (see Approval tags).
+        any of the tags named (see Approval tags), and `created_by=owned` only those of approvals the caller
+        created or that a service principal it created opened, where `approvals.created_by_owned` is listed (see
+        the parameter).
       x-noblecloak-deployment: both
       parameters:
         - $ref: "#/components/parameters/CreatedBy"
@@ -3820,11 +3837,12 @@ components:
       in: query
       required: false
       description: |
-        `me` returns only the approvals whose creating principal is the caller. Any other value is 400 `invalid_request`.
+        `me` returns only the approvals whose creating principal is the caller. Rev 21, on a deployment that lists the feature `approvals.created_by_owned`: `owned` returns the caller's own approvals and those created by a service principal whose creator is the caller, a revoked or expired service principal included. Only a user principal may ask for `owned`: a service or agent principal gets 400 `invalid_request`. A deployment that does not list the feature answers `owned` 400 `invalid_request`, as it answers any value other than `me`. Any other value is 400 `invalid_request`. It combines with the other filters as AND, on the list and on the stream alike.
       schema:
         type: string
         enum:
           - me
+          - owned
     Limit:
       name: limit
       in: query
@@ -4918,7 +4936,7 @@ components:
           required:
             - count
           description: |
-            Who a pending approval waits on, to the principal that created it and to no one else, on `GET /v1/approvals/{id}` only: never a row of `GET /v1/approvals` or an event of the stream. `count` is the number of principals eligible to resolve the approval that the deployment knows of at the time of the read; it may be zero, may change between reads, and is not a promise that any of them has been notified. `principals` is at most five of them. Rev 16: on an approval that carries `requirements`, the principals counted are those eligible for at least one unmet requirement, never the creator. Absent on an approval that is not pending and for every other reader, and absent when the deployment cannot determine who is eligible (the read is still 200, never an error on that account). For a service-principal creator `principals` is omitted and only the count is given.
+            Who a pending approval waits on, to the principal that created it and to no one else, on `GET /v1/approvals/{id}` only: never a row of `GET /v1/approvals` or an event of the stream. `count` is the number of principals eligible to resolve the approval that the deployment knows of at the time of the read; it may be zero, may change between reads, and is not a promise that any of them has been notified. `principals` is at most five of them. Rev 16: on an approval that carries `requirements`, the principals counted are those eligible for at least one unmet requirement, never the creator. Absent on an approval that is not pending and for every other reader, and absent when the deployment cannot determine who is eligible (the read is still 200, never an error on that account). For a service-principal creator `principals` is omitted and only the count is given. Rev 21: where `approvals.created_by_owned` is listed, the owner of an approval created by a service principal reads it as the creator, with `principals` (the user-creator shape), while the service principal still reads the count only (see Who is named on an approval).
           properties:
             count:
               type: integer
@@ -4934,7 +4952,7 @@ components:
             - resume
             - halt
           description: |
-            What the requester's run does when the approval is denied, as the policy that matched stated it when the approval was created (rev 9): a snapshot of that policy's `on_deny`, so a later edit of the policy does not change an approval that already exists. It is the creator's alone, on every representation of the approval that the creator reads, and absent for every other reader. It is absent when no named policy matched (`policy` is absent), when the matching policy states none, and when the matching policy's mode is not `ask` or `escalate`, where `ToolInvocationConfig` makes `on_deny` illegal. A deployment that does not implement `on_deny` on its policies omits it from every approval, and a client then treats what a deny does as not stated, never as `resume` or `halt`.
+            What the requester's run does when the approval is denied, as the policy that matched stated it when the approval was created (rev 9): a snapshot of that policy's `on_deny`, so a later edit of the policy does not change an approval that already exists. It is the creator's alone, on every representation of the approval that the creator reads, and absent for every other reader. Rev 21: where `approvals.created_by_owned` is listed, the owner of an approval created by a service principal reads it too, on the same representations (see Who is named on an approval). It is absent when no named policy matched (`policy` is absent), when the matching policy states none, and when the matching policy's mode is not `ask` or `escalate`, where `ToolInvocationConfig` makes `on_deny` illegal. A deployment that does not implement `on_deny` on its policies omits it from every approval, and a client then treats what a deny does as not stated, never as `resume` or `halt`.
         prior_rejections:
           type: object
           required:
@@ -7453,7 +7471,7 @@ components:
           items:
             type: string
           description: |
-            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. An edge deployment omits the hosted-only features and the families that are hosted-only.
+            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. Rev 21: `approvals.created_by_owned` says the deployment takes `created_by=owned` on the list and the stream (the caller's own approvals and those of the service principals it created, revoked or expired ones included; a user principal only) and treats the user who created a service principal as the creator of that principal's approvals for `waiting_on`, the arguments rule and `on_deny`, never for `continuation` (see Who is named on an approval). A deployment that does not list it answers `created_by=owned` 400 `invalid_request` and treats only the creating principal as the creator. An edge deployment omits the hosted-only features and the families that are hosted-only.
         authzen_configuration:
           type: string
           format: uri

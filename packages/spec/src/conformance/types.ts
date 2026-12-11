@@ -169,6 +169,8 @@ export type Alias =
   | 'dpop_bound'
   | 'no_org'
   | 'no_scope'
+  | 'service_owner'
+  | 'owned_service'
   | 'none';
 
 /** One predicate over the JSON body of a response. `path` is dotted: `data.approval.id`, `data.items.0`. */
@@ -409,6 +411,11 @@ export interface ControlStep {
     readonly consent?: { readonly authorization_url: string; readonly deny?: boolean };
     /** Rev 12: marks a webhook `disabled`, as 72 hours of failed deliveries would. */
     readonly disable_webhook?: string;
+    /**
+     * Rev 21: revokes the service principal with this id until the scenario ends: its token is refused, and its
+     * approvals stay its owner's. Only the mock offers it: a scenario that uses it is skipped elsewhere.
+     */
+    readonly revoke_service_principal?: string;
     /**
      * Rev 12: answers the deliveries the mock has queued for a webhook, oldest first, each signed. The engine checks
      * each against `WebhookDelivery`. The mock never sends them anywhere. `url` is the URL the deployment returned as

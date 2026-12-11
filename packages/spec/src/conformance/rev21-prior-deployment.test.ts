@@ -65,3 +65,43 @@ describe('the rev 21 approval-tags scenarios', () => {
       expect(result, result.id).toMatchObject({ outcome: 'skipped', skipKind: 'capability' });
   });
 });
+
+const OWNED = loadScenarios()
+  .filter(
+    (s) => s.id.startsWith('rev21-') && (s.features ?? []).includes('approvals.created_by_owned')
+  )
+  .map((s) => s.id);
+
+describe('the rev 21 owned-approvals scenarios', () => {
+  it('are the five of scenario 39, and each needs the feature approvals.created_by_owned', () => {
+    expect(OWNED).toEqual([
+      'rev21-owned-lists-own-and-owned-service-approvals',
+      'rev21-owned-includes-revoked-service-principals',
+      'rev21-owned-refused-for-a-service-principal',
+      'rev21-owner-reads-as-creator-but-not-continuation',
+      'rev21-owned-stream-matches-list',
+    ]);
+  });
+
+  it('pass on a hosted and on an edge deployment that serve the feature', async () => {
+    for (const deployment of ['hosted', 'edge'] as const) {
+      const run = await runAgainstMock({ deployment, spec: loadCommittedDocument(), only: OWNED });
+      expect(
+        run.results.map((r) => [r.id, r.outcome, r.failures]),
+        deployment
+      ).toEqual(OWNED.map((id) => [id, 'passed', []]));
+    }
+  });
+
+  it('are capability skips, and never failures, on a deployment that does not list the feature', async () => {
+    const run = await runAgainstMock({
+      deployment: 'hosted',
+      spec: loadCommittedDocument(),
+      only: OWNED,
+      restrictions: { owned: false },
+    });
+    expect(run.results).toHaveLength(OWNED.length);
+    for (const result of run.results)
+      expect(result, result.id).toMatchObject({ outcome: 'skipped', skipKind: 'capability' });
+  });
+});

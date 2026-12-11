@@ -173,3 +173,90 @@ describe('the Approval tags text (rev 21)', () => {
     expect(text).toContain('Rev 21: a join also adds its caller tags');
   });
 });
+
+describe('created_by=owned (rev 21)', () => {
+  const createdBy = obj(parameters.CreatedBy, 'CreatedBy');
+
+  it('takes me and owned', () => {
+    expect(obj(createdBy.schema, 'CreatedBy.schema').enum).toEqual(['me', 'owned']);
+  });
+
+  it('says what owned returns, who may ask, and what a deployment without the feature does', () => {
+    const text = flat(createdBy.description);
+    expect(text).toContain(
+      "`owned` returns the caller's own approvals and those created by a service principal whose creator is the caller, a revoked or expired service principal included"
+    );
+    expect(text).toContain(
+      'Only a user principal may ask for `owned`: a service or agent principal gets 400 `invalid_request`'
+    );
+    expect(text).toContain('`approvals.created_by_owned`');
+    expect(text).toContain(
+      'A deployment that does not list the feature answers `owned` 400 `invalid_request`'
+    );
+  });
+
+  it('is the parameter of the list and of the stream', () => {
+    for (const path of ['/v1/approvals', '/v1/approvals/stream'] as const)
+      expect(
+        parametersOf(paths[path]?.get).map((p) => p.name),
+        path
+      ).toContain('created_by');
+  });
+});
+
+describe('the feature approvals.created_by_owned (rev 21)', () => {
+  it('is a feature a scenario may require', () => {
+    expect(FEATURES).toContain('approvals.created_by_owned');
+  });
+
+  it('is named in Capabilities.features, with what a deployment without it does', () => {
+    const text = flat(propertiesOf('Capabilities').features?.description);
+    expect(text).toContain('Rev 21: `approvals.created_by_owned`');
+    expect(text).toContain(
+      'A deployment that does not list it answers `created_by=owned` 400 `invalid_request`'
+    );
+    expect(text).toContain('never for `continuation`');
+  });
+});
+
+describe('owner visibility (rev 21)', () => {
+  const info = flat((doc.info as JsonObject).description);
+  const OWNER =
+    'the user who created the service principal that created an approval (its owner) is treated as its creator';
+
+  it('defines the owner and what it reads as the creator, and not the continuation', () => {
+    expect(info).toContain('**Who is named on an approval.**');
+    expect(info).toContain(OWNER);
+    expect(info).toContain(
+      'for `waiting_on`, which it reads in the user-creator shape (the count and up to five named principals), for the arguments rule and for `on_deny`'
+    );
+    expect(info).toContain(
+      "It is never treated as the creator for `continuation`, which stays the service principal's alone"
+    );
+  });
+
+  it('applies the owner to the arguments rule', () => {
+    expect(info).toContain(
+      'Rev 21: where the deployment lists `approvals.created_by_owned`, the owner of an approval is treated as its creator for this rule and for `arguments_state`'
+    );
+  });
+
+  it("keeps the continuation the creating principal's, and names the owner of a revoked principal", () => {
+    expect(info).toContain(
+      'every other reader, the owner of a service principal included (rev 21; see Who is named on an approval), sees `continuation_kind` and no `continuation`'
+    );
+    expect(info).toContain(
+      'the user who created the revoked principal still finds them with `created_by=owned`'
+    );
+  });
+
+  it('is said on waiting_on and on_deny', () => {
+    const approval = propertiesOf('Approval');
+    expect(flat(approval.waiting_on?.description)).toContain(
+      'Rev 21: where `approvals.created_by_owned` is listed, the owner of an approval created by a service principal reads it as the creator, with `principals`'
+    );
+    expect(flat(approval.on_deny?.description)).toContain(
+      'Rev 21: where `approvals.created_by_owned` is listed, the owner of an approval created by a service principal reads it too'
+    );
+  });
+});

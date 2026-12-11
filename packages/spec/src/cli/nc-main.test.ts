@@ -105,6 +105,8 @@ describe('nc-conform against a running mock', () => {
         '--admin-token': t.admin,
         '--approver-surface-token': t.approver_surface_token,
         '--approver-token-without-resolve-scope': t.approver_token_without_resolve_scope,
+        '--service-owner-token': t.service_owner,
+        '--owned-service-token': t.owned_service,
         '--clock-control': `${mock.baseUrl}/__mock/advance`,
         '--mock-control': `${mock.baseUrl}/__mock/control`,
         '--reserved-tool-ref': MOCK_FIXTURES.reserved_tool_ref,

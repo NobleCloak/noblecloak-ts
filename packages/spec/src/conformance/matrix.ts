@@ -408,7 +408,12 @@ export const MATRIX: readonly Flip[] = [
     // `created_by` is ignored altogether: no filter, and any value is accepted.
     flip: 'created_by_filter_ignored',
     deployment: 'hosted',
-    fails: ['approvals-created-by-me', 'negative-created-by-takes-only-me'],
+    fails: [
+      'approvals-created-by-me',
+      'negative-created-by-takes-only-me',
+      // Rev 21: a service principal's created_by=owned is not refused.
+      'rev21-owned-refused-for-a-service-principal',
+    ],
   },
   {
     // A service principal gets the organisation's view of approvals, not its own.
@@ -1473,6 +1478,22 @@ export const MATRIX: readonly Flip[] = [
     flip: 'join_event_unchanged',
     deployment: 'hosted',
     fails: ['rev21-join-adds-caller-tags-once'],
+  },
+  {
+    // Rev 21: created_by=owned keeps only the caller's own approvals, as me does, on the list and the stream.
+    flip: 'owned_ignores_service_principals',
+    deployment: 'hosted',
+    fails: [
+      'rev21-owned-lists-own-and-owned-service-approvals',
+      'rev21-owned-includes-revoked-service-principals',
+      'rev21-owned-stream-matches-list',
+    ],
+  },
+  {
+    // Rev 21: the owner of a service principal reads its approvals as any other reader does.
+    flip: 'owner_not_treated_as_creator',
+    deployment: 'hosted',
+    fails: ['rev21-owner-reads-as-creator-but-not-continuation'],
   },
 ];
 

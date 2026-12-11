@@ -240,6 +240,9 @@ export const BREAKS = [
   'tags_in_identity',
   'policy_tags_unordered',
   'join_event_unchanged',
+  // Rev 21: created_by=owned and owner visibility.
+  'owned_ignores_service_principals',
+  'owner_not_treated_as_creator',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];
