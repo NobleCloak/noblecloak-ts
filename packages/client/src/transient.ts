@@ -11,6 +11,8 @@ export interface Problem {
   readonly refusalCode?: string;
   /** The body's `rejected_approval_id` member when it has one: on 409 `rejected_duplicate`, the approval an administrator rejected. */
   readonly rejectedApprovalId?: string;
+  /** The body's `approval_id` member when it has one: on 409 `continuation_conflict` (rev 20), the open approval whose continuation differs. */
+  readonly approvalId?: string;
 }
 
 export type Answer<T> =

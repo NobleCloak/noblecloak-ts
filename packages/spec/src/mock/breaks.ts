@@ -228,6 +228,9 @@ export const BREAKS = [
   'quorum_count_ignored',
   'quorum_same_approver_counts_twice',
   'quorum_write_unchecked',
+  // Rev 20: a continuation_conflict names the open approval.
+  'conflict_approval_id_omitted',
+  'batch_conflict_not_prescanned',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];
