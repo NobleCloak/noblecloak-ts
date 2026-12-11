@@ -4,7 +4,7 @@
  */
 import { render } from '@testing-library/react';
 import type { RenderResult } from '@testing-library/react';
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import type { ApprovalsProps } from '../components/Approvals.js';
 import { Approvals } from '../components/Approvals.js';
@@ -81,17 +81,22 @@ function Host({ approvals, detailFor, overrides, props, initialDetail, calls }: 
     details,
     ...overrides,
   });
-  const readCardNow = (id: string): void => {
-    const read = detailFor?.(id);
-    if (read === undefined) return;
-    setDetails((current) => (current.has(id) ? current : new Map(current).set(id, read)));
-  };
+  // One `readCard` for the host's life, as `useApprovals` keeps one per store: a new one stands for a rebuilt store,
+  // and the cards in view are read again from it.
+  const readFor = useRef(detailFor);
+  readFor.current = detailFor;
+  const readCard = useCallback(
+    (id: string): void => {
+      calls.push({ method: 'readCard', args: [id] });
+      const read = readFor.current?.(id);
+      if (read === undefined) return;
+      setDetails((current) => (current.has(id) ? current : new Map(current).set(id, read)));
+    },
+    [calls]
+  );
   const controller: ApprovalsController = {
     ...base,
-    readCard: (id) => {
-      calls.push({ method: 'readCard', args: [id] });
-      readCardNow(id);
-    },
+    readCard,
     releaseCard: (id) => {
       calls.push({ method: 'releaseCard', args: [id] });
     },

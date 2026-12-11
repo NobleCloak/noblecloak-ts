@@ -76,10 +76,15 @@ function useReadsInView(
   approvals: readonly ApprovalSummary[]
 ): (id: string, element: HTMLLIElement | null) => void {
   const items = useRef(new Map<string, HTMLLIElement>());
-  // The controller is read at call time, so a new controller object each render neither re-observes nor re-reads.
+  // The controller is read at call time, so a new controller object each render neither re-observes nor re-reads. A new
+  // `readCard` does: it stands for a new store (`useApprovals` rebuilds it when its options change), which holds no
+  // card yet, so the cards in view are read again.
   const current = useRef(controller);
   current.current = controller;
-  const canRead = controller.readCard !== undefined;
+  // Kept for its identity only (an effect dependency); it is never called through this name.
+  // eslint-disable-next-line @typescript-eslint/unbound-method
+  const readCard = controller.readCard;
+  const canRead = readCard !== undefined;
   const ids = approvals.map((approval) => approval.id);
   const key = ids.join('\n');
 
@@ -117,7 +122,7 @@ function useReadsInView(
       // The cards in view leave it with the list (another tab, a list that changed); a new observer reads them again.
       for (const id of inView) current.current.releaseCard?.(id);
     };
-  }, [key, canRead]);
+  }, [key, readCard]);
 
   return (id, element) => {
     if (element === null) items.current.delete(id);

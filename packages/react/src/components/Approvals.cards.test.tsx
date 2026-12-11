@@ -319,6 +319,18 @@ describe('reads without an observer', () => {
       Array.from({ length: 10 }, (_, index) => `apr_${String(index + 1)}`)
     );
   });
+
+  it('reads them again from a rebuilt store (a new readCard) that lists the same ids and holds no card', () => {
+    const first = fakeController({ approvals: queueRows(3) });
+    const view = render(<Approvals controller={first} />);
+    expect(calledWith(first, 'readCard')).toEqual(['apr_1', 'apr_2', 'apr_3']);
+    const rebuilt = fakeController({ approvals: queueRows(3) });
+    view.rerender(<Approvals controller={rebuilt} />);
+    expect(calledWith(rebuilt, 'readCard')).toEqual(['apr_1', 'apr_2', 'apr_3']);
+    // The same controller rendered again reads nothing more.
+    view.rerender(<Approvals controller={{ ...rebuilt }} />);
+    expect(calledWith(rebuilt, 'readCard')).toEqual(['apr_1', 'apr_2', 'apr_3']);
+  });
 });
 
 describe('focus after a decision', () => {
