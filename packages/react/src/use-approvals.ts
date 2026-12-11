@@ -162,6 +162,13 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
       expiredLatch.current = false;
       return current.store.refresh();
     }
+    // A creator store of older options ends here: a caller's effect (`<Approvals>` asking for the missing "others")
+    // runs before this hook's own effect, which would then see the key match and leave the old store running.
+    if (current !== null) {
+      creator.current = null;
+      current.release();
+      current.store.dispose();
+    }
     const built = buildStore('creator');
     // Subscribed now, so the first read starts before the next render has subscribed React.
     const release = built.subscribe(noop);

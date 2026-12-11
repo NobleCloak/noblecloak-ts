@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
-import { act, cleanup, renderHook, waitFor } from '@testing-library/react';
+import { act, cleanup, render, renderHook, screen, waitFor } from '@testing-library/react';
+import { userEvent } from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 
+import { Approvals } from './components/Approvals.js';
 import { useApprovals } from './use-approvals.js';
 import { ids, openApproval, recorder, startHarness } from './testing/approvals-harness.js';
 import type { Harness } from './testing/approvals-harness.js';
@@ -131,5 +133,32 @@ describe('"waiting on others" on the controller', () => {
       expect(result.current.others?.status).toBe('error');
     });
     expect(expired).toHaveBeenCalledTimes(1);
+  });
+
+  it('with <Approvals> on "Waiting on others", a new scope ends the old creator store and builds one new one', async () => {
+    const user = userEvent.setup();
+    const rec = recorder();
+    function Probe({ scope }: { readonly scope: string }) {
+      const controller = useApprovals(options({ fetch: rec.fetch, scope }));
+      return <Approvals controller={controller} />;
+    }
+    const { rerender } = render(<Probe scope="scope_old" />);
+    await user.click(await screen.findByRole('button', { name: /Waiting on others/ }));
+    await waitFor(() => {
+      expect(rec.calls.some((c) => c.query.includes('created_by=me'))).toBe(true);
+      expect(streams()).toBe(2);
+    });
+    // `<Approvals>`'s effect asks for the missing "others" before the hook's own effect has run.
+    rerender(<Probe scope="scope_new" />);
+    const changed = rec.calls.length;
+    await waitFor(() => {
+      expect(
+        rec.calls.some((c) => c.query.includes('created_by=me') && c.query.includes('scope_new'))
+      ).toBe(true);
+    });
+    await act(() => new Promise((r) => setTimeout(r, 200)));
+    // One approver stream and one creator stream open: the old creator store streams nothing.
+    expect(streams()).toBe(2);
+    expect(rec.calls.slice(changed).some((c) => c.query.includes('scope_old'))).toBe(false);
   });
 });
