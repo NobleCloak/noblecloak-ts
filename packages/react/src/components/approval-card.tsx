@@ -1,0 +1,233 @@
+import { useId, useMemo, useState } from 'react';
+import type { ReactNode } from 'react';
+
+import type {
+  ApprovalDetailState,
+  ApprovalSummary,
+  ApprovalsController,
+} from '../approvals-types.js';
+import { Actions } from './actions.js';
+import { CardContent, cardView } from './card-content.js';
+import { FINAL_STATES } from './detail.js';
+import { ErrorMessage } from './error-message.js';
+import { clipText, formatAge } from './format.js';
+import type { Translate } from './labels.js';
+import { requestTitle, requestVia } from './request-title.js';
+import { Safe } from './safe.js';
+import { useNc } from './slots.js';
+import { levelWord } from './words.js';
+
+/** `decide`: the person may approve or deny on the card. `watch` and `history`: the card shows, and decides nothing. */
+export type ApprovalCardMode = 'decide' | 'watch' | 'history';
+
+export interface ApprovalCardProps {
+  /** The row as the list holds it. Its `action_digest` is compared with the card's read: a later one turns Approve off. */
+  readonly approval: ApprovalSummary;
+  readonly controller: ApprovalsController;
+  readonly t: Translate;
+  readonly now: number;
+  readonly mode: ApprovalCardMode;
+  /** Called with the id when the person opens the card's full call, so the host can treat it as the focused card. */
+  readonly onFocus?: (id: string) => void;
+  readonly onSignIn?: () => void;
+  readonly onResolved?: (id: string, decision: 'approved' | 'denied') => void;
+}
+
+const noop = (): void => undefined;
+
+/**
+ * The card's single read: its entry in `details`, or, from a controller that predates cards (no `readCard`), the open
+ * detail when it is this approval.
+ */
+function cardRead(controller: ApprovalsController, id: string): ApprovalDetailState | undefined {
+  if (controller.readCard !== undefined) return controller.details?.get(id);
+  return controller.detail?.id === id ? controller.detail : undefined;
+}
+
+/**
+ * One approval as a summary card: the sentence as its heading, the exact tool reference under it, via, age and the
+ * level as a pill, the call's content as fields, and, in `decide` mode, the reason, Approve and Deny. Approve is on
+ * only when the card's read is `loaded` and pending, the whole call is on screen and its digest is the one the row
+ * lists and the person has seen; `delete` and `admin` keep the confirm step of `Actions`. No id is shown.
+ */
+export function ApprovalCard({
+  approval: row,
+  controller,
+  t,
+  now,
+  mode,
+  onFocus,
+  onSignIn = noop,
+  onResolved = noop,
+}: ApprovalCardProps) {
+  const { Alert, Button, Card } = useNc();
+  const headingId = useId();
+  const [reason, setReason] = useState('');
+  const [expanded, setExpanded] = useState(false);
+  const [showAll, setShowAll] = useState(false);
+  const read = cardRead(controller, row.id);
+  const readApproval = read !== undefined && 'approval' in read ? read.approval : undefined;
+  const args = read !== undefined && 'arguments' in read ? read.arguments : undefined;
+  const source = read !== undefined && 'argumentsSource' in read ? read.argumentsSource : undefined;
+  const view = useMemo(
+    () => cardView(args, source, expanded, showAll, t),
+    [args, source, expanded, showAll, t]
+  );
+  // The digest the person has been looking at, as in the detail: a later read of the card means the request changed
+  // under them, and Approve and Deny stay off until they acknowledge it.
+  const [reviewedDigest, setReviewedDigest] = useState<string | undefined>(undefined);
+  const currentDigest = readApproval?.action_digest;
+  if (reviewedDigest === undefined && currentDigest !== undefined) setReviewedDigest(currentDigest);
+  // The row moved past the card's read (a stream event, a re-list): the card is re-read; until then it is stale.
+  const rowAhead = currentDigest !== undefined && row.action_digest !== currentDigest;
+  const digestChanged =
+    rowAhead ||
+    (reviewedDigest !== undefined &&
+      currentDigest !== undefined &&
+      currentDigest !== reviewedDigest);
+
+  const shown = readApproval ?? row;
+  const title = requestTitle(shown, t);
+  const via = requestVia(shown, t);
+  const level = shown.side_effect_level;
+  const deciding = mode === 'decide';
+  const retry = (): void => {
+    if (controller.readCard !== undefined) controller.retryCard?.(row.id);
+    else controller.retryDetail();
+  };
+
+  let body: ReactNode;
+  switch (read?.status) {
+    case undefined:
+    case 'loading':
+      body = (
+        <p role="status" aria-busy="true">
+          {t('cardLoadingContent')}
+        </p>
+      );
+      break;
+    case 'not_found':
+      body = <p>{t('detailNotFound')}</p>;
+      break;
+    case 'forbidden':
+      body = <p role="alert">{t('detailForbidden')}</p>;
+      break;
+    case 'unauthorized':
+      body = <ErrorMessage error={read.error} t={t} onSignIn={onSignIn} />;
+      break;
+    case 'unavailable':
+    case 'error':
+      body = (
+        <div>
+          {read.status === 'unavailable' ? (
+            <p role="alert">{t('detailUnavailable')}</p>
+          ) : (
+            <ErrorMessage error={read.error} t={t} onSignIn={onSignIn} />
+          )}
+          <Button type="button" variant="secondary" onClick={retry}>
+            {t('detailRetryNow')}
+          </Button>
+        </div>
+      );
+      break;
+    case 'refreshing':
+    case 'loaded':
+    case 'resolved': {
+      const resolved = read.status === 'resolved';
+      const phase = !resolved
+        ? 'open'
+        : FINAL_STATES.has(read.approval.state)
+          ? 'final'
+          : 'unreturned';
+      // Approve and Deny replace the fields' button only once everything the call holds is on screen.
+      const showActions = deciding && !resolved && (view.whole || expanded);
+      body = (
+        <>
+          {digestChanged && deciding && !resolved ? (
+            <Alert variant="danger" role="alert" className="nc-error">
+              <p>{t('errorConflict')}</p>
+              {rowAhead ? null : (
+                <Button
+                  type="button"
+                  variant="secondary"
+                  onClick={() => {
+                    setReviewedDigest(currentDigest);
+                  }}
+                >
+                  {t('digestChangedAcknowledge')}
+                </Button>
+              )}
+            </Alert>
+          ) : null}
+          <CardContent
+            args={args}
+            argumentsSource={source}
+            argumentsState={read.approval.arguments_state}
+            phase={phase}
+            t={t}
+            expanded={expanded}
+            onExpand={() => {
+              setExpanded(true);
+              onFocus?.(row.id);
+            }}
+            showAll={showAll}
+            onShowAll={() => {
+              setShowAll(true);
+            }}
+            expandLabel={deciding ? 'cardReadFullToApprove' : 'callShowAll'}
+          />
+          {showActions ? (
+            <Actions
+              controller={controller}
+              approval={read.approval}
+              title={title}
+              offReason={
+                read.status !== 'loaded'
+                  ? undefined
+                  : digestChanged
+                    ? 'changed'
+                    : !view.whole
+                      ? 'call'
+                      : undefined
+              }
+              enabled={read.status === 'loaded' && view.whole && !digestChanged}
+              t={t}
+              reason={reason}
+              onReasonChange={setReason}
+              onSignIn={onSignIn}
+              onResolved={onResolved}
+            />
+          ) : null}
+        </>
+      );
+      break;
+    }
+  }
+
+  return (
+    <Card className="nc-approval-card" role="article" aria-labelledby={headingId}>
+      <h3 id={headingId}>
+        <bdi>{title}</bdi>
+      </h3>
+      {/* The whole reference, so two tools that read alike (`issue_refund`, `issue-refund`) are told apart on the card
+          that can be approved: the sentence puts both in the same words. A tool reference is not an id. */}
+      <code className="nc-muted nc-row-ref">
+        <Safe>{clipText(shown.tool_ref)}</Safe>
+      </code>
+      <p className="nc-muted nc-card-meta">
+        {via === undefined ? null : (
+          <>
+            <bdi>{via}</bdi>
+            {' · '}
+          </>
+        )}
+        {formatAge(shown.created_at, now, t)}
+        {' · '}
+        <span className="nc-pill" data-level={level}>
+          {t('pillLevel', { level: levelWord(level, t) })}
+        </span>
+      </p>
+      {body}
+    </Card>
+  );
+}

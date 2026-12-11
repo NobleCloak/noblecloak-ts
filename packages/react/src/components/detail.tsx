@@ -44,7 +44,12 @@ export interface DetailProps {
 }
 
 /** States in which an approval is spent, so its detail is digest-only. `approved` is not one: it may still carry arguments. */
-const FINAL_STATES: ReadonlySet<string> = new Set(['consumed', 'rejected', 'expired', 'withdrawn']);
+export const FINAL_STATES: ReadonlySet<string> = new Set([
+  'consumed',
+  'rejected',
+  'expired',
+  'withdrawn',
+]);
 
 function Fact({ term, children }: { readonly term: string; readonly children: ReactNode }) {
   return (

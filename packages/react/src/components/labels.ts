@@ -82,6 +82,15 @@ export const DEFAULT_LABELS = {
   obligationToolInvocation: 'Tool call',
   obligationSpending: 'Spending',
 
+  // A summary card: the sentence, the call's content as fields, and Approve and Deny on the card
+  cardReadFullToApprove: 'Read full message to approve',
+  cardShowDetails: 'Show details',
+  cardHideDetails: 'Hide details',
+  cardLoadingContent: 'Loading what it wants to do…',
+  cardMoreFields: '{count} more fields',
+  cardNoArguments: 'This call has no arguments.',
+  pillLevel: '{level}',
+
   // Detail
   detailHeadingFallback: 'Request details',
   detailClose: 'Close',

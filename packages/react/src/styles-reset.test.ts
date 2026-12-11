@@ -85,6 +85,7 @@ describe('the plain-element reset', () => {
       for (const cls of slotClasses(readFileSync(join(COMPONENTS, name), 'utf8'))) passed.add(cls);
     }
     expect([...passed].sort()).toEqual([
+      'nc-approval-card',
       'nc-detail',
       'nc-error',
       'nc-proposal',

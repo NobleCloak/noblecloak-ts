@@ -31,7 +31,7 @@
  * preflight reset, `h2 { ... }`, `div { ... }`) do not reach them. One class and a zero-specificity list: every
  * module rule below (two classes) and every primitive rule (`.nc-root .nc-ui`) still wins over it. Only the
  * module's own markup is reset: an element with no class, a theme primitive (`nc-ui`), or an element with an
- * `nc-` class other than the ones the modules pass to a replaceable component (`nc-detail` and `nc-proposal` to Card,
+ * `nc-` class other than the ones the modules pass to a replaceable component (`nc-approval-card`, `nc-detail` and `nc-proposal` to Card,
  * `nc-error` to Alert, `nc-tabs` to Tabs, `nc-row` and `nc-toggle` to Button). So a builder's replacement that renders its own
  * classes, alone or merged with the class the module passes (`cn('my-card', className)`), keeps the builder's
  * rules, whichever stylesheet loads last and in a cascade layer too; an element it renders with no class at all
@@ -78,6 +78,7 @@
     :not([class]),
     .nc-ui,
     :is([class^='nc-'], [class*=' nc-']):not(
+      .nc-approval-card,
       .nc-detail,
       .nc-error,
       .nc-proposal,
