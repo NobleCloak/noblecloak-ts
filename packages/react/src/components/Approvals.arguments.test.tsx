@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ApprovalDetailState, ApprovalSummary, JsonObject } from '../approvals-types.js';
 import { MARKER, queueRows, renderController, renderHost } from '../testing/component-harness.js';
 import { axe } from '../testing/axe.js';
-import { toolWithSource } from '../testing/isolates.js';
+import { someoneWants } from '../testing/isolates.js';
 import { approvalSummary, detailStates, fakeController } from '../testing/fake-controller.js';
 
 afterEach(cleanup);
@@ -151,7 +151,7 @@ describe('T17: detail rendering of arguments', () => {
       })
     );
     expect(screen.getByRole('heading', { level: 3 }).textContent).toBe(
-      `A request to use ${toolWithSource('issue_refund', 'ext:billing')}`
+      someoneWants('issue refund', 'ext:billing')
     );
     expect(screen.queryByText('Policy')).toBeNull();
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDefined();
@@ -213,7 +213,7 @@ describe('T33: no arguments remain in the DOM once the detail is gone', () => {
   it('after the detail closes', async () => {
     const user = userEvent.setup();
     renderHost({ approvals: queueRows(1), detailFor: marked });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
     expect(document.body.textContent).toContain(MARKER);
     await user.click(screen.getByRole('button', { name: 'Close' }));
     expect(document.body.textContent).not.toContain(MARKER);
@@ -225,7 +225,7 @@ describe('T33: no arguments remain in the DOM once the detail is gone', () => {
       approvals: queueRows(2),
       detailFor: (id) => (id === 'apr_1' ? marked(id) : toolHidingArguments(id)),
     });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
     await user.click(screen.getByRole('button', { name: /tool_2\b/ }));
     expect(document.body.textContent).not.toContain(MARKER);
   });
@@ -233,7 +233,7 @@ describe('T33: no arguments remain in the DOM once the detail is gone', () => {
   it('after a successful resolve, even when the controller still holds the detail', async () => {
     const user = userEvent.setup();
     const host = renderHost({ approvals: queueRows(1), detailFor: marked });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
     expect(document.body.textContent).toContain(MARKER);
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect(host.calls.map((call) => call.method)).toEqual(['openDetail', 'approve', 'closeDetail']);
@@ -265,7 +265,7 @@ describe('T33: no arguments remain in the DOM once the detail is gone', () => {
       approvals: queueRows(2),
       detailFor: (id) => toolShowingArguments({ s: 'x'.repeat(10_000) }, id),
     });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
     await user.click(screen.getByRole('button', { name: 'Show all' }));
     await user.click(screen.getByRole('button', { name: /tool_2\b/ }));
     expect(pre().textContent).toHaveLength(4000);
@@ -312,7 +312,7 @@ describe('T37: the DOM shows no arguments the controller did not return in the d
           }),
       },
     });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect(await screen.findByText('Its state now: approved.')).toBeDefined();
     expect(document.body.textContent).not.toContain(MARKER);

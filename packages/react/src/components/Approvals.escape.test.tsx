@@ -76,7 +76,7 @@ describe('c1-2 every server-controlled string is escaped and isolated', () => {
     expect(isolated.some((text) => text.includes(`by${ESC}someone`))).toBe(true);
     // The heading and the row say the request in words; the tool name in them is escaped like any other.
     expect(screen.getByRole('heading', { level: 3 }).querySelector('bdi')?.textContent).toBe(
-      `A request to use ${FSI}“${ESC}tpircs”${PDI} (${FSI}ext:evil${PDI})`
+      `Someone wants to use ${FSI}“${ESC}tpircs”${PDI} (${FSI}ext:evil${PDI})`
     );
   });
 
@@ -108,7 +108,7 @@ describe('c2-9 a very long tool reference is cut in a row and the heading, whole
       })
     );
     // The title cuts the tool at 80 characters; the row also shows the reference, cut at 200, and the facts all of it.
-    const title = `A request to use ${FSI}${long.slice(0, 80)}…${PDI}`;
+    const title = `Someone wants to ${FSI}${long.slice(0, 80).replace('-', ' ')}…${PDI}`;
     const row = document.querySelector('.nc-row-tool');
     expect(row?.textContent).toBe(title);
     expect(document.querySelector('.nc-detail > h3')?.textContent).toBe(title);

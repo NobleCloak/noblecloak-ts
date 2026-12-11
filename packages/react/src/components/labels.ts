@@ -18,6 +18,12 @@ export const DEFAULT_LABELS = {
   // name it gave; `{agent}` is the agent the caller named (a hint, never the asker); `{tool}` is the tool as the
   // service wrote it, with its source (`toolWithSource`). With no requester name the `Anon` form is used and the
   // id is in the detail.
+  // The sentence a call reads as: the action and where it comes from (`humanizeTool`). `rowTitleTool*` is the form for
+  // a tool that cannot be turned into words (quoted as written); `rowTitleToolAnon` is no longer used.
+  rowTitleAction: '{who} wants to {action} using {source}',
+  rowTitleActionNoSource: '{who} wants to {action}',
+  whoSomeone: 'Someone',
+  whoService: 'A service principal',
   rowTitleTool: '{who} wants to use {tool}',
   rowTitleToolAnon: 'A request to use {tool}',
   rowTitleProposal: 'Policy setup from {who}',

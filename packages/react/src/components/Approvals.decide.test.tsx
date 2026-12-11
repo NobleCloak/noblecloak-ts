@@ -12,7 +12,7 @@ import type {
 } from '../approvals-types.js';
 import { queueRows, renderController, renderHost } from '../testing/component-harness.js';
 import { axe } from '../testing/axe.js';
-import { iso, PDI, toolWithSource } from '../testing/isolates.js';
+import { iso, PDI, someoneWants } from '../testing/isolates.js';
 import { sha256Hex } from './sha256.js';
 import { approvalSummary, detailStates, fakeController } from '../testing/fake-controller.js';
 
@@ -23,7 +23,7 @@ function loaded(level: ApprovalSummary['side_effect_level'] = 'external') {
 }
 
 async function openFirstRow(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
+  await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
 }
 
 describe('deciding', () => {
@@ -85,7 +85,7 @@ describe('deciding', () => {
     await screen.findByText('Approved. The request has left your queue.');
     expect(host.calls.at(-1)).toEqual({ method: 'closeDetail', args: [] });
     expect(screen.queryByRole('heading', { level: 3 })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: /tool_1\b/ }));
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /tool 1\b/ }));
   });
 
   it('after success focus lands on the queue heading when the controller keeps showing the detail', async () => {
@@ -159,9 +159,7 @@ describe('T21: the confirm step', () => {
       const dialog = screen.getByRole('dialog', { name: 'Approve this request?' });
       // It says what is being approved (the request, in words) and why it asks (the level).
       expect(dialog.textContent).toContain('You are about to approve this request: “');
-      expect(dialog.textContent).toContain(
-        `A request to use ${toolWithSource('issue_refund', 'ext:billing')}`
-      );
+      expect(dialog.textContent).toContain(someoneWants('issue refund', 'ext:billing'));
       // ...and the reference it was cut from, whole.
       expect(dialog.textContent).toContain(`Exact reference: ${iso('ext:billing:issue_refund')}.`);
       expect(dialog.textContent).toContain(
@@ -169,7 +167,7 @@ describe('T21: the confirm step', () => {
       );
       // The three sentences are joined by one space each, with nothing run together.
       expect(dialog.querySelector('p')?.textContent).toBe(
-        `You are about to approve this request: “${iso(`A request to use ${toolWithSource('issue_refund', 'ext:billing')}`)}”. ` +
+        `You are about to approve this request: “${iso(someoneWants('issue refund', 'ext:billing'))}”. ` +
           `Exact reference: ${iso('ext:billing:issue_refund')}. ` +
           `This request has the ${level} level. Confirm that you want to approve it.`
       );
@@ -234,7 +232,7 @@ describe('T21: the confirm step', () => {
     const [i, j] = [String.fromCodePoint(0x2068), String.fromCodePoint(0x2069)];
     const text = screen.getByRole('dialog').textContent;
     expect(text).toContain(
-      `“${i}${i}Ann${j} wants to use ${i}issue_refund${j} (${i}ext:billing${j})${j}”.`
+      `“${i}${i}Ann${j} wants to ${i}issue refund${j} using ${i}ext:billing${j}${j}”.`
     );
     expect(text).not.toContain('Trusted Finance Agent');
   });
@@ -322,7 +320,7 @@ describe('T21: the confirm step', () => {
         detailFor: (id) =>
           detailStates(id, { approval: { side_effect_level: 'admin', tool_ref } }).loaded,
       });
-      await user.click(screen.getByRole('button', { name: /request to use/ }));
+      await user.click(screen.getByRole('button', { name: /wants to/ }));
       await user.click(screen.getByRole('button', { name: 'Approve' }));
       texts.push(screen.getByRole('dialog').textContent);
       cleanup();

@@ -1,8 +1,11 @@
 import { PROPOSE_POLICY_SET_TOOL } from '../approvals-proposal.js';
-import type { ApprovalSummary } from '../approvals-types.js';
+import type { ApprovalSummary, NamedPrincipalRef } from '../approvals-types.js';
 import { clipText } from './format.js';
 import { escapeInvisible } from './format-json.js';
 import type { Translate } from './labels.js';
+import { humanizeTool, toolParts } from './tool-words.js';
+
+export { toolParts, type ToolParts } from './tool-words.js';
 
 /** What a title reads: the tool, the verified requester, and the agent hint the caller sent. */
 export type TitledApproval = Pick<ApprovalSummary, 'tool_ref'> &
@@ -16,28 +19,6 @@ const ISOLATE_END = String.fromCodePoint(0x2069);
 const NAME_MAX = 40;
 const TOOL_MAX = 80;
 const SOURCE_MAX = 60;
-
-/** A tool reference split into the tool and where it comes from. The service sends no display name for a tool. */
-export interface ToolParts {
-  readonly tool: string;
-  /** The namespace of `ext:billing:issue_refund` (`ext:billing`), or the server of `mcp:{server}/{surface}/{tool}`. */
-  readonly source?: string;
-}
-
-/**
- * `mcp:{server}/{surface}/{tool}` is the tool and its server (the tool may itself hold `:`). Any other reference is
- * split at its last `:`, the part before it being the source. The tool is shown as the service wrote it, so
- * `issue_refund` and `issue-refund` stay different. A reference with no `:` is the tool alone.
- */
-export function toolParts(toolRef: string): ToolParts {
-  const mcp = /^mcp:([^/]+)\/([^/]+)\/(.+)$/.exec(toolRef);
-  if (mcp?.[1] !== undefined && mcp[3] !== undefined) return { tool: mcp[3], source: mcp[1] };
-  const colon = toolRef.lastIndexOf(':');
-  if (colon > 0 && colon < toolRef.length - 1) {
-    return { tool: toolRef.slice(colon + 1), source: toolRef.slice(0, colon) };
-  }
-  return { tool: toolRef };
-}
 
 /**
  * A name the service sent, made safe to put in a sentence: only a string counts (a malformed reply may hold anything),
@@ -123,6 +104,19 @@ function toolText(toolRef: unknown, t: Translate): string {
 }
 
 /**
+ * Who is asking, in words and never as an id: the requester's name escaped and isolated, else "Someone" (a user or any
+ * kind this version does not know) or "A service principal" (a service). The id is only in the raw view.
+ */
+export function principalName(
+  ref: Pick<NamedPrincipalRef, 'kind' | 'display_name'> | undefined,
+  t: Translate
+): string {
+  const name = nameOf(ref?.display_name);
+  if (name !== undefined) return shown(name);
+  return t(ref?.kind === 'service' ? 'whoService' : 'whoSomeone');
+}
+
+/**
  * Who is asking is the requester the service verified. The agent is the caller's own hint (`actor.agent_id`, "display
  * only": an approver must not treat it as identity), so it is never the asker: see `requestVia`.
  */
@@ -158,8 +152,17 @@ export function requestTitle(approval: TitledApproval, t: Translate): string {
       ? t('rowTitleProposalAnon')
       : t('rowTitleProposal', { who: shown(who) });
   }
-  const tool = toolText(approval.tool_ref, t);
-  return who === undefined
-    ? t('rowTitleToolAnon', { tool })
-    : t('rowTitleTool', { who: shown(who), tool });
+  const words = typeof approval.tool_ref === 'string' ? humanizeTool(approval.tool_ref) : undefined;
+  const whoText = principalName(approval.requester, t);
+  if (words?.humanized === true) {
+    const action = shown(clipText(words.action, TOOL_MAX));
+    return words.source === undefined
+      ? t('rowTitleActionNoSource', { who: whoText, action })
+      : t('rowTitleAction', {
+          who: whoText,
+          action,
+          source: refPartText(words.source, SOURCE_MAX),
+        });
+  }
+  return t('rowTitleTool', { who: whoText, tool: toolText(approval.tool_ref, t) });
 }

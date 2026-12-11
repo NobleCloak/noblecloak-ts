@@ -47,3 +47,5 @@ export function principalText(ref: NamedRef): string {
   const name = ref.display_name;
   return name === undefined || name === '' || name === ref.id ? ref.id : `${name} (${ref.id})`;
 }
+
+export { principalName } from './request-title.js';

@@ -12,7 +12,7 @@ import type {
 } from '../approvals-types.js';
 import { at, queueRows, renderController, renderHost } from '../testing/component-harness.js';
 import { axe } from '../testing/axe.js';
-import { toolWithSource } from '../testing/isolates.js';
+import { someoneWants } from '../testing/isolates.js';
 import { approvalSummary, detailStates, fakeController } from '../testing/fake-controller.js';
 
 afterEach(() => {
@@ -45,8 +45,8 @@ describe('who is named on a request', () => {
           },
         }).resolved,
     });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
-    const detail = screen.getByRole('region', { name: /issue_refund/ });
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
+    const detail = screen.getByRole('region', { name: /issue refund/ });
     const text = detail.textContent;
     expect(text).toContain('Requested by');
     expect(text).toContain('Ada Lovelace (user_ada)');
@@ -73,10 +73,10 @@ describe('who is named on a request', () => {
     const rows = within(screen.getByRole('list')).getAllByRole('button');
     // A name the service sent is the asker; a requester it did not name is not shown by its id (the detail has it).
     expect(at(rows, 0).textContent).toContain(
-      `${String.fromCodePoint(0x2068)}user_x${String.fromCodePoint(0x2069)} wants to use`
+      `${String.fromCodePoint(0x2068)}user_x${String.fromCodePoint(0x2069)} wants to`
     );
     expect(at(rows, 0).textContent).not.toContain('(user_x)');
-    expect(at(rows, 1).textContent).toContain('A request to use');
+    expect(at(rows, 1).textContent).toContain('Someone wants to');
     expect(at(rows, 1).textContent).not.toContain('user_y');
   });
 
@@ -113,8 +113,8 @@ describe('why the call is not shown', () => {
   ])('says so for %s', async (state, words) => {
     const user = userEvent.setup();
     renderHost({ approvals: queueRows(1), detailFor: () => loaded(state) });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
-    expect(screen.getByRole('region', { name: /issue_refund/ }).textContent).toContain(words);
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
+    expect(screen.getByRole('region', { name: /issue refund/ }).textContent).toContain(words);
   });
 
   it.each([[undefined], ['shown'], ['something_new']])(
@@ -122,8 +122,8 @@ describe('why the call is not shown', () => {
     async (state) => {
       const user = userEvent.setup();
       renderHost({ approvals: queueRows(1), detailFor: () => loaded(state) });
-      await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
-      const text = screen.getByRole('region', { name: /issue_refund/ }).textContent;
+      await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
+      const text = screen.getByRole('region', { name: /issue refund/ }).textContent;
       expect(text).toContain('The arguments of this call are not shown to you');
       expect(text).not.toContain('not set to show');
     }
@@ -143,8 +143,8 @@ describe('why the call is not shown', () => {
         }),
       }),
     });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
-    expect(screen.getByRole('region', { name: /issue_refund/ }).textContent).toContain(
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
+    expect(screen.getByRole('region', { name: /issue refund/ }).textContent).toContain(
       'The arguments of this call are not shown. The call is identified by this digest.'
     );
   });
@@ -239,7 +239,7 @@ describe('the recently decided requests', () => {
       },
     });
     await user.click(screen.getByRole('button', { name: 'Recently decided' }));
-    await user.click(screen.getByRole('button', { name: /issue_refund/ }));
+    await user.click(screen.getByRole('button', { name: /issue refund/ }));
     expect(host.calls.at(-1)).toEqual({ method: 'openDetail', args: ['r1'] });
   });
 
@@ -315,12 +315,12 @@ describe('approving several at once', () => {
     expect(screen.queryByRole('button', { name: /Approve selected/ })).toBeNull();
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
       })
     );
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_3', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 3', 'ext:billing')}`,
       })
     );
     await user.click(screen.getByRole('button', { name: 'Approve selected (2)' }));
@@ -350,7 +350,7 @@ describe('approving several at once', () => {
     renderController(fakeController({ approvals: queueRows(2, noArguments), approveMany }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
       })
     );
     await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
@@ -359,7 +359,7 @@ describe('approving several at once', () => {
     await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_2', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 2', 'ext:billing')}`,
       })
     );
     expect(screen.queryByRole('button', { name: /Confirm approving/ })).toBeNull();
@@ -391,7 +391,7 @@ describe('approving several at once', () => {
     for (const n of [1, 2])
       await user.click(
         screen.getByRole('checkbox', {
-          name: `Select: A request to use ${toolWithSource(`tool_${String(n)}`, 'ext:billing')}`,
+          name: `Select: ${someoneWants(`tool ${String(n)}`, 'ext:billing')}`,
         })
       );
     await user.click(screen.getByRole('button', { name: 'Approve selected (2)' }));
@@ -403,7 +403,7 @@ describe('approving several at once', () => {
     for (const n of [1, 2])
       await user.click(
         screen.getByRole('checkbox', {
-          name: `Select: A request to use ${toolWithSource(`tool_${String(n)}`, 'ext:billing')}`,
+          name: `Select: ${someoneWants(`tool ${String(n)}`, 'ext:billing')}`,
         })
       );
     await user.click(screen.getByRole('button', { name: 'Approve selected (2)' }));
@@ -426,7 +426,7 @@ describe('approving several at once', () => {
     );
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
       })
     );
     expect(screen.getByRole('button', { name: 'Approve selected (1)' })).toBeDefined();
@@ -441,7 +441,7 @@ describe('approving several at once', () => {
     );
     expect(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_2', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 2', 'ext:billing')}`,
       })
     ).toHaveProperty('disabled', true);
   });
@@ -455,12 +455,12 @@ describe('a ticked request that stops being selectable', () => {
     const view = renderController(fakeController({ approvals: rows, approveMany }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
       })
     );
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_2', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 2', 'ext:billing')}`,
       })
     );
     expect(screen.getByRole('button', { name: 'Approve selected (2)' })).toBeDefined();
@@ -487,12 +487,12 @@ describe('a ticked request that stops being selectable', () => {
     const view = renderController(fakeController({ approvals: rows, approveMany }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
       })
     );
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_2', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 2', 'ext:billing')}`,
       })
     );
     view.rerender(
@@ -598,7 +598,7 @@ describe('which requests may be approved without opening them', () => {
     const view = renderController(fakeController({ approvals: rows, approveMany: spy }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: A request to use ${toolWithSource('tool_1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
       })
     );
     await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
@@ -622,8 +622,8 @@ describe('waiting_on on the open request', () => {
       approvals: queueRows(1),
       detailFor: (id) => detailStates(id, { approval: { ...waiting } }).resolved,
     });
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
-    return screen.getByRole('region', { name: /issue_refund/ }).textContent;
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
+    return screen.getByRole('region', { name: /issue refund/ }).textContent;
   };
 
   it('shows nothing, not zero and not an error, when the read has no waiting_on', async () => {
@@ -660,8 +660,8 @@ describe('a service that sends none of the rev 6 members', () => {
       detailFor: (id) => detailStates(id, { approval: {} }).resolved,
     });
     expect(screen.queryByText(/^From /)).toBeNull();
-    await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
-    const text = screen.getByRole('region', { name: /issue_refund/ }).textContent;
+    await user.click(screen.getByRole('button', { name: /tool 1\b/ }));
+    const text = screen.getByRole('region', { name: /issue refund/ }).textContent;
     for (const word of ['Requested by', 'Approvers who can decide', 'undefined', 'null']) {
       expect(text).not.toContain(word);
     }

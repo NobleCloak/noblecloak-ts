@@ -152,7 +152,7 @@ const SCENARIOS: readonly Scenario[] = [
       />
     ),
     steps: async (user) => {
-      await user.click(screen.getByRole('checkbox', { name: /tool_1/ }));
+      await user.click(screen.getByRole('checkbox', { name: /tool 1/ }));
       await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
     },
     atLeast: 4,
