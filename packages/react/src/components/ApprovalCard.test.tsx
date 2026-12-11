@@ -88,6 +88,19 @@ describe('cardIsWhole', () => {
     // A number a double cannot hold as sent is not shown whole as a field.
     expect(cardIsWhole({ big: 2 ** 60 }, t)).toBe(false);
   });
+
+  it('is false for a string that reads blank or ambiguous as a field: empty, all blank, or edged with a blank', () => {
+    expect(cardIsWhole({ to: 'a@b.c' }, t)).toBe(true);
+    expect(cardIsWhole({ to: 'a b' }, t)).toBe(true);
+    expect(cardIsWhole({ to: '' }, t)).toBe(false);
+    expect(cardIsWhole({ to: '   ' }, t)).toBe(false);
+    expect(cardIsWhole({ to: 'a@b.c ' }, t)).toBe(false);
+    expect(cardIsWhole({ to: ' a@b.c' }, t)).toBe(false);
+    expect(cardIsWhole({ to: '\ta@b.c' }, t)).toBe(false);
+    expect(cardIsWhole({ to: 'a@b.c ' }, t)).toBe(false);
+    // Inside a nested value a string is shown quoted, so it stays whole.
+    expect(cardIsWhole({ to: { name: ' ' } }, t)).toBe(true);
+  });
 });
 
 describe('numbersExact', () => {
@@ -304,6 +317,15 @@ describe('ApprovalCard', () => {
     expect(screen.queryByText(DEFAULT_LABELS.errorConflict)).toBeNull();
     await user.click(approve);
     expect(approveCalls(controller)).toEqual([]);
+  });
+
+  it('5c. a value with a trailing blank replaces Approve with "Read full message to approve", which shows it quoted', async () => {
+    const user = userEvent.setup();
+    renderCard({ args: { to: 'a@b.c ' } });
+    expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+    await user.click(screen.getByRole('button', { name: 'Read full message to approve' }));
+    expect(document.body.textContent).toContain('"a@b.c "');
+    expect(approveButton().disabled).toBe(false);
   });
 
   it('5a. a "Waiting on others" card whose row moved past its read says it is updating, and offers no decision', () => {

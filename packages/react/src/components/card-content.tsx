@@ -15,15 +15,22 @@ export const FIELD_CLIP = 280;
 /** A call with more fields than this shows only the first ones on the card. */
 export const FIELD_MAX = 8;
 
+/**
+ * A string that is empty, all blank, or starts or ends with a blank reads as blank or ambiguous as a field (the field
+ * shows text unquoted): it is read through the full call, which shows strings quoted.
+ */
+const readsPlain = (value: string): boolean => value !== '' && value.trim() === value;
+
 const fits = (value: unknown): boolean => {
-  if (typeof value === 'string') return value.length <= FIELD_CLIP;
+  if (typeof value === 'string') return value.length <= FIELD_CLIP && readsPlain(value);
   if (typeof value === 'number' || typeof value === 'boolean' || value === null) return true;
   return JSON.stringify(value).length <= FIELD_CLIP;
 };
 
 /**
  * Whether the card's fields show the whole call: at most `FIELD_MAX` fields, each a string of at most `FIELD_CLIP`
- * characters, a number, a boolean, null, or a nested value whose compact JSON is at most `FIELD_CLIP` characters,
+ * characters that is not empty and neither starts nor ends with a blank, a number, a boolean, null, or a nested value
+ * whose compact JSON is at most `FIELD_CLIP` characters,
  * and no number a double may not hold as sent (the field shows the parsed number). No arguments is whole: there is
  * nothing to show.
  */
