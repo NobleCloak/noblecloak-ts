@@ -86,6 +86,14 @@ describe('the tag filter (rev 21)', () => {
     expect(text).toContain('400 `invalid_request`');
     expect(text).toContain('`approvals.tags`');
   });
+
+  it('says a repeated parameter is 400, a repeated value counts once and whitespace is out of the format', () => {
+    const text = flat(obj(parameters.ApprovalTag, 'ApprovalTag').description);
+    expect(text).toContain('a repeated parameter (`?tag=a&tag=b`');
+    expect(text).toContain('A value named twice counts once (`tag=a,a` is `tag=a`)');
+    expect(text).toContain('the cap counts distinct values');
+    expect(text).toContain('(one with whitespace included)');
+  });
 });
 
 describe('the feature approvals.tags (rev 21)', () => {
@@ -114,8 +122,9 @@ describe('the Approval tags text (rev 21)', () => {
   it('states the format, the cap, the merge order and the over-cap rule', () => {
     expect(info).toContain('`^[a-z0-9][a-z0-9_-]{0,39}$`');
     expect(info).toContain('at most 8');
-    expect(info).toContain('policy tags first');
-    expect(info).toContain('then the caller tags');
+    expect(info).toContain(
+      "walk `Approval.requirements` in order; within a requirement, walk its `policies` in order; for each policy take its config's `tags`, then the `tags` of its rule that matched (when one did); de-duplicate in first-seen order; then add the caller tags"
+    );
     expect(info).toContain('the earliest 8 are kept, so policy tags win');
     expect(info).toContain('always an array');
     expect(info).toContain('never null');
@@ -132,6 +141,20 @@ describe('the Approval tags text (rev 21)', () => {
     expect(info).toContain('`detail` names the member');
     expect(info).toContain('`context.noblecloak.tags`');
     expect(info).toContain('A deployment that does not list `approvals.tags`');
+  });
+
+  it('says where policy tags are taken, and what a deployment without policy composition does', () => {
+    const sentence =
+      'Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`.';
+    expect(info).toContain(sentence);
+    expect(flat(propertiesOf('Capabilities').features?.description)).toContain(sentence);
+  });
+
+  it('grows the tags of an approved approval not yet consumed on a join', () => {
+    const sentence =
+      'including an `approved` approval not yet consumed: its tags, unlike its requirements, still grow, and `approval.updated` is emitted when they change';
+    expect(info).toContain(sentence);
+    expect(flat(propertiesOf('Approval').requirements?.description)).toContain(sentence);
   });
 
   it('is what the members point at', () => {

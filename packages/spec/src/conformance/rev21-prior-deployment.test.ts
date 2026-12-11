@@ -14,10 +14,11 @@ const TAGS = loadScenarios()
   .map((s) => s.id);
 
 describe('the rev 21 approval-tags scenarios', () => {
-  it('are the nine of scenario 38, and each needs the feature approvals.tags', () => {
+  it('are the ten of scenario 38, and each needs the feature approvals.tags', () => {
     expect(TAGS).toEqual([
       'rev21-caller-tags-on-every-representation',
       'rev21-policy-and-rule-tags-merge-before-caller',
+      'rev21-two-policies-merge-in-requirement-order',
       'rev21-join-adds-caller-tags-once',
       'rev21-join-over-cap-keeps-policy-tags',
       'rev21-conflict-merges-no-tags',
@@ -37,7 +38,7 @@ describe('the rev 21 approval-tags scenarios', () => {
     expect(run.results.map((r) => [r.id, r.outcome])).toEqual(TAGS.map((id) => [id, 'passed']));
   });
 
-  it('pass on an edge deployment that serves the feature, but for the two that need policies authored', async () => {
+  it('pass on an edge deployment that serves the feature, but for the three that need policies authored', async () => {
     const run = await runAgainstMock({
       deployment: 'edge',
       spec: loadCommittedDocument(),
@@ -45,6 +46,7 @@ describe('the rev 21 approval-tags scenarios', () => {
     });
     const hostedOnly = [
       'rev21-policy-and-rule-tags-merge-before-caller',
+      'rev21-two-policies-merge-in-requirement-order',
       'rev21-join-over-cap-keeps-policy-tags',
     ];
     for (const result of run.results)

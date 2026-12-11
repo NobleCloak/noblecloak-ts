@@ -131,6 +131,101 @@
         status: 200
         body:
           - { path: data.tags, equals: [finance, refunds, eu] }
+- id: rev21-two-policies-merge-in-requirement-order
+  title: Two policies that ask contribute their tags in the order of the approval's requirements, a tag both carry once, then the caller's
+  tags: [hosted]
+  only: hosted
+  needs: [admin]
+  requires: [policies, approvals]
+  features: [approvals.tags, approvals.requirements]
+  serves_policy_subject_type: [organization, role]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21j:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: one policy asks, keeps the requester out and carries alpha and both
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r21j:${uniq}'] }
+          config: { mode: ask, exclude: [requester], tags: [alpha, both] }
+      expect: { status: 201 }
+      save: { alpha_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${alpha_policy}/publish' }
+      expect: { status: 200 }
+    - name: the other, for every role holder, asks and carries beta and both, so the two are two requirements
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r21j:${uniq}'] }
+          config: { mode: ask, tags: [beta, both] }
+      expect: { status: 201 }
+      save: { beta_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${beta_policy}/publish' }
+      expect: { status: 200 }
+    - name: a call tagged gamma opens one approval
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21j:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [gamma]
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id }
+    - name: the first requirement's policy tags, the tag both carry once, the second's, then the caller's
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 2 }
+          - { path: data.tags, length: 4 }
+          - { path: data.tags.0, in: [alpha, beta] }
+          - { path: data.tags.1, equals: both }
+          - { path: data.tags.2, in: [alpha, beta] }
+          - { path: data.tags.3, equals: gamma }
+      save:
+        first_policy: data.requirements.0.policies.0.id
+        second_policy: data.requirements.1.policies.0.id
+        first_tag: data.tags.0
+        second_tag: data.tags.2
+    - name: the first tag is the one of the policy of the first requirement
+      as: admin
+      request: { method: GET, path: '/v1/policies/${first_policy}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.config.tags.0, equals: '${first_tag}' }
+    - name: and the third the one of the policy of the second
+      as: admin
+      request: { method: GET, path: '/v1/policies/${second_policy}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.config.tags.0, equals: '${second_tag}' }
 - id: rev21-join-adds-caller-tags-once
   title: A call that joins an open approval adds its caller tags and emits approval.updated, and the same tags again change nothing
   tags: [both]
@@ -182,19 +277,26 @@
             - id: '${approval_id}'
               body:
                 - { path: tags, equals: [early, late] }
-    - name: the same tags again join it and change nothing
-      as: creator
-      request:
-        method: POST
-        path: /v1/approvals
-        body:
-          action: { tool_ref: 'ext:r21c:${uniq}', arguments: { n: 1 } }
-          continuation: { kind: langgraph, delivery: pull }
-          tags: [late, early]
-      expect:
-        status: 200
-        body:
-          - { path: data.id, equals: '${approval_id}' }
+    - name: the same tags again join it, change nothing, and the stream delivers no approval.updated
+      stream_events:
+        as: creator
+        path: /v1/approvals/stream
+        during:
+          - as: creator
+            request:
+              method: POST
+              path: /v1/approvals
+              body:
+                action: { tool_ref: 'ext:r21c:${uniq}', arguments: { n: 1 } }
+                continuation: { kind: langgraph, delivery: pull }
+                tags: [late, early]
+            expect:
+              status: 200
+              body:
+                - { path: data.id, equals: '${approval_id}' }
+        expect:
+          open: true
+          lacks: ['${approval_id}']
     - as: creator
       request: { method: GET, path: '/v1/approvals/${approval_id}' }
       expect:

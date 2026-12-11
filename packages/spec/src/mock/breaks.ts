@@ -238,6 +238,8 @@ export const BREAKS = [
   'tags_absent_on_row',
   'tags_merged_on_conflict',
   'tags_in_identity',
+  'policy_tags_unordered',
+  'join_event_unchanged',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];

@@ -248,6 +248,48 @@ describe('the mock, rev 21: approval tags', () => {
     expect(tagsOf(await m.read(id))).toEqual(['early', 'late']);
   });
 
+  it('grows the tags of an approved approval not yet consumed on a join, with one approval.updated', async () => {
+    const m = await make();
+    const ref = await m.tool();
+    const first = await m.decide(ref, { n: 40 }, { tags: ['early'] });
+    const id = String((m.data(first).approval as Json).id);
+    const approved = await m.call(m.tokens.approver, 'POST', `/v1/approvals/${id}/approve`, {
+      expected_action_digest: m.data(first).action_digest,
+    });
+    expect(approved.status).toBe(200);
+    expect(m.data(approved).state).toBe('approved');
+    const joined = await m.events('', async () => {
+      const again = await m.decide(ref, { n: 40 }, { tags: ['late'] });
+      expect((m.data(again).approval as Json).id).toBe(id);
+    });
+    const updates = joined.filter((e) => e.id === id);
+    expect(updates).toHaveLength(1);
+    expect(updates[0]?.state).toBe('approved');
+    expect(tagsOf(updates[0] ?? {})).toEqual(['early', 'late']);
+    const after = await m.read(id);
+    expect(after.state).toBe('approved');
+    expect(tagsOf(after)).toEqual(['early', 'late']);
+    const unchanged = await m.events('', () => m.decide(ref, { n: 40 }, { tags: ['early'] }));
+    expect(unchanged.filter((e) => e.id === id)).toHaveLength(0);
+  });
+
+  it('merges the tags of two policies in the order of the approval’s requirements', async () => {
+    const m = await make();
+    const ref = await m.tool();
+    const alpha = await m.publish(
+      m.policy(ref, { mode: 'ask', exclude: ['requester'], tags: ['alpha', 'both'] })
+    );
+    const beta = await m.publish({
+      ...m.policy(ref, { mode: 'ask', tags: ['beta', 'both'] }),
+      subjects: [{ type: 'role', id: 'everyone' }],
+    });
+    const decided = await m.decide(ref, { n: 41 }, { tags: ['gamma', 'alpha'] });
+    const approval = await m.read(String((m.data(decided).approval as Json).id));
+    const order = (approval.requirements as Json[]).map((r) => (r.policies as Json[]).at(0)?.id);
+    expect(order).toEqual([alpha, beta]);
+    expect(tagsOf(approval)).toEqual(['alpha', 'both', 'beta', 'gamma']);
+  });
+
   it('merges nothing on a continuation_conflict', async () => {
     const m = await make();
     const ref = await m.tool();
@@ -309,6 +351,52 @@ describe('the mock, rev 21: approval tags', () => {
       expect(answer.status, query).toBe(400);
       expect(String(answer.body.type), query).toMatch(/invalid_request$/);
     }
+  });
+
+  it('refuses a repeated tag parameter and a value with whitespace, and counts a repeated value once', async () => {
+    const m = await make();
+    const ref = await m.tool();
+    const billing = String(m.data(await m.create(ref, { n: 30 }, { tags: ['billing'] })).id);
+    for (const query of ['?tag=billing&tag=ops', '?tag=bill%20ing', '?tag=billing,%20ops']) {
+      const listed = await m.call(m.tokens.creator_user, 'GET', `/v1/approvals${query}`);
+      expect(listed.status, query).toBe(400);
+      expect(String(listed.body.type), query).toMatch(/invalid_request$/);
+      const streamed = await m.mock.app.request(`/v1/approvals/stream${query}`, {
+        headers: { authorization: `Bearer ${m.tokens.creator_user}` },
+      });
+      expect(streamed.status, query).toBe(400);
+    }
+    expect((await m.list('?tag=billing,billing')).map((r) => r.id)).toEqual([billing]);
+    // Eight distinct values, one of them named twice, is within the cap; nine distinct is not.
+    const eight = ['billing', 't1', 't2', 't3', 't4', 't5', 't6', 't7'];
+    expect((await m.list(`?tag=${[...eight, 'billing'].join(',')}`)).map((r) => r.id)).toEqual([
+      billing,
+    ]);
+    const nine = await m.call(
+      m.tokens.creator_user,
+      'GET',
+      `/v1/approvals?tag=${[...eight, 't8'].join(',')}`
+    );
+    expect(nine.status).toBe(400);
+  });
+
+  it('ANDs tag with created_by=me and with approver=me', async () => {
+    const m = await make();
+    const ref = await m.tool();
+    const mine = String(m.data(await m.create(ref, { n: 31 }, { tags: ['ops'] })).id);
+    const plain = String(m.data(await m.create(ref, { n: 32 })).id);
+    const theirs = String(
+      m.data(await m.create(ref, { n: 33 }, { tags: ['ops'] }, m.tokens.creator)).id
+    );
+    const created = (await m.list('?created_by=me&tag=ops')).map((r) => r.id);
+    expect(created).toContain(mine);
+    expect(created).not.toContain(plain);
+    expect(created).not.toContain(theirs);
+    const approvable = (await m.list('?approver=me&tag=ops', m.tokens.approver)).map((r) => r.id);
+    expect(approvable).toContain(mine);
+    expect(approvable).toContain(theirs);
+    expect(approvable).not.toContain(plain);
+    expect(await m.list('?approver=me&tag=zzz', m.tokens.approver)).toEqual([]);
   });
 
   it('filters the stream by tag, and refuses a malformed one', async () => {
@@ -429,7 +517,18 @@ describe('the mock, rev 21: approval tags', () => {
         action: { tool_ref: ref, arguments: { n: 16 } },
       });
       expect(consumed.status).toBe(200);
+      // The outcome record of the tagged approval, so the check below reads a record body, not an empty page.
+      const outcome = await m.call(m.tokens.creator_user, 'POST', '/v1/records', {
+        tool_ref: ref,
+        decision: 'step_up',
+        approval_id: id,
+        outcome: { status: 'succeeded' },
+      });
+      expect(outcome.status, JSON.stringify(outcome.body)).toBe(201);
+      expect((m.data(outcome).approval_link as Json).linked).toBe(true);
       const records = await m.call(m.tokens.admin, 'GET', '/v1/records');
+      expect(records.status).toBe(200);
+      expect((records.body.data as Json[]).length).toBeGreaterThan(0);
       expect(JSON.stringify(records.body)).not.toContain('"tags"');
       const rest = without(
         read,
@@ -494,6 +593,31 @@ describe('the mock, rev 21: a deployment without approvals.tags', () => {
     const id = String(m.data(await m.create(ref, { n: 2 })).id);
     expect(await m.read(id)).not.toHaveProperty('tags');
     expect((await m.list('')).every((r) => !('tags' in r))).toBe(true);
+  });
+});
+
+describe('the mock, rev 21: a deployment that lists approvals.tags but does not compose policies', () => {
+  it('on edge: takes caller tags, keeps tags out of policy_forms, and takes no policy write at all', async () => {
+    const m = await make({ deployment: 'edge' });
+    const caps = m.data(await m.call(m.tokens.admin, 'GET', '/v1/capabilities'));
+    expect(caps.features).toContain(FEATURE);
+    expect(configMembers(caps)).not.toContain('tags');
+    expect(configMembers(caps)).not.toContain('rules');
+    const ref = await m.tool();
+    const opened = await m.create(ref, { n: 1 }, { tags: ['eu'] });
+    expect(opened.status).toBe(201);
+    expect(tagsOf(await m.read(String(m.data(opened).id)))).toEqual(['eu']);
+    // The edge mock serves no policy authoring (a hosted-only family), so a policy `tags` member never reaches a
+    // policy: the write is 404 for the route, as it is for `rules`.
+    const written = await m.call(
+      m.tokens.admin,
+      'POST',
+      '/v1/policies',
+      m.policy(ref, { mode: 'ask', tags: ['finance'] })
+    );
+    expect(written.status).toBe(404);
+    // The 422 itself is pinned by the `tags: false` test below: the mock's only policy-writing deployment that does
+    // not take policy tags. `ruleMembersRefused` refuses on `policyTagsServed()`, false on edge and there alike.
   });
 });
 

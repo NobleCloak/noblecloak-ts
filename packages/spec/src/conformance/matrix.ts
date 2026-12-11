@@ -1464,6 +1464,16 @@ export const MATRIX: readonly Flip[] = [
     deployment: 'hosted',
     fails: ['rev21-tags-are-not-identity'],
   },
+  {
+    flip: 'policy_tags_unordered',
+    deployment: 'hosted',
+    fails: ['rev21-two-policies-merge-in-requirement-order'],
+  },
+  {
+    flip: 'join_event_unchanged',
+    deployment: 'hosted',
+    fails: ['rev21-join-adds-caller-tags-once'],
+  },
 ];
 
 export interface FlipResult {

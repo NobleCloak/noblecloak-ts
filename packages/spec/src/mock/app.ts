@@ -1827,7 +1827,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       }
       // One `approval.updated` for whatever the join changed: requirements gained, tags added.
       if (!broken('tags_merged_on_conflict') && joinTags(existing)) changed = true;
-      if (changed) notify(existing);
+      // The defect `join_event_unchanged` emits `approval.updated` for a join that changed nothing.
+      if (changed || broken('join_event_unchanged')) notify(existing);
       return { obligation: existing, created: false };
     }
     // Nothing open: an identical call a resolver rejected within the window is refused, or reopened
@@ -2555,12 +2556,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
 
   /**
    * Rev 21: the `tag` query parameter of the list and the stream: undefined when absent, else the tags named (any of
-   * them matches). Where the mock does not serve `approvals.tags` the parameter is 400; where it does, an empty value,
-   * a value out of the format and more than 8 values are. The defect `tag_filter_ignored` ignores the parameter
-   * altogether, its value included.
+   * them matches). Where the mock does not serve `approvals.tags` the parameter is 400; where it does, a repeated
+   * parameter, an empty value, a value out of the format (whitespace included) and more than 8 distinct values are.
+   * A value named twice counts once. The defect `tag_filter_ignored` ignores the parameter altogether, its value
+   * included.
    */
   const tagFilter = (c: Ctx): ReadonlySet<string> | undefined | Response => {
-    const raw = c.req.query('tag');
+    const all = c.req.queries('tag');
+    const raw = all?.[0];
     if (raw === undefined || broken('tag_filter_ignored')) return undefined;
     if (!tagsServed())
       return problem(
@@ -2569,7 +2572,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         'invalid_request',
         'tag: this deployment does not serve approval tags (approvals.tags is not listed).'
       );
-    const values = raw.split(',');
+    if ((all?.length ?? 0) > 1)
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        'tag is given once, with its values separated by commas (tag=a,b).'
+      );
+    const values = [...new Set(raw.split(','))];
     const why = tagsProblem(values, 'tag');
     if (why !== undefined) return problem(c, 400, 'invalid_request', why);
     return new Set(values);
@@ -4302,26 +4312,37 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     'approvers',
     'exclude',
     QUORUM_MEMBER,
-    // Rev 21: a policy's tags reach an approval only through the composition `ruledDecision` runs.
+    // Rev 21: a policy's tags reach an approval only through the composition `ruledDecision` runs. Side effect: a
+    // policy that carries only `tags` (no rule, approvers or count) is composed too, so where `approvals.requirements`
+    // is served the approval its ask opens carries a `requirements` member (one requirement, the administrators),
+    // where the fixture decision would have opened one without it.
     TAGS_MEMBER,
   ];
 
   /**
-   * Rev 21: the policy tags of an approval opened by `contributing` (the policies whose result asked, in the order
-   * they contributed requirements): each policy's own `tags`, then those of its rule that decided, when one did.
-   * Merged (de-duplicated, the earliest 8 kept) where the caller's tags are merged, in `openObligation`.
+   * Rev 21: the policy tags of an approval, in the order the document defines: walk `requirements` in order, within
+   * each its `policies` in order, and for each policy take its config's `tags`, then those of its rule that decided
+   * (when one did). `contributing` supplies each policy's config and walk. Merged (de-duplicated, the earliest 8 kept)
+   * with the caller's tags in `openObligation`. The defect `policy_tags_unordered` walks the requirements backwards.
    */
   const policyTagsOf = (
-    contributing: readonly { version: PolicyVersion; walk: WalkResult }[]
-  ): string[] =>
-    contributing.flatMap((entry) => {
-      const config = entry.version.config;
-      const rules = Array.isArray(config.rules) ? (config.rules as Obj[]) : [];
-      const rule = entry.walk.rule === undefined ? undefined : rules[entry.walk.rule.index];
-      const own = (value: unknown): string[] =>
-        Array.isArray(value) ? value.filter((tag): tag is string => typeof tag === 'string') : [];
-      return [...own(config.tags), ...own(rule?.tags)];
-    });
+    requirements: readonly Requirement[],
+    contributing: readonly { id: string; version: PolicyVersion; walk: WalkResult }[]
+  ): string[] => {
+    const own = (value: unknown): string[] =>
+      Array.isArray(value) ? value.filter((tag): tag is string => typeof tag === 'string') : [];
+    const walked = broken('policy_tags_unordered') ? [...requirements].reverse() : requirements;
+    return walked.flatMap((requirement) =>
+      requirement.policies.flatMap((ref) => {
+        const entry = contributing.find((e) => e.id === ref.id);
+        if (entry === undefined) return [];
+        const config = entry.version.config;
+        const rules = Array.isArray(config.rules) ? (config.rules as Obj[]) : [];
+        const rule = entry.walk.rule === undefined ? undefined : rules[entry.walk.rule.index];
+        return [...own(config.tags), ...own(rule?.tags)];
+      })
+    );
+  };
 
   /**
    * Rev 16: the requirements of an approval opened by `contributing` (the policies whose result asked, each once):
@@ -4420,14 +4441,17 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const asks = mode === 'ask' || mode === 'escalate';
     // A stopped walk asks, so only a composed ask can have contributing walks that missed a fact.
     const missing = [...new Set(contributing.flatMap((e) => e.walk.missing_facts ?? []))];
+    const requirements =
+      asks && requirementsServed() ? requirementsOf(contributing, facts) : undefined;
     return {
       mode,
       policy: { id: deciding.id, version: deciding.version.version },
       ...(missing.length > 0 ? { missing_facts: missing } : {}),
-      ...(asks && requirementsServed()
-        ? { requirements: requirementsOf(contributing, facts) }
+      ...(requirements === undefined ? {} : { requirements }),
+      // Policy tags are served only where requirements are (`policyTagsServed` implies `requirementsServed`).
+      ...(requirements !== undefined && policyTagsServed()
+        ? { tags: policyTagsOf(requirements, contributing) }
         : {}),
-      ...(asks && policyTagsServed() ? { tags: policyTagsOf(contributing) } : {}),
     };
   };
 
