@@ -57,6 +57,10 @@ export const FEATURES = [
   'approvals.quorum',
   // Rev 20: a `continuation_conflict` names the open approval whose continuation differs (`approval_id`).
   'continuations.conflict_approval_id',
+  // Rev 21: approvals carry tags (caller and policy, merged) and lists and the stream filter by them.
+  'approvals.tags',
+  // Rev 21: created_by=owned, and the creator of a service principal reads its approvals as their creator.
+  'approvals.created_by_owned',
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

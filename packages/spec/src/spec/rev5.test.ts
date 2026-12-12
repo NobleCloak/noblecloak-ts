@@ -76,7 +76,10 @@ describe('policy is optional on Approval and Resumption', () => {
     (name) => {
       const schema = obj(schemas[name], name);
       expect(schema.required as string[]).not.toContain('policy');
-      expect(props(name).policy).toEqual({ $ref: '#/components/schemas/PolicyRef' });
+      // Rev 21: an Approval names its policy (`NamedPolicyRef`); the Resumption keeps the bare reference.
+      expect(props(name).policy).toEqual({
+        $ref: `#/components/schemas/${name === 'Approval' ? 'NamedPolicyRef' : 'PolicyRef'}`,
+      });
       expect(flat(schema.description)).toContain('absent means no explicit policy matched');
       expect(flat(schema.description)).toContain('never synthesised and never null');
     }

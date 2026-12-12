@@ -31,6 +31,7 @@ import {
   excludeProblems,
   isMode,
   rulesProblems,
+  tagsProblems,
   toolInvocationProblems,
 } from '../validate.js';
 import type { Problem } from '../validate.js';
@@ -82,6 +83,7 @@ const KNOWN_NOBLECLOAK = new Set<string>([
   ANNOTATION.approvers,
   ANNOTATION.exclude,
   ANNOTATION.approvalsNeeded,
+  ANNOTATION.tags,
   ANNOTATION.rules,
   ANNOTATION.encoding,
   ANNOTATION.baseline,
@@ -493,6 +495,13 @@ export function decodeStatement(
     (value) => approvalsNeededProblems(value, ''),
     problems
   ) as ToolInvocationConfig['approvals_needed'];
+  const tags = readMember(
+    annotations.get(ANNOTATION.tags),
+    at(ANNOTATION.tags),
+    '@noblecloak_tags',
+    (value) => tagsProblems(value, ''),
+    problems
+  ) as ToolInvocationConfig['tags'];
   const onDenyText = annotations.get(ANNOTATION.onDeny);
   const onDeny = onDenyText === 'resume' || onDenyText === 'halt' ? onDenyText : undefined;
   if (onDenyText !== undefined && onDeny === undefined)
@@ -575,6 +584,7 @@ export function decodeStatement(
     ...(approvers === undefined ? {} : { approvers }),
     ...(exclude === undefined ? {} : { exclude }),
     ...(approvalsNeeded === undefined ? {} : { approvals_needed: approvalsNeeded }),
+    ...(tags === undefined ? {} : { tags }),
   };
   const name = annotations.get(ANNOTATION.name);
   const description = annotations.get(ANNOTATION.description);

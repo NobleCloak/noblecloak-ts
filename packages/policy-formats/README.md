@@ -128,8 +128,9 @@ Each exported statement carries `@noblecloak_policy` (the policy id), `@nobleclo
 `@noblecloak_mode` and, when present, `@noblecloak_name`, `@noblecloak_description`,
 `@noblecloak_on_deny`, `@noblecloak_expires_after`, `@noblecloak_approver_groups` and, from contract rev 16,
 `@noblecloak_approvers`, `@noblecloak_exclude` and `@noblecloak_rules` (each the canonical JSON of the member) and, from
-contract rev 19, `@noblecloak_approvals_needed` (the policy's count of distinct approvers, a JSON integer from 1 to 10),
-then `@id` set to `noblecloak.<outcome>:<policy id>`, where the outcome is the mode, or for a policy with rules
+contract rev 19, `@noblecloak_approvals_needed` (the policy's count of distinct approvers, a JSON integer from 1 to 10) and, from
+contract rev 21, `@noblecloak_tags` (the policy's tags, a canonical JSON array of at most 8 tags in their own order; a
+rule's tags ride inside `@noblecloak_rules`), then `@id` set to `noblecloak.<outcome>:<policy id>`, where the outcome is the mode, or for a policy with rules
 the tightest outcome. On AGT main that `@id` is the deny reason, and an `@advice` escalate
 carries the same string as its `reason`, the one per-policy string that reaches an AGT approval resolver.
 
@@ -150,21 +151,22 @@ is unsupported: it is an organisation setting for who may satisfy approvals, not
 
 ### Cedar (NobleCloak dialect)
 
-| NobleCloak                                             | Cedar                                                                                         | Class                                                       |
-| ------------------------------------------------------ | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------- |
-| `user`, `agent`, `service` subject                     | `principal == NobleCloak::User::"<id>"` (`Agent`, `Service`)                                  | exact                                                       |
-| `role`, `group` subject                                | `principal in NobleCloak::Role::"<key>"` (`Group`)                                            | exact (the evaluator needs membership entities)             |
-| `organization` subject                                 | unconstrained `principal`                                                                     | exact                                                       |
-| one tool / several / all                               | `resource == NobleCloak::Tool::"<ref>"` / `when { [...].contains(resource) }` / unconstrained | exact                                                       |
-| `always_allow`, `deny`                                 | `permit`, `forbid`                                                                            | exact                                                       |
-| `ask`, `escalate`                                      | `forbid` + `@noblecloak_encoding("fail_closed")`                                              | lossy: a Cedar engine has no approval outcome, so it denies |
-| `not_granted`                                          | `forbid`                                                                                      | lossy: denied without the reason `not_granted`              |
-| `on_deny`, `expires_after`, `approver_groups`          | annotations                                                                                   | lossy: not enforced                                         |
-| `name`, `description`                                  | annotations                                                                                   | exact                                                       |
-| `rules` (with `approvers`, `exclude`)                  | tightest outcome as the body + `@noblecloak_rules`, `@noblecloak_encoding("rules_tightest")`  | lossy: the per-call rules are not evaluated                 |
-| `approvers`, `exclude` without `rules`                 | annotations                                                                                   | lossy: not enforced                                         |
-| `approvals_needed` (rev 19; a rule's rides in `rules`) | `@noblecloak_approvals_needed` annotation                                                     | lossy: unmappable, Cedar has no approval count              |
-| `approval_routing`, `duplicate_requests`, `spending`   | none                                                                                          | unsupported                                                 |
+| NobleCloak                                             | Cedar                                                                                         | Class                                                             |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- |
+| `user`, `agent`, `service` subject                     | `principal == NobleCloak::User::"<id>"` (`Agent`, `Service`)                                  | exact                                                             |
+| `role`, `group` subject                                | `principal in NobleCloak::Role::"<key>"` (`Group`)                                            | exact (the evaluator needs membership entities)                   |
+| `organization` subject                                 | unconstrained `principal`                                                                     | exact                                                             |
+| one tool / several / all                               | `resource == NobleCloak::Tool::"<ref>"` / `when { [...].contains(resource) }` / unconstrained | exact                                                             |
+| `always_allow`, `deny`                                 | `permit`, `forbid`                                                                            | exact                                                             |
+| `ask`, `escalate`                                      | `forbid` + `@noblecloak_encoding("fail_closed")`                                              | lossy: a Cedar engine has no approval outcome, so it denies       |
+| `not_granted`                                          | `forbid`                                                                                      | lossy: denied without the reason `not_granted`                    |
+| `on_deny`, `expires_after`, `approver_groups`          | annotations                                                                                   | lossy: not enforced                                               |
+| `name`, `description`                                  | annotations                                                                                   | exact                                                             |
+| `rules` (with `approvers`, `exclude`)                  | tightest outcome as the body + `@noblecloak_rules`, `@noblecloak_encoding("rules_tightest")`  | lossy: the per-call rules are not evaluated                       |
+| `approvers`, `exclude` without `rules`                 | annotations                                                                                   | lossy: not enforced                                               |
+| `approvals_needed` (rev 19; a rule's rides in `rules`) | `@noblecloak_approvals_needed` annotation                                                     | lossy: unmappable, Cedar has no approval count                    |
+| `tags` (rev 21; a rule's rides in `rules`)             | `@noblecloak_tags` annotation                                                                 | lossy: kept in the annotation, a Cedar engine does not enforce it |
+| `approval_routing`, `duplicate_requests`, `spending`   | none                                                                                          | unsupported                                                       |
 
 ### AGT
 
@@ -182,6 +184,7 @@ is unsupported: it is an organisation setting for who may satisfy approvals, not
 | `rules` (with `approvers`, `exclude`)                      | tightest outcome as the body (`permit` + `@advice` or `forbid`) + `@noblecloak_rules`, `rules_tightest`               | lossy: the per-call rules are not evaluated                                |
 | `approvers`, `exclude` without `rules`                     | annotations                                                                                                           | lossy: not enforced                                                        |
 | `approvals_needed` (rev 19; a rule's rides in `rules`)     | `@noblecloak_approvals_needed` annotation                                                                             | lossy: unmappable, AGT has no approval count                               |
+| `tags` (rev 21; a rule's rides in `rules`)                 | `@noblecloak_tags` annotation                                                                                         | lossy: kept in the annotation, an AGT engine does not enforce it           |
 | `approval_routing`, `duplicate_requests`, `spending`       | none                                                                                                                  | unsupported                                                                |
 
 On import, AGT `rego`, `custom` and `test` policies, intervention points other than `pre_tool_call`,

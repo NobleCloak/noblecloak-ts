@@ -231,6 +231,28 @@ export const BREAKS = [
   // Rev 20: a continuation_conflict names the open approval.
   'conflict_approval_id_omitted',
   'batch_conflict_not_prescanned',
+  // Rev 21: approval tags.
+  'tags_dropped_on_join',
+  'tag_filter_ignored',
+  'policy_tags_after_caller',
+  'tags_absent_on_row',
+  'tags_merged_on_conflict',
+  'tags_in_identity',
+  'policy_tags_unordered',
+  'policy_tags_change_eligibility',
+  'join_event_unchanged',
+  // Rev 21: created_by=owned and owner visibility.
+  'owned_ignores_service_principals',
+  'owner_not_treated_as_creator',
+  'owner_not_creator_for_arguments',
+  'owner_not_requester_for_self_approval',
+  // Rev 21: names on an approval (no feature flag).
+  'email_to_non_user_reader',
+  'policy_name_is_id',
+  'tool_display_name_is_ref',
+  'email_for_named_service_principal',
+  'name_on_resumption',
+  'policy_name_on_record',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];

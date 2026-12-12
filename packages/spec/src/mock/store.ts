@@ -107,6 +107,12 @@ export interface Obligation {
    * undefined on every other approval, which has one requirement, satisfied as before rev 16.
    */
   requirements?: Requirement[];
+  /**
+   * Rev 21: the approval's tags (`Approval.tags`): the policy tags of the step-up that opened it, then the caller tags,
+   * de-duplicated, at most 8, and the caller tags of each join added up to that cap. Never removed. Shown only where
+   * the mock serves `approvals.tags`.
+   */
+  tags: string[];
 }
 
 /** A resolver's rejection of an identity (rev 10): the rejected approval and when it was resolved. */
@@ -148,6 +154,11 @@ export interface ToolRow {
   side_effect_level: string;
   data_routing: string;
   owner: { kind: string; id: string };
+  /**
+   * Mock-only (rev 21): the catalog's display name for the tool, read as `Approval.tool_display_name`. Set on some seed
+   * tools and never equal to `tool_ref`; a tool registered through the API has none, and it is not a `Tool` member.
+   */
+  title?: string;
   /** Mock-only: the fixture lookup that stands in for a policy. */
   mode: 'always_allow' | 'ask' | 'deny';
   /** Mock-only: no explicit policy matches this tool, so its decision carries no `policy`. */

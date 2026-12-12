@@ -540,7 +540,9 @@ describe('the mock, rev 16: requirements', () => {
     expect(opened.requirements).toEqual([
       {
         id: 'r1',
-        policies: [{ id: one, version: expect.any(Number) as unknown }],
+        policies: [
+          { id: one, version: expect.any(Number) as unknown, name: expect.any(String) as unknown },
+        ],
         approvers: [{ role: 'finance' }],
         exclude: [],
         needed: 1,
@@ -549,7 +551,9 @@ describe('the mock, rev 16: requirements', () => {
       },
       {
         id: 'r2',
-        policies: [{ id: two, version: expect.any(Number) as unknown }],
+        policies: [
+          { id: two, version: expect.any(Number) as unknown, name: expect.any(String) as unknown },
+        ],
         approvers: [{ role: 'team_lead' }],
         exclude: [],
         needed: 1,

@@ -2,10 +2,12 @@
 import {
   MOCK_MODULE_ORIGIN,
   RESERVED_TOOL_PREFIX,
+  RETIRED_OWNED_SERVICE_SUB,
   SYSTEM_TOOL_REFS,
   TOOL_REF_IN_USE,
 } from '../mock/app.js';
 import { startMock } from '../mock/serve.js';
+import type { RunningMock } from '../mock/serve.js';
 import type { MockOptions } from '../mock/app.js';
 import type { Break } from '../mock/breaks.js';
 import { loadSpec } from '../spec/load.js';
@@ -40,8 +42,8 @@ export interface MockRun {
   /**
    * What a deployment restricts, as the `nc-mock` flags say it (`--approval-arguments-max-bytes`,
    * `--deliveries`, `--restrict-tool-registration`, `--max-body-bytes`, `--resolutions`; `restrictPolicyTargets`, rev 18's
-   * `proposals`, rev 19's `quorum` and rev 20's `conflictApprovalId` have no flag). Every run is given the
-   * administrator's token, as a real run is by `--admin-token`.
+   * `proposals`, rev 19's `quorum`, rev 20's `conflictApprovalId` and rev 21's `tags`, `owned` and `names` have no flag). Every
+   * run is given the administrator's token, as a real run is by `--admin-token`.
    */
   readonly restrictions?: Pick<
     MockOptions,
@@ -57,6 +59,9 @@ export interface MockRun {
     | 'proposals'
     | 'quorum'
     | 'conflictApprovalId'
+    | 'tags'
+    | 'owned'
+    | 'names'
   >;
   /** Serve every echoed continuation with its object members in reverse order (same value, other bytes). */
   readonly reorderContinuation?: boolean;
@@ -129,6 +134,85 @@ export const NO_RUNS_RUN: MockRun = {
   ],
 };
 
+/**
+ * Opens one pending approval as `token` on an organisation tool `toolRef` it registers as the administrator, and moves
+ * its expiry past any clock a run advances, so it is still pending when a scenario reads it. Undefined where the mock
+ * serves no approvals.
+ */
+async function openSeededApproval(
+  mock: RunningMock,
+  token: string,
+  toolRef: string
+): Promise<string | undefined> {
+  const tokens = await mock.tokens();
+  const send = (as: string, path: string, body: unknown): Promise<Response> =>
+    fetch(`${mock.baseUrl}${path}`, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${as}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+  const registered = await send(tokens.admin, '/v1/tools', {
+    tool_ref: toolRef,
+    transport: 'external',
+    input_schema: { type: 'object' },
+    side_effect_level: 'write',
+    owner_kind: 'org',
+  });
+  if (registered.status !== 201) return undefined;
+  const opened = await send(token, '/v1/approvals', {
+    action: { tool_ref: toolRef, arguments: { seeded: true } },
+    continuation: { kind: 'langgraph', delivery: 'pull' },
+  });
+  if (opened.status !== 201) return undefined;
+  const id = ((await opened.json()) as { data: { id: string } }).data.id;
+  const obligation = mock.state.obligations.get(id);
+  if (obligation !== undefined) obligation.expiresAt = new Date('9999-12-31T00:00:00Z');
+  return id;
+}
+
+/**
+ * Rev 21: what an operator does before passing `--approver-owned-approval-id`, done against the mock: the service
+ * principal the `approver` user created opens one approval. Returns its id, or undefined where the mock serves no
+ * approvals.
+ */
+export async function seedApproverOwnedApproval(mock: RunningMock): Promise<string | undefined> {
+  const tokens = await mock.tokens();
+  return openSeededApproval(mock, tokens.approver_owned_service, 'ext:mock:approver-owned');
+}
+
+/** Rev 21: both owned-approval fixtures of a mock run, seeded (see the two seed functions). */
+export async function seedOwnedFixtures(
+  mock: RunningMock
+): Promise<{ revoked_owned_approval_id?: string; approver_owned_approval_id?: string }> {
+  const revoked = await seedRevokedOwnedApproval(mock);
+  const approverOwned = await seedApproverOwnedApproval(mock);
+  return {
+    ...(revoked === undefined ? {} : { revoked_owned_approval_id: revoked }),
+    ...(approverOwned === undefined ? {} : { approver_owned_approval_id: approverOwned }),
+  };
+}
+
+/**
+ * Rev 21: what an operator does before passing `--revoked-owned-approval-id`, done against the mock. The mock's second
+ * service principal that `service_owner` created opens one approval, and is then retired through mock control (revoked
+ * for the rest of the mock's life, so the reset after a control scenario does not bring it back). The approval's expiry
+ * is moved past any clock a run advances, so it is still pending when the scenario reads it. Returns its id, or
+ * undefined where the mock serves no approvals.
+ */
+export async function seedRevokedOwnedApproval(mock: RunningMock): Promise<string | undefined> {
+  const tokens = await mock.tokens();
+  const id = await openSeededApproval(mock, tokens.retired_owned_service, 'ext:mock:revoked-owned');
+  if (id === undefined) return undefined;
+  const retired = await fetch(`${mock.baseUrl}/__mock/control`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ retire_service_principal: RETIRED_OWNED_SERVICE_SUB }),
+  });
+  if (!retired.ok)
+    throw new Error(`retiring the owned service principal: ${String(retired.status)}`);
+  return id;
+}
+
 /** Starts a mock with `run.breaks` flipped, runs the suite against it and stops it. */
 export async function runAgainstMock(run: MockRun): Promise<Report> {
   const spec = run.spec ?? loadSpec(PUBLIC_SOURCE());
@@ -147,6 +231,7 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
   );
   try {
     const tokens = await mock.tokens();
+    const ownedFixtures = await seedOwnedFixtures(mock);
     const target: Target = {
       baseUrl: mock.baseUrl,
       deployment: run.deployment,
@@ -168,8 +253,13 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
         admin: tokens.admin,
         approver_surface_token: tokens.approver_surface_token,
         approver_token_without_resolve_scope: tokens.approver_token_without_resolve_scope,
+        service_owner: tokens.service_owner,
+        owned_service: tokens.owned_service,
       },
-      fixtures: MOCK_FIXTURES,
+      fixtures: {
+        ...MOCK_FIXTURES,
+        ...ownedFixtures,
+      },
       clockControl: `${mock.baseUrl}/__mock/advance`,
       mockControl: `${mock.baseUrl}/__mock/control`,
       ...(run.capabilities === undefined ? {} : { fetch: overlayCapabilities(run.capabilities) }),
