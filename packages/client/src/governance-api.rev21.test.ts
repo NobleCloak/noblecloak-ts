@@ -83,6 +83,24 @@ describe('FeatureNotServedError (contract rev 21)', () => {
     expect(seen.some((s) => s.url.pathname === '/v1/capabilities')).toBe(false);
   });
 
+  it('sends no tags member for an empty array, on decide and createApproval, and no tag parameter on the list', async () => {
+    const { api, seen } = harness([]);
+    await api.decide({ action, tags: [] });
+    await api.createApproval({
+      action,
+      continuation: { kind: 'webhook', delivery: 'pull' },
+      tags: [],
+    });
+    await api.listApprovals('pending', undefined, { tags: [] });
+    const posts = seen.filter((s) => s.method === 'POST');
+    expect(posts.map((s) => s.url.pathname)).toEqual(['/v1/decisions', '/v1/approvals']);
+    for (const post of posts) {
+      expect(Object.keys(post.body as object), post.url.pathname).not.toContain('tags');
+    }
+    const list = seen.find((s) => s.url.pathname === '/v1/approvals' && s.method === 'GET');
+    expect(list?.url.searchParams.has('tag')).toBe(false);
+  });
+
   it('sends tag=a,b on listApprovals where the feature is listed', async () => {
     const { api, seen } = harness(['approvals.tags']);
     await api.listApprovals('pending', undefined, { tags: ['a', 'b'] });

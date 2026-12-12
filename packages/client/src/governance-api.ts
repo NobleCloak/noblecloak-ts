@@ -188,12 +188,15 @@ export class GovernanceApi {
   /**
    * Decides one call (`POST /v1/decisions`). A non-empty `tags` needs `approvals.tags`: a deployment that
    * does not list it makes this throw {@link FeatureNotServedError} before anything but the (cached)
-   * capabilities read is sent. An empty `tags` counts as none.
+   * capabilities read is sent. An empty `tags` counts as none and is not sent (a rev 20 deployment closes the
+   * body and would answer 400). When the capabilities read for that check is itself a problem (a 4xx), that
+   * problem is returned as this call's own answer: the decision is not sent.
    */
   decide(body: DecisionRequest): Promise<Answer<Decision>> {
+    const sent = this.#withoutEmptyTags(body);
     const send = (): Promise<Answer<Decision>> =>
       this.#call(
-        () => this.#client.POST('/v1/decisions', { body }),
+        () => this.#client.POST('/v1/decisions', { body: sent }),
         (data) => data as Decision
       );
     return this.#hasTags(body.tags) ? this.#requiring(TAGS_FEATURE, send) : send();
@@ -203,19 +206,30 @@ export class GovernanceApi {
     return tags !== undefined && tags.length > 0;
   }
 
+  /** The body without an empty `tags` member: an empty list is no tags, and an older deployment refuses the member. */
+  #withoutEmptyTags<T extends { tags?: readonly string[] | undefined }>(body: T): T {
+    if (body.tags === undefined || body.tags.length > 0) return body;
+    const rest: Record<string, unknown> = { ...body };
+    delete rest.tags;
+    return rest as T;
+  }
+
   /**
    * Opens an approval for an action (`POST /v1/approvals`): the data is the handle, `created` telling a new
-   * obligation from an open one the same call already had. The idempotency key is optional.
+   * obligation from an open one the same call already had. The idempotency key is optional. A non-empty `tags`
+   * needs `approvals.tags` as for {@link GovernanceApi.decide}; an empty one is not sent, and a capabilities read
+   * for that check that is a problem is returned as this call's own answer.
    */
   createApproval(
     body: CreateApprovalRequest,
     idempotencyKey?: string
   ): Promise<Answer<ApprovalHandle>> {
+    const sent = this.#withoutEmptyTags(body);
     const send = (): Promise<Answer<ApprovalHandle>> =>
       this.#call(
         () =>
           this.#client.POST('/v1/approvals', {
-            body,
+            body: sent,
             ...(idempotencyKey === undefined
               ? {}
               : { params: { header: { 'Idempotency-Key': idempotencyKey } } }),
@@ -318,7 +332,9 @@ export class GovernanceApi {
    * One page of the approvals in `state` that this principal created, newest first (`created_by=me`: a
    * worker may run under a user token, which sees its organisation's approvals, so it always asks).
    * `options.tags` keeps the approvals carrying any of them (`tag=a,b`) and needs `approvals.tags`: a
-   * deployment that does not list it makes this throw {@link FeatureNotServedError} without listing.
+   * deployment that does not list it makes this throw {@link FeatureNotServedError} without listing. An empty
+   * `tags` is no filter (no `tag` parameter) and reads nothing; when the capabilities read for the check is itself
+   * a problem (a 4xx), that problem is returned as this call's own answer and nothing is listed.
    */
   listApprovals(
     state: Schemas['ApprovalState'],
