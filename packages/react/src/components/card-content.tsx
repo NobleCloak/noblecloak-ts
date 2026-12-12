@@ -185,14 +185,19 @@ export function CardContent({
   expandLabel = 'cardReadFullToApprove',
 }: CardContentProps) {
   const { Button } = useNc();
-  // Pressing the button removes it: the full call takes focus, so focus does not drop to the page.
+  // Pressing the button removes it: the full call takes focus, so focus does not drop to the page. It is focused
+  // without scrolling: Chromium scrolls a focused element taller than the view to its top edge even when its start is
+  // already on screen, which pushes the card's sentence off the top. Only a call whose start is out of view is
+  // scrolled, to bring that start in.
   const fullRef = useRef<HTMLDivElement>(null);
   const pressed = useRef(false);
   useEffect(() => {
-    if (expanded && pressed.current) {
-      pressed.current = false;
-      fullRef.current?.focus();
-    }
+    const full = fullRef.current;
+    if (!expanded || !pressed.current || full === null) return;
+    pressed.current = false;
+    full.focus({ preventScroll: true });
+    const top = full.getBoundingClientRect().top;
+    if (top < 0 || top > window.innerHeight) full.scrollIntoView({ block: 'start' });
   }, [expanded]);
 
   if (args === undefined) {

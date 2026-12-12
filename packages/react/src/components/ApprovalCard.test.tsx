@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { cleanup, render, screen, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type {
   ApprovalDetailState,
@@ -160,6 +160,24 @@ describe('ApprovalCard', () => {
     expect(approve.disabled).toBe(false);
     await user.click(approve);
     expect(approveCalls(controller)).toEqual([{ method: 'approve', args: ['apr_1'] }]);
+  });
+
+  it('2a. the full call takes focus without the page jumping past the card sentence', async () => {
+    const user = userEvent.setup();
+    const focus = vi.spyOn(HTMLElement.prototype, 'focus');
+    try {
+      renderCard({ args: { to: 'a@b.c', body: 'B'.repeat(1000) } });
+      await user.click(screen.getByRole('button', { name: 'Read full message to approve' }));
+      const full = document.querySelector('.nc-card-full');
+      expect(document.activeElement).toBe(full);
+      // Chromium scrolls a focused element taller than the view to its top edge; the call is focused without that.
+      const own = focus.mock.contexts.flatMap((context, index) =>
+        context === full ? [focus.mock.calls[index]] : []
+      );
+      expect(own).toEqual([[{ preventScroll: true }]]);
+    } finally {
+      focus.mockRestore();
+    }
   });
 
   it('2b. more than eight fields are cut to eight, the rest counted, and must be read in full', async () => {
