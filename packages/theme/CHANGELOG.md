@@ -1,5 +1,15 @@
 # @noblecloak/theme
 
+## 0.2.0
+
+### Minor Changes
+
+- d010eab: Approvals as three tabs of full-width summary cards.
+
+  `@noblecloak/react`: `<Approvals />` shows "Waiting for me", "Waiting on others" and "History". A card loads as it scrolls into view and shows the sentence and the call's content as fields (keys exactly as written, quoted unless a plain identifier), with Approve and Deny on the card under the whole-call rule: offered only when the fields show the whole call, and enabled while the card's own read is loaded and pending. "Show details" gives a plain-language explanation and "Show the raw approval" the ids and digest. The controller gains, all optional, `details`, `readCard`, `releaseCard`, `retryCard`, `others`, `loadOthers` and `loadMoreOthers`; a local `approval_conflict` (`local: true`) means this request changed, so reload it. The `ApprovalsStore` type (exported from `@noblecloak/react/approvals`) gains `readCard`, `releaseCard` and `retryCard` as required members: a host that implements or mocks that type must add them (the controller's stay optional). `detail` is now the focused card: a card becomes it when the person reads its full message, shows its details or starts a decision on it, and a listed card that is the open detail offers Close (`closeDetail`). New label keys: `tabMine`, `tabOthers`, `tabHistory`, `tabCount`, `tabCountMore`, `others*`, `card*`, `details*`, `raw*`, `focusedClose` and `pillLevel`; `tabPending` and `tabRecent` stay but are no longer shown. The request's sentence now reads from `rowTitleAction` and `rowTitleActionNoSource`, naming an unnamed requester with `whoSomeone` or `whoService`; `rowTitleTool` remains only for a tool that cannot be put in words, so a host that translated `rowTitleTool` should translate these four keys too.
+
+  `@noblecloak/theme`: new optional inputs `--nc-shadow`, `--nc-card-radius` and `--nc-card-border`, which `Card` and the approval cards read; they default to a soft shadow, `--nc-radius` and `--nc-border`. Every `Card` now has a faint shadow by default; set `--nc-shadow: none` to keep the old flat look.
+
 ## 0.1.4
 
 ### Patch Changes

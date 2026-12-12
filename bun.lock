@@ -119,7 +119,7 @@
     },
     "packages/react": {
       "name": "@noblecloak/react",
-      "version": "0.12.2",
+      "version": "0.13.0",
       "dependencies": {
         "@noblecloak/client": "workspace:*",
         "@noblecloak/theme": "workspace:*",
@@ -174,7 +174,7 @@
     },
     "packages/theme": {
       "name": "@noblecloak/theme",
-      "version": "0.1.4",
+      "version": "0.2.0",
       "devDependencies": {
         "@playwright/test": "1.65.1",
         "@storybook/react-vite": "10.6.9",
