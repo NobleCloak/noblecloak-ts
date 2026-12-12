@@ -239,6 +239,7 @@ export const BREAKS = [
   'tags_merged_on_conflict',
   'tags_in_identity',
   'policy_tags_unordered',
+  'policy_tags_change_eligibility',
   'join_event_unchanged',
   // Rev 21: created_by=owned and owner visibility.
   'owned_ignores_service_principals',

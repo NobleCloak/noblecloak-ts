@@ -402,6 +402,8 @@ export const MATRIX: readonly Flip[] = [
       'continuation-withheld-from-other-readers',
       'continuation-withheld-from-another-user-of-the-organisation',
       'continuation-on-the-stream-is-the-creators-alone',
+      // Rev 21: the owner of a service principal reads its approval's continuation too.
+      'rev21-owner-reads-as-creator-but-not-continuation',
     ],
   },
   {
@@ -1473,6 +1475,13 @@ export const MATRIX: readonly Flip[] = [
     flip: 'policy_tags_unordered',
     deployment: 'hosted',
     fails: ['rev21-two-policies-merge-in-requirement-order'],
+  },
+  {
+    // Rev 21: a policy that carries only tags is composed as a rule-bearing one, so its approval asks for the
+    // administrators alone and the approver who resolves the same policy without tags is refused.
+    flip: 'policy_tags_change_eligibility',
+    deployment: 'hosted',
+    fails: ['rev21-policy-tags-never-change-who-may-resolve'],
   },
   {
     flip: 'join_event_unchanged',

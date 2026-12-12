@@ -163,7 +163,9 @@ export interface MockOptions {
    * and `on_deny`, never for `continuation`; and it counts as the requester for every self-approval rule. Absent:
    * `{ svc_owned: 'user_owner', svc_owned_retired: 'user_owner', svc_approver_owned: 'user_approver' }`
    * (`MockTokens.owned_service`, `retired_owned_service`, `approver_owned_service`), service principals no scenario
-   * before rev 21 uses.
+   * before rev 21 uses. The user `user_owner` (`MockTokens.service_owner`) is never eligible to approve, whatever this
+   * map holds: the mock keeps it ineligible so its scenarios read what an owner reads, never what an approver may do
+   * (`baseEligible`).
    */
   readonly servicePrincipalCreators?: Readonly<Record<string, string>>;
   /**
@@ -2084,6 +2086,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const continuation = continuationOf(body);
     const refused = guardContinuation(c, continuation);
     if (refused !== undefined) return refused;
+    const fixtureTags = ruled === undefined ? fixturePolicyTags(c, body, tool) : undefined;
     const opened = openObligation(c, {
       tool,
       digest,
@@ -2106,6 +2109,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
             ...(ruled.requirements === undefined ? {} : { requirements: ruled.requirements }),
             ...(ruled.tags === undefined ? {} : { policyTags: ruled.tags }),
           }),
+      // Rev 21: a call the fixture decides still carries the tags of the policies that match it.
+      ...(ruled === undefined && fixtureTags !== undefined ? { policyTags: fixtureTags } : {}),
       // Rev 21: the caller's tags, checked when the request was read (see `bodyTagsRefused`); used only here, on a
       // step-up, so an allow or a deny stores nothing.
       callerTags: callerTagsOf(body),
@@ -2835,6 +2840,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     // Rev 16: the requirements a step-up of the same call would carry, from the policies that match it, so that an
     // approval opened here is routed as one a decision opens. A proposal is no tool a policy governs.
     const ruled = proposed === undefined ? ruledDecision(c, body, tool) : undefined;
+    const policyTags =
+      proposed !== undefined
+        ? undefined
+        : ruled === undefined
+          ? fixturePolicyTags(c, body, tool)
+          : ruled.tags;
     const opened = openObligation(c, {
       tool,
       digest: await digestOf(action),
@@ -2848,7 +2859,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         ? {}
         : { policy: ruled.policy, requirements: ruled.requirements }),
       // Rev 21: the policy tags a step-up of the same call would carry, then the caller's.
-      ...(ruled?.tags === undefined ? {} : { policyTags: ruled.tags }),
+      ...(policyTags === undefined ? {} : { policyTags }),
       callerTags: callerTagsOf(body),
     });
     if (opened instanceof Response) return opened;
@@ -4523,12 +4534,45 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     'approvers',
     'exclude',
     QUORUM_MEMBER,
-    // Rev 21: a policy's tags reach an approval only through the composition `ruledDecision` runs. Side effect: a
-    // policy that carries only `tags` (no rule, approvers or count) is composed too, so where `approvals.requirements`
-    // is served the approval its ask opens carries a `requirements` member (one requirement, the administrators),
-    // where the fixture decision would have opened one without it.
-    TAGS_MEMBER,
+    // `tags` is not here (rev 21): a policy's tags never change who may resolve, so a policy that carries only tags
+    // leaves the decision to the fixture (see `fixturePolicyTags`, which still lands them on the approval).
   ];
+
+  /** The published `tool_invocation` policies of the caller's organisation that cover `tool` for a subject the caller holds. */
+  const matchedPolicies = (
+    c: Ctx,
+    body: Obj,
+    tool: ToolRow
+  ): { id: string; version: PolicyVersion }[] => {
+    const p = principalOf(c);
+    const holder = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
+    const matched: { id: string; version: PolicyVersion }[] = [];
+    for (const row of state.policies.values()) {
+      if (row.org !== p.org) continue;
+      const version = inForce(String(row.id));
+      if (version?.kind !== 'tool_invocation' || !targetsCover(version.targets, tool.tool_ref))
+        continue;
+      if (version.subjects.some((subject) => holder(subject)))
+        matched.push({ id: String(row.id), version });
+    }
+    return matched;
+  };
+
+  /**
+   * Rev 21: the policy tags of a call the fixture decides (no matched policy is rule-bearing), where policy tags are
+   * served: the `tags` of each matched published policy's config, in order. Only the tags are read, so a policy that
+   * carries tags alone leaves the decision, the requirements and who may resolve as they would be without them. The
+   * defect `policy_tags_change_eligibility` is `ruledDecision` treating such a policy as rule-bearing.
+   */
+  const fixturePolicyTags = (c: Ctx, body: Obj, tool: ToolRow): string[] | undefined => {
+    if (!policyTagsServed()) return undefined;
+    const tags = matchedPolicies(c, body, tool).flatMap((m) =>
+      Array.isArray(m.version.config.tags)
+        ? m.version.config.tags.filter((tag): tag is string => typeof tag === 'string')
+        : []
+    );
+    return tags.length === 0 ? undefined : tags;
+  };
 
   /**
    * Rev 21: the policy tags of an approval, in the order the document defines: walk `requirements` in order, within
@@ -4628,19 +4672,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       }
     | undefined => {
     if (!rulesServed()) return undefined;
-    const p = principalOf(c);
     const action = isObj(body.action) ? body.action : {};
-    const holder = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
-    const matched: { id: string; version: PolicyVersion }[] = [];
-    for (const row of state.policies.values()) {
-      if (row.org !== p.org) continue;
-      const version = inForce(String(row.id));
-      if (version?.kind !== 'tool_invocation' || !targetsCover(version.targets, tool.tool_ref))
-        continue;
-      if (version.subjects.some((subject) => holder(subject)))
-        matched.push({ id: String(row.id), version });
-    }
-    if (!matched.some((m) => RULE_BEARING.some((member) => m.version.config[member] !== undefined)))
+    const matched = matchedPolicies(c, body, tool);
+    const ruleBearing = broken('policy_tags_change_eligibility')
+      ? [...RULE_BEARING, TAGS_MEMBER]
+      : RULE_BEARING;
+    if (!matched.some((m) => ruleBearing.some((member) => m.version.config[member] !== undefined)))
       return undefined;
     const facts = readFacts(isObj(action.arguments) ? action.arguments : undefined, tool.facts);
     const evaluated = matched.map((m) => ({ ...m, walk: evaluatePolicy(m.version.config, facts) }));

@@ -696,3 +696,111 @@
         body:
           - { path: data.action_digest, equals: '${digest}' }
           - { path: data, lacks_key: tags }
+- id: rev21-policy-tags-never-change-who-may-resolve
+  title: The same policy published with tags and without, on two tools, asks for the same approvers, and the same approver resolves both
+  tags: [hosted, negative]
+  only: hosted
+  needs: [admin, approver]
+  requires: [policies, approvals]
+  features: [approvals.tags, approvals.requirements, policies.rules]
+  serves_policy_subject_type: organization
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21e:plain:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21e:tagged:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: an ask policy on the first tool, without tags
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r21e:plain:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { plain_policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${plain_policy_id}/publish' }
+      expect: { status: 200 }
+    - name: the same policy on the second tool, with tags
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r21e:tagged:${uniq}'] }
+          config: { mode: ask, tags: [x] }
+      expect: { status: 201 }
+      save: { tagged_policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${tagged_policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call to the first tool asks, and its approval has no tags
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21e:plain:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { plain_id: data.approval.id, plain_digest: data.action_digest }
+    - name: a call to the second tool asks, and its approval carries the policy's tag
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r21e:tagged:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { tagged_id: data.approval.id, tagged_digest: data.action_digest }
+    - name: the approver resolves the approval without tags
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${plain_id}/approve
+        body: { expected_action_digest: '${plain_digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: approved }
+    - name: the same approver resolves the tagged one, which the policy's tags never made harder
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${tagged_id}/approve
+        body: { expected_action_digest: '${tagged_digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: approved }
+          - { path: data.tags, equals: [x] }

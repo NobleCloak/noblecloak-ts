@@ -634,3 +634,45 @@ describe('the mock, rev 21: policy tags on the other kinds', () => {
     expect(String(written.body.type)).toMatch(/invalid_request$/);
   });
 });
+
+describe('the mock, rev 21: policy tags never change who may resolve', () => {
+  /** Two org `ask` policies on two new tools, one with `tags: ['x']`; the approver resolves each. */
+  const resolveBoth = async (options: Partial<MockOptions> = {}) => {
+    const m = await make({ deployment: 'hosted', ...options });
+    const out: { status: number; requirements: unknown; tags: unknown }[] = [];
+    for (const config of [{ mode: 'ask' }, { mode: 'ask', tags: ['x'] }] as Json[]) {
+      const ref = await m.tool();
+      await m.publish(m.policy(ref, config));
+      const opened = await m.decide(ref, { n: 1 });
+      const approval = m.data(opened).approval as Json;
+      const id = String(approval.id);
+      const digest = String(m.data(opened).action_digest);
+      const approved = await m.call(m.tokens.approver, 'POST', `/v1/approvals/${id}/approve`, {
+        expected_action_digest: digest,
+      });
+      out.push({
+        status: approved.status,
+        requirements: (await m.read(id)).requirements,
+        tags: (await m.read(id)).tags,
+      });
+    }
+    return out;
+  };
+
+  it('has the same requirements and the same approver resolving, with tags and without', async () => {
+    const [plain, tagged] = await resolveBoth();
+    expect(plain?.status).toBe(200);
+    expect(tagged?.status).toBe(200);
+    expect(tagged?.requirements).toEqual(plain?.requirements);
+    expect(plain?.tags).toEqual([]);
+    expect(tagged?.tags).toEqual(['x']);
+  });
+
+  it('is what the defect policy_tags_change_eligibility breaks: the tagged policy asks for administrators only', async () => {
+    const [plain, tagged] = await resolveBoth({
+      breaks: new Set(['policy_tags_change_eligibility']),
+    });
+    expect(plain?.status).toBe(200);
+    expect(tagged?.status).toBe(403);
+  });
+});

@@ -281,6 +281,13 @@ describe('the owner counts as the requester for every self-approval rule (rev 21
       'counts as the requester for this rule and for every other self-approval rule (`exclude: requester`, `Capabilities.self_approval_from_approver_surface`, and who `waiting_on` names)'
     );
     expect(info).toContain('including as an organisation administrator under break-glass');
+    const carveOut =
+      '403 `not_eligible`, save from the approver surface where `self_approval_from_approver_surface` is `true`';
+    // The creator's sentence and the owner's carry the same approver-surface exception.
+    expect(info).toContain(`is never eligible to resolve it: ${carveOut}`);
+    expect(info).toContain(
+      `to resolve that principal's approvals, ${carveOut}, as for the creator`
+    );
     expect(info).toContain(
       'An owner who is the only principal otherwise eligible therefore cannot resolve the approval'
     );

@@ -96,12 +96,14 @@ info:
 
     **Who may resolve.** The principal that created an obligation through this API (an adapter, a
     service principal, a governance toolkit's backend) is never eligible to resolve it: 403
-    `not_eligible`. Rev 21: on a deployment that lists `approvals.created_by_owned`, the owner of a
+    `not_eligible`, save from the approver surface where `self_approval_from_approver_surface` is
+    `true`. Rev 21: on a deployment that lists `approvals.created_by_owned`, the owner of a
     creating service principal (the user who created it; see Who is named on an approval) counts as the
     requester for this rule and for every other self-approval rule (`exclude: requester`,
     `Capabilities.self_approval_from_approver_surface`, and who `waiting_on` names): it is never eligible
-    to resolve that principal's approvals, 403 `not_eligible` as for the creator, including as an
-    organisation administrator under break-glass. An owner who is the only principal otherwise eligible
+    to resolve that principal's approvals, 403 `not_eligible`, save from the approver surface where
+    `self_approval_from_approver_surface` is `true`, as for the creator, including as an organisation
+    administrator under break-glass. An owner who is the only principal otherwise eligible
     therefore cannot resolve the approval; another approver, or an administrator who is neither its
     creator nor its owner, must, the same as for a creator. A deployment that does not list the feature
     counts only the creating principal.

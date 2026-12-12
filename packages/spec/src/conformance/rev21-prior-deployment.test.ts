@@ -14,7 +14,7 @@ const TAGS = loadScenarios()
   .map((s) => s.id);
 
 describe('the rev 21 approval-tags scenarios', () => {
-  it('are the ten of scenario 38, and each needs the feature approvals.tags', () => {
+  it('are the eleven of scenario 38, and each needs the feature approvals.tags', () => {
     expect(TAGS).toEqual([
       'rev21-caller-tags-on-every-representation',
       'rev21-policy-and-rule-tags-merge-before-caller',
@@ -26,6 +26,7 @@ describe('the rev 21 approval-tags scenarios', () => {
       'rev21-tag-filter-no-match-is-empty',
       'rev21-invalid-tags-are-refused',
       'rev21-tags-are-not-identity',
+      'rev21-policy-tags-never-change-who-may-resolve',
     ]);
   });
 
@@ -38,7 +39,7 @@ describe('the rev 21 approval-tags scenarios', () => {
     expect(run.results.map((r) => [r.id, r.outcome])).toEqual(TAGS.map((id) => [id, 'passed']));
   });
 
-  it('pass on an edge deployment that serves the feature, but for the three that need policies authored', async () => {
+  it('pass on an edge deployment that serves the feature, but for the four that need policies authored', async () => {
     const run = await runAgainstMock({
       deployment: 'edge',
       spec: loadCommittedDocument(),
@@ -48,6 +49,7 @@ describe('the rev 21 approval-tags scenarios', () => {
       'rev21-policy-and-rule-tags-merge-before-caller',
       'rev21-two-policies-merge-in-requirement-order',
       'rev21-join-over-cap-keeps-policy-tags',
+      'rev21-policy-tags-never-change-who-may-resolve',
     ];
     for (const result of run.results)
       expect(result.outcome, result.id).toBe(hostedOnly.includes(result.id) ? 'skipped' : 'passed');
@@ -157,4 +159,21 @@ describe('the rev 21 names scenarios', () => {
       NAMES.map((id) => [id, 'passed', []])
     );
   });
+});
+
+describe('a rev 20 deployment, with all three restrictions together', () => {
+  it('fails no scenario of the whole corpus, on hosted or on edge', async () => {
+    for (const deployment of ['hosted', 'edge'] as const) {
+      const run = await runAgainstMock({
+        deployment,
+        spec: loadCommittedDocument(),
+        restrictions: { tags: false, owned: false, names: false },
+      });
+      const failed = run.results
+        .filter((r) => r.outcome === 'failed')
+        .map((r) => [r.id, r.failures]);
+      expect(failed, deployment).toEqual([]);
+      expect(run.results.length, deployment).toBeGreaterThan(0);
+    }
+  }, 600_000);
 });
