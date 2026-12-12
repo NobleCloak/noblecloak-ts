@@ -1,10 +1,10 @@
 /**
- * Test support for the `<Approvals/>` component: a host that holds the open detail the way a store would,
- * on top of `fakeController()`, so a click on a row opens a detail. Not part of the published package.
+ * Test support for the `<Approvals/>` component: a host that holds the cards' reads and the open detail the way a
+ * store would, on top of `fakeController()`, so a card that comes into view is read. Not part of the published package.
  */
 import { render } from '@testing-library/react';
 import type { RenderResult } from '@testing-library/react';
-import { useState } from 'react';
+import { useCallback, useRef, useState } from 'react';
 
 import type { ApprovalsProps } from '../components/Approvals.js';
 import { Approvals } from '../components/Approvals.js';
@@ -37,9 +37,26 @@ export function queueRows(count: number, extra: Partial<ApprovalSummary> = {}): 
   );
 }
 
+/** The cards' reads (`details`) holding each of `states` under its id. */
+export function cardsOf(
+  ...states: readonly ApprovalDetailState[]
+): ReadonlyMap<string, ApprovalDetailState> {
+  return new Map(states.map((state) => [state.id, state]));
+}
+
+/** The card (`article`) at `index` in the tab shown. */
+export function cardAt(index: number): HTMLElement {
+  const card = document.querySelectorAll<HTMLElement>('[role="article"]')[index];
+  if (card === undefined) throw new Error(`no card at index ${String(index)}`);
+  return card;
+}
+
 export interface HostOptions {
   readonly approvals?: readonly ApprovalSummary[];
-  /** The detail a row opens; without it, `openDetail` leaves no detail open. */
+  /**
+   * The read of a card (`readCard`, which the cards start as they come into view: in jsdom, the first 10 at once) and
+   * the detail `openDetail` opens. Without it, nothing is read and no detail opens.
+   */
   readonly detailFor?: (id: string) => ApprovalDetailState;
   /** Members of the controller to replace (an override of an action is not recorded by `fakeController`). */
   readonly overrides?: Partial<ApprovalsController>;
@@ -54,13 +71,38 @@ interface HostProps extends HostOptions {
 
 function Host({ approvals, detailFor, overrides, props, initialDetail, calls }: HostProps) {
   const [detail, setDetail] = useState<ApprovalDetailState | undefined>(initialDetail);
+  // The cards read so far: a card's read is `detailFor(id)`, or the initial detail for its id.
+  const [details, setDetails] = useState<ReadonlyMap<string, ApprovalDetailState>>(
+    () => new Map(initialDetail === undefined ? [] : [[initialDetail.id, initialDetail]])
+  );
   const base = fakeController({
     approvals: approvals ?? [],
     ...(detail === undefined ? {} : { detail }),
+    details,
     ...overrides,
   });
+  // One `readCard` for the host's life, as `useApprovals` keeps one per store: a new one stands for a rebuilt store,
+  // and the cards in view are read again from it.
+  const readFor = useRef(detailFor);
+  readFor.current = detailFor;
+  const readCard = useCallback(
+    (id: string): void => {
+      calls.push({ method: 'readCard', args: [id] });
+      const read = readFor.current?.(id);
+      if (read === undefined) return;
+      setDetails((current) => (current.has(id) ? current : new Map(current).set(id, read)));
+    },
+    [calls]
+  );
   const controller: ApprovalsController = {
     ...base,
+    readCard,
+    releaseCard: (id) => {
+      calls.push({ method: 'releaseCard', args: [id] });
+    },
+    retryCard: (id) => {
+      calls.push({ method: 'retryCard', args: [id] });
+    },
     openDetail: (id) => {
       calls.push({ method: 'openDetail', args: [id] });
       setDetail(detailFor?.(id));

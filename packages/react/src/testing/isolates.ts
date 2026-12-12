@@ -8,3 +8,7 @@ export const iso = (text: string): string => `${FSI}${text}${PDI}`;
 /** The tool and source of `tool (source)` in a sentence, each isolated. */
 export const toolWithSource = (tool: string, source: string): string =>
   `${iso(tool)} (${iso(source)})`;
+
+/** The sentence of a request whose requester has no name: the action and its source, each isolated. */
+export const someoneWants = (action: string, source: string): string =>
+  `Someone wants to ${iso(action)} using ${iso(source)}`;

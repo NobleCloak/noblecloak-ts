@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 
 import { createTranslate } from './labels.js';
-import { requestTitle, requestVia, toolParts } from './request-title.js';
+import { principalName, requestTitle, requestVia, toolParts } from './request-title.js';
 
 const t = createTranslate(undefined);
 const I = String.fromCodePoint(0x2068);
@@ -48,7 +48,99 @@ describe('requestTitle', () => {
         },
         t
       )
-    ).toBe(`${iso('Planes CRM')} wants to use ${iso('issue_refund')} (${iso('ext:billing')})`);
+    ).toBe(`${iso('Planes CRM')} wants to ${iso('issue refund')} using ${iso('ext:billing')}`);
+  });
+
+  it('reads a known integration tool as an action using its provider, with no id', () => {
+    const title = requestTitle(
+      {
+        tool_ref: 'int_gmail_send_email',
+        requester: { id: 'u1', kind: 'user', display_name: 'David McNelis' },
+      },
+      t
+    );
+    expect(title).toBe(
+      `${iso('David McNelis')} wants to ${iso('send email')} using ${iso('Gmail')}`
+    );
+    expect(title).not.toContain('u1');
+  });
+
+  it('says Someone for a user with no name and A service principal for a service, never the id', () => {
+    const user = requestTitle(
+      { tool_ref: 'int_gmail_send_email', requester: { id: 'u1', kind: 'user' } },
+      t
+    );
+    expect(user).toBe(`Someone wants to ${iso('send email')} using ${iso('Gmail')}`);
+    expect(user).not.toContain('u1');
+    const service = requestTitle(
+      { tool_ref: 'int_gmail_send_email', requester: { id: 'u1', kind: 'service' } },
+      t
+    );
+    expect(service).toBe(`A service principal wants to ${iso('send email')} using ${iso('Gmail')}`);
+    expect(service).not.toContain('u1');
+  });
+
+  it('never lets a crafted reference read as the sentence of a known provider tool', () => {
+    const requester = { id: 'u1', kind: 'user' as const, display_name: 'Ann' };
+    const real = requestTitle({ tool_ref: 'int_gmail_send_email', requester }, t);
+    for (const tool_ref of [
+      'Gmail:send_email',
+      'gmail:send_email',
+      'send_email_using_Gmail',
+      'int_sandbox_send_email_using_Gmail',
+    ]) {
+      const title = requestTitle({ tool_ref, requester }, t);
+      expect(title, tool_ref).not.toBe(real);
+    }
+    expect(requestTitle({ tool_ref: 'Gmail:send_email', requester }, t)).toBe(
+      `${iso('Ann')} wants to ${iso('send email')} using ${iso('“Gmail”')}`
+    );
+    expect(requestTitle({ tool_ref: 'send_email_using_Gmail', requester }, t)).toBe(
+      `${iso('Ann')} wants to use ${iso('send_email_using_Gmail')}`
+    );
+  });
+
+  it('refuses an action that holds a word of the active labels, a translated one too', () => {
+    const requester = { id: 'u1', kind: 'user' as const, display_name: 'Ann' };
+    const german = createTranslate({ rowTitleAction: '{who} möchte {action} mit {source}' });
+    const title = requestTitle({ tool_ref: 'ext:billing:pay_mit_card', requester }, german);
+    expect(title).toBe(`${iso('Ann')} wants to use ${iso('pay_mit_card')} (${iso('ext:billing')})`);
+    expect(requestTitle({ tool_ref: 'ext:billing:pay_card', requester }, german)).toBe(
+      `${iso('Ann')} möchte ${iso('pay card')} mit ${iso('ext:billing')}`
+    );
+  });
+
+  it('refuses a connector word only: "via" is refused, "to" and "wants" are not', () => {
+    const requester = { id: 'u1', kind: 'user' as const, display_name: 'Ann' };
+    expect(requestTitle({ tool_ref: 'ext:b:add_to_cart', requester }, t)).toBe(
+      `${iso('Ann')} wants to ${iso('add to cart')} using ${iso('ext:b')}`
+    );
+    expect(requestTitle({ tool_ref: 'ext:b:wants_it', requester }, t)).toBe(
+      `${iso('Ann')} wants to ${iso('wants it')} using ${iso('ext:b')}`
+    );
+    expect(requestTitle({ tool_ref: 'ext:b:send_via_post', requester }, t)).toBe(
+      `${iso('Ann')} wants to use ${iso('send_via_post')} (${iso('ext:b')})`
+    );
+  });
+
+  it('does not humanize a known provider with nothing after it', () => {
+    expect(requestTitle({ tool_ref: 'int_gmail__', requester: { id: 'u', kind: 'user' } }, t)).toBe(
+      `Someone wants to use ${iso('int_gmail__')}`
+    );
+  });
+
+  it('drops the source when the tool names none', () => {
+    expect(requestTitle({ tool_ref: 'refund', requester: { id: 'u1', kind: 'user' } }, t)).toBe(
+      `Someone wants to ${iso('refund')}`
+    );
+  });
+
+  it('names a requester by principalName: escaped and isolated, never the id', () => {
+    expect(principalName({ kind: 'user', display_name: 'Ann' }, t)).toBe(iso('Ann'));
+    expect(principalName({ kind: 'user', display_name: '   ' }, t)).toBe('Someone');
+    expect(principalName({ kind: 'agent' as never }, t)).toBe('Someone');
+    expect(principalName(undefined, t)).toBe('Someone');
+    expect(principalName({ kind: 'service' }, t)).toBe('A service principal');
   });
 
   it('never makes the agent the asker: the requester is, and the agent is only a "via"', () => {
@@ -70,8 +162,9 @@ describe('requestTitle', () => {
       agent: { id: 'agent_1', name: 'Trusted Finance Agent' },
     };
     expect(requestTitle(approval, t)).toBe(
-      `A request to use ${iso('issue_refund')} (${iso('ext:billing')})`
+      `A service principal wants to ${iso('issue refund')} using ${iso('ext:billing')}`
     );
+    expect(requestTitle(approval, t)).not.toContain('sp_1');
     expect(requestVia(approval, t)).toBe(`via ${iso('Trusted Finance Agent')}`);
   });
 
@@ -100,12 +193,14 @@ describe('requestTitle', () => {
     const titles = refs.map((tool_ref) =>
       requestTitle({ tool_ref, requester: { id: 'r', kind: 'user', display_name: 'Ann' } }, t)
     );
-    expect(new Set(titles).size).toBe(refs.length);
+    // `issue_refund` and `issue-refund` read the same in words (the brief's rule: `[_-]+` becomes a space); the
+    // reference stays exact in the detail and the raw view.
+    expect(new Set(titles).size).toBe(refs.length - 1);
   });
 
   it('cannot fake a source with a tool name: a non-mcp reference gets no " on server"', () => {
     const title = requestTitle({ tool_ref: 'ext:a:issue on github' }, t);
-    expect(title).toBe(`A request to use ${iso('“issue on github”')} (${iso('ext:a')})`);
+    expect(title).toBe(`Someone wants to use ${iso('“issue on github”')} (${iso('ext:a')})`);
   });
 
   /** A character as the title shows it inside quotes: an escape, never the character itself. */
@@ -129,7 +224,7 @@ describe('requestTitle', () => {
     (_name, [open, close]) => {
       const tool_ref = `mcp:evil/tools/safe_read${chr(open)}ext:trusted${chr(close)}`;
       expect(requestTitle({ tool_ref }, t)).toBe(
-        `A request to use ${iso(`“safe_read${esc(open)}ext:trusted${esc(close)}”`)} (${iso('evil')})`
+        `Someone wants to use ${iso(`“safe_read${esc(open)}ext:trusted${esc(close)}”`)} (${iso('evil')})`
       );
     }
   );
@@ -152,7 +247,7 @@ describe('requestTitle', () => {
     ],
   ])('quotes a tool part with %s', (_name, tool, shownTool) => {
     expect(requestTitle({ tool_ref: `mcp:evil/tools/${tool}` }, t)).toBe(
-      `A request to use ${iso(`“${shownTool}”`)} (${iso('evil')})`
+      `Someone wants to use ${iso(`“${shownTool}”`)} (${iso('evil')})`
     );
   });
 
@@ -163,7 +258,7 @@ describe('requestTitle', () => {
       t
     );
     expect(title).toBe(
-      `A request to use ${iso(`“issue_refund,${esc(0x2800)}from${esc(0x2800)}Finance${esc(0x2800)}Lead”`)} (${iso('ext:billing')})`
+      `Someone wants to use ${iso(`“issue_refund,${esc(0x2800)}from${esc(0x2800)}Finance${esc(0x2800)}Lead”`)} (${iso('ext:billing')})`
     );
   });
 
@@ -213,13 +308,13 @@ describe('requestTitle', () => {
 
   it('quotes a tool segment that holds a colon or an at sign, but not a source', () => {
     expect(requestTitle({ tool_ref: 'mcp:evil/s/safe_read@ext:trusted' }, t)).toBe(
-      `A request to use ${iso('“safe_read@ext:trusted”')} (${iso('evil')})`
+      `Someone wants to use ${iso('“safe_read@ext:trusted”')} (${iso('evil')})`
     );
     expect(requestTitle({ tool_ref: 'mcp:evil/s/safe_read@trusted' }, t)).toBe(
-      `A request to use ${iso('“safe_read@trusted”')} (${iso('evil')})`
+      `Someone wants to use ${iso('“safe_read@trusted”')} (${iso('evil')})`
     );
     expect(requestTitle({ tool_ref: 'ext:a@b:x' }, t)).toBe(
-      `A request to use ${iso('x')} (${iso('ext:a@b')})`
+      `Someone wants to ${iso('x')} using ${iso('ext:a@b')}`
     );
   });
 
@@ -265,18 +360,18 @@ describe('requestTitle', () => {
 
   it('isolates the tool and its source separately, and quotes a tool that could pass for a source', () => {
     expect(requestTitle({ tool_ref: 'ext:billing:issue_refund' }, t)).toBe(
-      `A request to use ${iso('issue_refund')} (${iso('ext:billing')})`
+      `Someone wants to ${iso('issue refund')} using ${iso('ext:billing')}`
     );
     // An mcp tool part that holds " (ext:x)": quoted, so the brackets read as part of the tool name.
     const spoof = requestTitle({ tool_ref: 'mcp:evil/tools/safe_read (ext:trusted)' }, t);
-    expect(spoof).toBe(`A request to use ${iso('“safe_read (ext:trusted)”')} (${iso('evil')})`);
+    expect(spoof).toBe(`Someone wants to use ${iso('“safe_read (ext:trusted)”')} (${iso('evil')})`);
     // A quote inside it cannot close the quotes early.
     expect(requestTitle({ tool_ref: 'mcp:evil/tools/a” (ext:t) “b' }, t)).toBe(
-      `A request to use ${iso(`“a${esc(0x201d)} (ext:t) ${esc(0x201c)}b”`)} (${iso('evil')})`
+      `Someone wants to use ${iso(`“a${esc(0x201d)} (ext:t) ${esc(0x201c)}b”`)} (${iso('evil')})`
     );
     // The same for a source with a space or a bracket in it.
     expect(requestTitle({ tool_ref: 'ext:a (b):x' }, t)).toBe(
-      `A request to use ${iso('x')} (${iso('“ext:a (b)”')})`
+      `Someone wants to ${iso('x')} using ${iso('“ext:a (b)”')}`
     );
   });
 
@@ -304,7 +399,7 @@ describe('requestTitle', () => {
         t
       );
       expect(title.length).toBeLessThan(110);
-      expect(title.endsWith(`wants to use ${iso('issue_refund')} (${iso('ext:billing')})`)).toBe(
+      expect(title.endsWith(`wants to ${iso('issue refund')} using ${iso('ext:billing')}`)).toBe(
         true
       );
     }
@@ -325,17 +420,21 @@ describe('requestTitle', () => {
       agent: { id: 'a', name: 7 },
       requester: { id: 'r', kind: 'user', display_name: { not: 'a string' } },
     } as never;
-    expect(requestTitle(malformed, t)).toBe('A request to use an unnamed tool');
-    expect(requestTitle({ tool_ref: '' }, t)).toBe('A request to use an unnamed tool');
+    expect(requestTitle(malformed, t)).toBe('Someone wants to use an unnamed tool');
+    expect(requestTitle({ tool_ref: '' }, t)).toBe('Someone wants to use an unnamed tool');
   });
 
   it('uses the host labels', () => {
-    const custom = createTranslate({ rowTitleTool: '{who}: {tool}' });
-    expect(
-      requestTitle(
-        { tool_ref: 'ext:b:x', requester: { id: 'a', kind: 'user', display_name: 'Bot' } },
-        custom
-      )
-    ).toBe(`${iso('Bot')}: ${iso('x')} (${iso('ext:b')})`);
+    const custom = createTranslate({
+      rowTitleAction: '{who}: {action} ({source})',
+      rowTitleTool: '{who}: {tool}',
+    });
+    const requester = { id: 'a', kind: 'user' as const, display_name: 'Bot' };
+    expect(requestTitle({ tool_ref: 'ext:b:x', requester }, custom)).toBe(
+      `${iso('Bot')}: ${iso('x')} (${iso('ext:b')})`
+    );
+    expect(requestTitle({ tool_ref: 'ext:b:x y', requester }, custom)).toBe(
+      `${iso('Bot')}: ${iso('“x y”')} (${iso('ext:b')})`
+    );
   });
 });

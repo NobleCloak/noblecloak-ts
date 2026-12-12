@@ -11,12 +11,12 @@ import { useCallback, useEffect } from 'react';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
 import { PROPOSE_POLICY_SET_TOOL } from '../approvals-proposal.js';
-import type { UseApprovalsOptions } from '../approvals-types.js';
+import type { ApprovalsController, UseApprovalsOptions } from '../approvals-types.js';
 import { useApprovals } from '../use-approvals.js';
 import { call, recorder, startHarness } from '../testing/approvals-harness.js';
 import { iso } from '../testing/isolates.js';
 import type { Harness, Recorder } from '../testing/approvals-harness.js';
-import { findRowById, hasRow } from '../testing/rows.js';
+import { findCardById, hasCard } from '../testing/rows.js';
 import { Approvals } from './Approvals.js';
 
 let h: Harness;
@@ -92,8 +92,12 @@ const optionsFor = (token: string, rec: Recorder): UseApprovalsOptions => ({
   reconcileMs: 600_000,
 });
 
+/** The controller the probe rendered last, so a test can find a card by the approval's place in the list. */
+let exposed: ApprovalsController | undefined;
+
 function Probe(props: { readonly options: UseApprovalsOptions; readonly openId?: string }) {
   const controller = useApprovals(props.options);
+  exposed = controller;
   const open = useCallback(
     (id: string) => {
       controller.openDetail(id);
@@ -107,6 +111,22 @@ function Probe(props: { readonly options: UseApprovalsOptions; readonly openId?:
     // Once, on mount: `open` changes with every snapshot of the controller.
   }, [openId]);
   return <Approvals controller={controller} />;
+}
+
+/** The queue card of `id`, once read, with its details open: the proposal's summary is in the details. */
+async function openQueueCard(
+  user: ReturnType<typeof userEvent.setup>,
+  id: string
+): Promise<HTMLElement> {
+  const card = await findCardById(() => exposed?.approvals, id);
+  await user.click(await within(card).findByRole('button', { name: 'Show details' }));
+  return card;
+}
+
+/** The card of the approval the host opened by id, shown above the tabs when the tab shown does not list it. */
+async function openedCard(): Promise<HTMLElement> {
+  const list = await screen.findByRole('list', { name: 'Request details' });
+  return within(list).getByRole('article');
 }
 
 const region = (): HTMLElement => screen.getByRole('region', { name: 'What approving this does' });
@@ -124,8 +144,8 @@ describe('a propose-policy-set approval in <Approvals>', () => {
     const proposed = await propose('always_allow');
     render(<Probe options={optionsFor(h.tokens.admin, recorder())} />);
 
-    await user.click(await findRowById(proposed.id));
-    await screen.findByRole('region', { name: 'What approving this does' });
+    const card = await openQueueCard(user, proposed.id);
+    await within(card).findByRole('region', { name: 'What approving this does' });
 
     expect(listOf('Policies')).toEqual([
       `${iso(proposed.tool)}: Allowed (baseline)`,
@@ -138,12 +158,14 @@ describe('a propose-policy-set approval in <Approvals>', () => {
     expect(listOf('New tools to register')).toEqual([`${iso(proposed.tool)} (write level)`]);
     expect(screen.queryByText('Approving loosens no policy.')).toBeNull();
 
+    // The set's call is longer than the card's fields: it is read in full before Approve shows (the whole-call rule).
+    await user.click(within(card).getByRole('button', { name: 'Read full message to approve' }));
     await waitFor(() => {
-      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(
-        false
-      );
+      expect(
+        within(card).getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled
+      ).toBe(false);
     });
-    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    await user.click(within(card).getByRole('button', { name: 'Approve' }));
     const confirm = screen.queryByRole('button', { name: 'Confirm approval' });
     if (confirm !== null) await user.click(confirm);
     await screen.findByText('Approved. The request has left your queue.');
@@ -161,14 +183,18 @@ describe('a propose-policy-set approval in <Approvals>', () => {
     const user = userEvent.setup();
     const proposed = await propose('ask');
     render(<Probe options={optionsFor(h.tokens.admin, recorder())} />);
-    await user.click(await findRowById(proposed.id));
-    await screen.findByRole('region', { name: 'What approving this does' });
+    const card = await openQueueCard(user, proposed.id);
+    await within(card).findByRole('region', { name: 'What approving this does' });
     expect(within(region()).getByText('Approving loosens no policy.')).toBeDefined();
   });
 
   it('shows the person who proposed it the policies alone: the deployment serves them no preview', async () => {
+    const user = userEvent.setup();
     const proposed = await propose('always_allow');
     render(<Probe options={optionsFor(h.tokens.entitled, recorder())} openId={proposed.id} />);
+    await user.click(
+      await within(await openedCard()).findByRole('button', { name: 'Show details' })
+    );
     await screen.findByRole('region', { name: 'What approving this does' });
     expect(listOf('Policies')).toHaveLength(2);
     expect(within(region()).queryByRole('heading', { name: 'What changes' })).toBeNull();
@@ -176,15 +202,19 @@ describe('a propose-policy-set approval in <Approvals>', () => {
   });
 
   it('shows a reader the call is withheld from the digest alone, as for any approval', async () => {
+    const user = userEvent.setup();
     const proposed = await propose('always_allow');
     render(<Probe options={optionsFor(h.tokens.approver, recorder())} openId={proposed.id} />);
-    await screen.findByText(/The call itself is not shown to you\./);
+    const card = await openedCard();
+    await within(card).findByText(/The call itself is not shown to you\./);
+    await user.click(await within(card).findByRole('button', { name: 'Show details' }));
     expect(screen.queryByRole('region', { name: 'What approving this does' })).toBeNull();
   });
 });
 
 describe('opening an approval by id (the deep link)', () => {
-  it('opens the detail of an approval the first page of the queue does not list', async () => {
+  it('shows, as a card of its own, an approval the first page of the queue does not list', async () => {
+    const user = userEvent.setup();
     const proposed = await propose('always_allow');
     const rec = recorder();
     // The queue's first page is empty and says more follow, as a deployment with a long queue answers.
@@ -194,8 +224,12 @@ describe('opening an approval by id (the deep link)', () => {
         : undefined
     );
     render(<Probe options={optionsFor(h.tokens.admin, rec)} openId={proposed.id} />);
+    await user.click(
+      await within(await openedCard()).findByRole('button', { name: 'Show details' })
+    );
     await screen.findByRole('region', { name: 'What approving this does' });
     expect(listOf('What changes')).toHaveLength(1);
-    expect(hasRow(proposed.id)).toBe(false);
+    expect(hasCard(exposed?.approvals, proposed.id)).toBe(false);
+    expect(screen.getAllByRole('article')).toHaveLength(1);
   });
 });

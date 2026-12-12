@@ -82,6 +82,9 @@ describe('additions', () => {
     '--nc-warning',
     '--nc-font-mono',
     '--nc-ring',
+    '--nc-shadow',
+    '--nc-card-radius',
+    '--nc-card-border',
   ];
 
   it('are exactly the names the brief justifies, in the short style', () => {
@@ -92,6 +95,9 @@ describe('additions', () => {
     expect(token('--nc-surface')).toMatchObject({ light: '#ffffff', dark: '#121212' });
     expect(token('--nc-ring')).toMatchObject({ light: '#0b57d0', dark: '#8ab4f8' });
     expect(token('--nc-font-mono').light).toBe('ui-monospace, monospace');
+    expect(token('--nc-card-radius')).toMatchObject({ light: '4px', dark: '4px' });
+    expect(token('--nc-card-border')).toMatchObject({ light: '#bdbdbd', dark: '#5c5c5c' });
+    expect(token('--nc-shadow').light).toBe('0 1px 2px rgb(0 0 0 / 0.06)');
     expect(tokensCss).toContain('--nc-i-surface: var(--nc-surface, var(--nc-i-bg));');
     expect(tokensCss).toContain('--nc-i-ring: var(--nc-ring, var(--nc-i-accent));');
   });

@@ -89,6 +89,8 @@ export interface ActionsProps {
   readonly onReasonChange: (reason: string) => void;
   readonly onSignIn: () => void;
   readonly onResolved: (id: string, decision: 'approved' | 'denied') => void;
+  /** Called as a decision starts, before it is sent. */
+  readonly onStart?: () => void;
 }
 
 /**
@@ -107,6 +109,7 @@ export function Actions({
   onReasonChange,
   onSignIn,
   onResolved,
+  onStart,
 }: ActionsProps) {
   const { Button, ConfirmDialog, Textarea } = useNc();
   const [confirming, setConfirming] = useState(false);
@@ -153,6 +156,11 @@ export function Actions({
 
   const decide = async (decision: 'approved' | 'denied'): Promise<void> => {
     if (!canDecide) return;
+    try {
+      onStart?.();
+    } catch (fault) {
+      reportFault(fault);
+    }
     setBusy(true);
     setError(undefined);
     setConfirming(false);

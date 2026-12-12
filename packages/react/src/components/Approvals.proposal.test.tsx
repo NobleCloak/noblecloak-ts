@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 /**
- * The detail of a `tool:noblecloak:propose-policy-set` approval: the policies by subject, what the preview says
- * approving changes, the rows with no effect, the grants, the tools and the agent, above Approve and Deny. Any
- * other approval keeps the generic view.
+ * The card of a `tool:noblecloak:propose-policy-set` approval: in its details, the policies by subject, what the
+ * preview says approving changes, the rows with no effect, the grants, the tools and the agent. Any other approval
+ * keeps the generic view.
  */
 import { cleanup, fireEvent, screen, within } from '@testing-library/react';
 import type { ReactNode } from 'react';
@@ -14,7 +14,7 @@ import { PROPOSE_POLICY_SET_TOOL } from '../approvals-proposal.js';
 import type { ApprovalDetailState, ApprovalSummary, JsonObject } from '../approvals-types.js';
 import { axe } from '../testing/axe.js';
 import { iso } from '../testing/isolates.js';
-import { queueRows, renderController } from '../testing/component-harness.js';
+import { cardsOf, queueRows, renderController } from '../testing/component-harness.js';
 import { detailStates, fakeController } from '../testing/fake-controller.js';
 import type { ApprovalsProps } from './Approvals.js';
 
@@ -74,8 +74,20 @@ function detailOf(
   }).loaded;
 }
 
+/** The queue's card read as `detail`, with its details open: a proposal's summary is in the card's details. */
 function show(detail: ApprovalDetailState, props: Partial<ApprovalsProps> = {}) {
-  return renderController(fakeController({ approvals: queueRows(1), detail }), props);
+  const view = renderController(
+    fakeController({ approvals: queueRows(1), details: cardsOf(detail) }),
+    props
+  );
+  const toggle = screen.queryByRole('button', { name: 'Show details' });
+  if (toggle !== null) fireEvent.click(toggle);
+  return view;
+}
+
+/** "Read full message to approve", when the card's fields do not hold the whole call: the full call in their place. */
+function readFull(): void {
+  fireEvent.click(screen.getByRole('button', { name: 'Read full message to approve' }));
 }
 
 const proposal = (): HTMLElement =>
@@ -161,13 +173,16 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
     expect(within(proposal()).queryByRole('heading', { name: 'Has no effect' })).toBeNull();
   });
 
-  it('shows the proposal above Approve and Deny, and leaves them enabled', () => {
+  it('shows the proposal in the card’s details, on the card that is decided, and leaves Approve and Deny enabled', () => {
     show(detailOf(ARGUMENTS, PREVIEW));
+    // The set's call is longer than the card's fields: it is read in full before Approve shows.
+    readFull();
     const approve = screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' });
-    expect(
-      proposal().compareDocumentPosition(approve) & Node.DOCUMENT_POSITION_FOLLOWING
-    ).toBeTruthy();
+    const card = screen.getByRole('article');
+    expect(card.contains(proposal())).toBe(true);
+    expect(card.contains(approve)).toBe(true);
     expect(approve.disabled).toBe(false);
+    expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Deny' }).disabled).toBe(false);
     // The full call stays on the page: the actions are enabled by it being whole.
     expect(
       screen.getByRole('heading', { name: 'The full call, as returned for this request' })
@@ -213,6 +228,7 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
     show(detailOf(ARGUMENTS, PREVIEW, 'ext:billing:charge'));
     expect(screen.queryByRole('region', { name: 'What approving this does' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
+    readFull();
     expect(document.querySelector('pre')?.textContent).toContain('"tool_grants"');
   });
 
@@ -231,9 +247,15 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
         const alert = screen.getByRole('alert');
         expect(alert.textContent).toContain('The service sent a reply this page could not read.');
         expect(alert.textContent).toContain('only the full call is shown');
-        expect(
-          screen.getByRole('heading', { name: 'The full call, as returned for this request' })
-        ).toBeDefined();
+        // The generic call: as fields when they hold it whole, else read in full on the card.
+        if (screen.queryByRole('button', { name: 'Read full message to approve' }) === null) {
+          expect(document.querySelector('.nc-card-fields')).not.toBeNull();
+        } else {
+          readFull();
+          expect(
+            screen.getByRole('heading', { name: 'The full call, as returned for this request' })
+          ).toBeDefined();
+        }
         expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(
           false
         );
@@ -250,6 +272,7 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
       show(repeated());
       expect(screen.queryByRole('region', { name: 'What approving this does' })).toBeNull();
       expect(screen.getByText(/cannot be shown whole/)).toBeDefined();
+      readFull();
       expect(screen.getByText(/names the key "a" more than once/)).toBeDefined();
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(
         true
@@ -263,11 +286,17 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
       show(detailOf(big, PREVIEW));
       expect(screen.getByRole('region', { name: 'What approving this does' })).toBeDefined();
       expect(screen.queryByText(/cannot be shown whole/)).toBeNull();
+      // Not whole on the card: no Approve until the full call is read, and then not until it is all shown.
+      expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
+      readFull();
       expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(
         true
       );
       fireEvent.click(screen.getByRole('button', { name: 'Show all' }));
       await screen.findByRole('region', { name: 'What approving this does' });
+      expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(
+        false
+      );
     });
     it('keeps the panel for a padded call cut on the first view', () => {
       const wide = { ...ARGUMENTS, note: 'x'.repeat(5000) } as unknown as JsonObject;

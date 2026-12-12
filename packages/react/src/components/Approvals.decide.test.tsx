@@ -10,9 +10,15 @@ import type {
   ApprovalsError,
   ResolveResult,
 } from '../approvals-types.js';
-import { queueRows, renderController, renderHost } from '../testing/component-harness.js';
+import {
+  at,
+  cardsOf,
+  queueRows,
+  renderController,
+  renderHost,
+} from '../testing/component-harness.js';
 import { axe } from '../testing/axe.js';
-import { iso, PDI, toolWithSource } from '../testing/isolates.js';
+import { iso, PDI, someoneWants } from '../testing/isolates.js';
 import { sha256Hex } from './sha256.js';
 import { approvalSummary, detailStates, fakeController } from '../testing/fake-controller.js';
 
@@ -22,15 +28,19 @@ function loaded(level: ApprovalSummary['side_effect_level'] = 'external') {
   return (id: string) => detailStates(id, { approval: { side_effect_level: level } }).loaded;
 }
 
-async function openFirstRow(user: ReturnType<typeof userEvent.setup>): Promise<void> {
-  await user.click(screen.getByRole('button', { name: /tool_1\b/ }));
+/**
+ * Waits for the first card to be read: its reads start as it comes into view (in jsdom, at once), with no row to
+ * open first. The decision is on the card.
+ */
+async function cardIsRead(): Promise<void> {
+  await screen.findAllByRole('group', { name: 'Your decision' });
 }
 
 describe('deciding', () => {
   it('Approve on an external request calls approve with the id and no confirm step', async () => {
     const user = userEvent.setup();
     const host = renderHost({ approvals: queueRows(1), detailFor: loaded('external') });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect(host.calls.filter((call) => call.method === 'approve')).toEqual([
       { method: 'approve', args: ['apr_1'] },
@@ -41,7 +51,7 @@ describe('deciding', () => {
   it('passes the reason typed in the box, and never an expectedActionDigest', async () => {
     const user = userEvent.setup();
     const host = renderHost({ approvals: queueRows(1), detailFor: loaded('write') });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.type(
       screen.getByRole('textbox', { name: 'Reason (optional)' }),
       'Checked the invoice'
@@ -53,11 +63,11 @@ describe('deciding', () => {
     expect(await screen.findByText('Denied. The request has left your queue.')).toBeDefined();
   });
 
-  it('keeps the typed reason when the detail goes to loading and back', async () => {
+  it('keeps the typed reason when the card goes to loading and back', async () => {
     const user = userEvent.setup();
     const states = detailStates('apr_1');
     const withDetail = (detail: ApprovalDetailState) =>
-      fakeController({ approvals: queueRows(1), detail });
+      fakeController({ approvals: queueRows(1), details: cardsOf(detail) });
     const view = renderController(withDetail(states.loaded));
     await user.type(screen.getByRole('textbox', { name: 'Reason (optional)' }), 'Checked');
     view.rerender(<Approvals controller={withDetail(states.loading)} />);
@@ -69,35 +79,48 @@ describe('deciding', () => {
   });
 
   it('limits the reason box to 2 000 characters', async () => {
-    const user = userEvent.setup();
     renderHost({ approvals: queueRows(1), detailFor: loaded() });
-    await openFirstRow(user);
+    await cardIsRead();
     expect(
       screen.getByRole('textbox', { name: 'Reason (optional)' }).getAttribute('maxlength')
     ).toBe('2000');
   });
 
-  it('after success the detail is closed on the controller and focus returns to the row that is still listed', async () => {
+  it('after success the card leaves and focus goes to the next card that is still listed', async () => {
     const user = userEvent.setup();
-    const host = renderHost({ approvals: queueRows(1), detailFor: loaded() });
-    await openFirstRow(user);
-    await user.click(screen.getByRole('button', { name: 'Approve' }));
+    const host = renderHost({ approvals: queueRows(2), detailFor: loaded() });
+    await cardIsRead();
+    const cards = screen.getAllByRole('article');
+    const first = at(cards, 0);
+    const second = at(cards, 1);
+    await user.click(within(first).getByRole('button', { name: 'Approve' }));
     await screen.findByText('Approved. The request has left your queue.');
-    expect(host.calls.at(-1)).toEqual({ method: 'closeDetail', args: [] });
-    expect(screen.queryByRole('heading', { level: 3 })).toBeNull();
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: /tool_1\b/ }));
+    // The decision made the card the focused one; decided, that detail is closed.
+    expect(
+      host.calls.filter((call) => call.method === 'openDetail' || call.method === 'closeDetail')
+    ).toEqual([
+      { method: 'openDetail', args: ['apr_1'] },
+      { method: 'closeDetail', args: [] },
+    ]);
+    expect(first.isConnected).toBe(false);
+    expect(document.activeElement).toBe(within(second).getByRole('heading', { level: 3 }));
   });
 
-  it('after success focus lands on the queue heading when the controller keeps showing the detail', async () => {
+  it('after success focus lands on the queue heading, and the open detail is closed, when the controller keeps showing it', async () => {
     const user = userEvent.setup();
     const controller = fakeController({
       approvals: queueRows(1),
+      details: cardsOf(detailStates('apr_1').loaded),
       detail: detailStates('apr_1').loaded,
     });
     renderController(controller);
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await screen.findByText('Approved. The request has left your queue.');
-    expect(controller.calls.map((call) => call.method)).toEqual(['approve', 'closeDetail']);
+    expect(controller.calls.map((call) => call.method)).toEqual([
+      'readCard',
+      'approve',
+      'closeDetail',
+    ]);
     expect(screen.queryByRole('heading', { level: 3 })).toBeNull();
     expect(document.activeElement).toBe(screen.getByRole('heading', { level: 2 }));
   });
@@ -115,7 +138,7 @@ describe('deciding', () => {
           }),
       },
     });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Approve' }).disabled).toBe(true);
     expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Deny' }).disabled).toBe(true);
@@ -137,12 +160,12 @@ describe('deciding', () => {
           }),
       },
     });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     host.unmount();
     release({ ok: true, approval: approvalSummary({ state: 'approved' }) });
     await Promise.resolve();
-    expect(host.calls.map((call) => call.method)).toEqual(['openDetail', 'approve']);
+    expect(host.calls.map((call) => call.method)).toEqual(['readCard', 'openDetail', 'approve']);
   });
 });
 
@@ -152,16 +175,14 @@ describe('T21: the confirm step', () => {
     async (level) => {
       const user = userEvent.setup();
       const host = renderHost({ approvals: queueRows(1), detailFor: loaded(level) });
-      await openFirstRow(user);
+      await cardIsRead();
       expect(screen.queryByRole('dialog')).toBeNull();
       await user.click(screen.getByRole('button', { name: 'Approve' }));
       expect(host.calls.filter((call) => call.method === 'approve')).toEqual([]);
       const dialog = screen.getByRole('dialog', { name: 'Approve this request?' });
       // It says what is being approved (the request, in words) and why it asks (the level).
       expect(dialog.textContent).toContain('You are about to approve this request: “');
-      expect(dialog.textContent).toContain(
-        `A request to use ${toolWithSource('issue_refund', 'ext:billing')}`
-      );
+      expect(dialog.textContent).toContain(someoneWants('issue refund', 'ext:billing'));
       // ...and the reference it was cut from, whole.
       expect(dialog.textContent).toContain(`Exact reference: ${iso('ext:billing:issue_refund')}.`);
       expect(dialog.textContent).toContain(
@@ -169,7 +190,7 @@ describe('T21: the confirm step', () => {
       );
       // The three sentences are joined by one space each, with nothing run together.
       expect(dialog.querySelector('p')?.textContent).toBe(
-        `You are about to approve this request: “${iso(`A request to use ${toolWithSource('issue_refund', 'ext:billing')}`)}”. ` +
+        `You are about to approve this request: “${iso(someoneWants('issue refund', 'ext:billing'))}”. ` +
           `Exact reference: ${iso('ext:billing:issue_refund')}. ` +
           `This request has the ${level} level. Confirm that you want to approve it.`
       );
@@ -184,7 +205,7 @@ describe('T21: the confirm step', () => {
   it('Cancel closes the dialog and returns focus to Approve without deciding', async () => {
     const user = userEvent.setup();
     const host = renderHost({ approvals: queueRows(1), detailFor: loaded('delete') });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await user.click(
       within(screen.getByRole('dialog', { name: 'Approve this request?' })).getByRole('button', {
@@ -201,11 +222,11 @@ describe('T21: the confirm step', () => {
     const user = userEvent.setup();
     const states = detailStates('apr_1', { approval: { side_effect_level: 'admin' } });
     const withDetail = (detail: ApprovalDetailState) =>
-      fakeController({ approvals: queueRows(1), detail });
+      fakeController({ approvals: queueRows(1), details: cardsOf(detail) });
     const view = renderController(withDetail(states.loaded));
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect(screen.getByRole('dialog', { name: 'Approve this request?' })).toBeDefined();
-    // The detail reloads: it is no longer `loaded`, so nothing can be sent.
+    // The card is read again: it is no longer `loaded`, so nothing can be sent.
     view.rerender(<Approvals controller={withDetail(states.refreshing)} />);
     expect(screen.queryByRole('dialog')).toBeNull();
     // Back to `loaded`: the dialog does not come back by itself, the person has to ask again.
@@ -229,12 +250,12 @@ describe('T21: the confirm step', () => {
           },
         }).loaded,
     });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     const [i, j] = [String.fromCodePoint(0x2068), String.fromCodePoint(0x2069)];
     const text = screen.getByRole('dialog').textContent;
     expect(text).toContain(
-      `“${i}${i}Ann${j} wants to use ${i}issue_refund${j} (${i}ext:billing${j})${j}”.`
+      `“${i}${i}Ann${j} wants to ${i}issue refund${j} using ${i}ext:billing${j}${j}”.`
     );
     expect(text).not.toContain('Trusted Finance Agent');
   });
@@ -252,7 +273,7 @@ describe('T21: the confirm step', () => {
           },
         }).loaded,
     });
-    await user.click(screen.getByRole('button', { name: /safe_read/ }));
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     const text = screen.getByRole('dialog').textContent;
     expect(text).toContain(`Exact reference: ${i}mcp:srv/tools/safe_read (ext:trusted)`);
@@ -293,9 +314,12 @@ describe('T21: the confirm step', () => {
           arguments: proposalArguments,
         }).loaded,
     });
-    await user.click(screen.getByRole('button', { name: /Policy setup/ }));
-    // The detail lists who the policy is for, from the proposal itself.
+    await user.click(await screen.findByRole('button', { name: 'Show details' }));
+    // The card's details list who the policy is for, from the proposal itself.
     expect(screen.getByText('Agent agent_real')).toBeDefined();
+    // The call may be longer than the card's fields: then it is read in full before Approve shows.
+    const full = screen.queryByRole('button', { name: 'Read full message to approve' });
+    if (full !== null) await user.click(full);
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     const text = screen.getByRole('dialog').textContent;
     expect(text).toContain('Policy setup from');
@@ -322,7 +346,7 @@ describe('T21: the confirm step', () => {
         detailFor: (id) =>
           detailStates(id, { approval: { side_effect_level: 'admin', tool_ref } }).loaded,
       });
-      await user.click(screen.getByRole('button', { name: /request to use/ }));
+      await cardIsRead();
       await user.click(screen.getByRole('button', { name: 'Approve' }));
       texts.push(screen.getByRole('dialog').textContent);
       cleanup();
@@ -352,7 +376,7 @@ describe('T21: the confirm step', () => {
     async (level) => {
       const user = userEvent.setup();
       const host = renderHost({ approvals: queueRows(1), detailFor: loaded(level) });
-      await openFirstRow(user);
+      await cardIsRead();
       await user.click(screen.getByRole('button', { name: 'Approve' }));
       expect(screen.queryByRole('button', { name: 'Confirm approval' })).toBeNull();
       expect(host.calls.filter((call) => call.method === 'approve')).toHaveLength(1);
@@ -364,7 +388,7 @@ describe('T21: the confirm step', () => {
     async (level) => {
       const user = userEvent.setup();
       const host = renderHost({ approvals: queueRows(1), detailFor: loaded(level) });
-      await openFirstRow(user);
+      await cardIsRead();
       await user.click(screen.getByRole('button', { name: 'Deny' }));
       expect(screen.queryByRole('button', { name: 'Confirm approval' })).toBeNull();
       expect(host.calls.filter((call) => call.method === 'deny')).toHaveLength(1);
@@ -374,7 +398,7 @@ describe('T21: the confirm step', () => {
   it('has no axe violations while confirming', async () => {
     const user = userEvent.setup();
     const host = renderHost({ approvals: queueRows(1), detailFor: loaded('admin') });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect((await axe(host.container)).violations).toEqual([]);
   });
@@ -470,7 +494,7 @@ describe('T21: every error kind renders its text and request id', () => {
       detailFor: loaded(),
       overrides: { approve: () => Promise.resolve({ ok: false, error }) },
     });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain(words);
@@ -499,7 +523,7 @@ describe('T21: every error kind renders its text and request id', () => {
           [action]: () => Promise.reject(new Error('boom')),
         },
       });
-      await openFirstRow(user);
+      await cardIsRead();
       await user.click(
         screen.getByRole('button', { name: action === 'approve' ? 'Approve' : 'Deny' })
       );
@@ -534,7 +558,7 @@ describe('T21: every error kind renders its text and request id', () => {
           }),
       },
     });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await user.click(await screen.findByRole('button', { name: 'Sign in again' }));
     expect(signedIn).toBe(1);
@@ -553,7 +577,7 @@ describe('T21: every error kind renders its text and request id', () => {
           }),
       },
     });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     await screen.findByRole('alert');
     expect((await axe(host.container)).violations).toEqual([]);
@@ -580,7 +604,7 @@ describe('T27: not eligible, and a 503', () => {
           }),
       },
     });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     const alert = await screen.findByRole('alert');
     expect(alert.textContent).toContain('You are not eligible to decide this request.');
@@ -629,7 +653,7 @@ describe('T39', () => {
           }),
       },
     });
-    await openFirstRow(user);
+    await cardIsRead();
     expect(document.body.textContent).toContain('The arguments of this call are not shown to you.');
     const approve = screen.getByRole('button', { name: 'Approve' });
     expect((approve as HTMLButtonElement).disabled).toBe(false);
@@ -646,7 +670,7 @@ describe('the ruling on the approve call', () => {
   it('a blank reason is not sent', async () => {
     const user = userEvent.setup();
     const host = renderHost({ approvals: queueRows(1), detailFor: loaded() });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.type(screen.getByRole('textbox', { name: 'Reason (optional)' }), 'x');
     await user.clear(screen.getByRole('textbox', { name: 'Reason (optional)' }));
     await user.click(screen.getByRole('button', { name: 'Approve' }));
@@ -662,7 +686,7 @@ describe('adv-6: a whitespace-only reason', () => {
   it('is not sent', async () => {
     const user = userEvent.setup();
     const host = renderHost({ approvals: queueRows(1), detailFor: loaded() });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.type(screen.getByRole('textbox', { name: 'Reason (optional)' }), '   ');
     await user.click(screen.getByRole('button', { name: 'Deny' }));
     await waitFor(() => {
@@ -673,8 +697,8 @@ describe('adv-6: a whitespace-only reason', () => {
   });
 });
 
-describe('adv-1: the detail turns resolved while a decision is in flight', () => {
-  it('still announces the result, closes the detail and does not leave the decision unreported', async () => {
+describe('adv-1: the card turns resolved while a decision is in flight', () => {
+  it('still announces the result, closes the open detail and does not leave the decision unreported', async () => {
     const user = userEvent.setup();
     const states = detailStates('apr_1');
     let release: (result: ResolveResult) => void = () => undefined;
@@ -682,9 +706,11 @@ describe('adv-1: the detail turns resolved while a decision is in flight', () =>
       release = resolve;
     });
     const closed: string[] = [];
+    // The card's read and the controller's open detail, as a deep link or a controller that predates cards holds it.
     const build = (detail: ApprovalDetailState) =>
       fakeController({
         approvals: queueRows(1),
+        details: cardsOf(detail),
         detail,
         approve: () => pending,
         closeDetail: () => {
@@ -693,7 +719,7 @@ describe('adv-1: the detail turns resolved while a decision is in flight', () =>
       });
     const view = renderController(build(states.loaded));
     await user.click(screen.getByRole('button', { name: 'Approve' }));
-    // A stream event for the open id makes the detail resolved; Actions unmounts.
+    // A stream event for the id makes the card resolved; Actions unmounts.
     view.rerender(<Approvals controller={build(states.resolved)} />);
     expect(screen.queryByRole('button', { name: 'Approve' })).toBeNull();
     release({ ok: true, approval: approvalSummary({ id: 'apr_1', state: 'approved' }) });
@@ -714,7 +740,7 @@ describe('c1-14 a failed decision may already have been decided', () => {
           approve: () => Promise.resolve({ ok: false, error: { kind, code: kind, title: 't' } }),
         },
       });
-      await openFirstRow(user);
+      await cardIsRead();
       await user.click(screen.getByRole('button', { name: 'Approve' }));
       const alert = await screen.findByRole('alert');
       expect(alert.textContent).toContain('may already have been decided: check the queue');
@@ -737,7 +763,7 @@ describe('c1-14 a failed decision may already have been decided', () => {
           approve: () => Promise.resolve({ ok: false, error: { kind, code, local, title: 't' } }),
         },
       });
-      await openFirstRow(user);
+      await cardIsRead();
       await user.click(screen.getByRole('button', { name: 'Approve' }));
       const text = (await screen.findByRole('alert')).textContent;
       if (says) expect(text).toContain('check the queue');
@@ -761,7 +787,7 @@ describe('c1-14 a failed decision may already have been decided', () => {
           }),
       },
     });
-    await openFirstRow(user);
+    await cardIsRead();
     await user.click(screen.getByRole('button', { name: 'Approve' }));
     expect((await screen.findByRole('alert')).textContent).not.toContain('check the queue');
   });
@@ -774,6 +800,7 @@ describe('c1-14 a failed decision may already have been decided', () => {
     renderController(
       fakeController({
         approvals: queueRows(1),
+        details: cardsOf(detailStates('apr_1').loaded),
         detail: detailStates('apr_1').loaded,
         closeDetail: () => {
           throw fault;

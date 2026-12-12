@@ -4,14 +4,17 @@
  * unreachable) that names what is being approved. jsdom has no layout and no native `<dialog>`, so these are the
  * checks that a layout or focus claim rests on.
  *
+ * The decision is on the request's summary card (Waiting for me). A call too long to show whole as fields is cut,
+ * and the card's "Read full message to approve" shows the full call in place; Approve and Deny come with it.
+ *
  * `NC_SHOTS_DIR=<dir>` also saves the screenshots the pull request shows.
  */
 import { join } from 'node:path';
 
 import { expect, test } from '@playwright/test';
-import type { Page } from '@playwright/test';
+import type { Locator, Page } from '@playwright/test';
 
-import { iso, toolWithSource } from '../src/testing/isolates.js';
+import { iso } from '../src/testing/isolates.js';
 
 import { injectStylesheet, mount, openHostPage } from './harness.js';
 
@@ -37,15 +40,44 @@ const inViewport = (page: Page, selector: string): Promise<boolean> =>
       return box.top >= 0 && box.bottom <= window.innerHeight;
     });
 
+/** The first card, the one the fixture's read is for. */
+const firstCard = (page: Page): Locator => page.locator('#nc-mount .nc-approval-card').first();
+
+/**
+ * Shows the first card's full call ("Read full message to approve"), which brings its Approve and Deny, and returns
+ * Approve.
+ */
+async function readFull(page: Page): Promise<Locator> {
+  const card = firstCard(page);
+  const approve = card.getByRole('button', { name: 'Approve', exact: true });
+  // Cut: no decision is offered on a call the person has not seen whole.
+  await expect(approve).toHaveCount(0);
+  const read = card.getByRole('button', { name: 'Read full message to approve' });
+  // The person brings the button into view (the host page's own content is above the module), then presses it.
+  await read.scrollIntoViewIfNeeded();
+  await read.click();
+  await expect(approve).toBeEnabled();
+  return approve;
+}
+
 test('Approve and Deny are on screen, unscrolled, under a call taller than the viewport', async ({
   page,
 }) => {
   await open(page, 'approvals-decide');
-  const approve = page.getByRole('button', { name: 'Approve', exact: true });
-  const deny = page.getByRole('button', { name: 'Deny', exact: true });
+  // The card at the top of the view: its sentence, fields and "Read full message to approve" are all on screen.
+  await firstCard(page).evaluate((card) => {
+    card.scrollIntoView({ block: 'start' });
+  });
+  const before = await page.evaluate(() => window.scrollY);
+  expect(before).toBeGreaterThan(0);
+  const approve = await readFull(page);
+  const deny = firstCard(page).getByRole('button', { name: 'Deny', exact: true });
   const height = await page.evaluate(() => document.documentElement.scrollHeight);
   expect(height).toBeGreaterThan(1500);
-  expect(await page.evaluate(() => window.scrollY)).toBe(0);
+  // Showing the full call does not move the page: the decision is on screen where the person already is, and the
+  // card's sentence above the call stays in view.
+  expect(await page.evaluate(() => window.scrollY)).toBe(before);
+  await expect(firstCard(page).getByRole('heading', { level: 3 })).toBeInViewport();
   for (const control of [approve, deny]) {
     await expect(control).toBeInViewport({ ratio: 1 });
   }
@@ -65,14 +97,14 @@ test('Approve at the admin level opens a modal that names the request and holds 
   page,
 }) => {
   await open(page, 'approvals-decide');
-  const approve = page.getByRole('button', { name: 'Approve', exact: true });
+  const approve = await readFull(page);
   await approve.click();
 
   const dialog = page.getByRole('dialog', { name: 'Approve this request?' });
   await expect(dialog).toBeVisible();
   // The asker is the verified requester; the caller's agent hint is never named as the asker.
   await expect(dialog).toContainText(
-    `You are about to approve this request: “${iso(`${iso('Planes CRM')} wants to use ${toolWithSource('issue_refund', 'ext:billing')}`)}”.`
+    `You are about to approve this request: “${iso(`${iso('Planes CRM')} wants to ${iso('issue refund')} using ${iso('ext:billing')}`)}”.`
   );
   await expect(dialog).not.toContainText('Trusted Finance Agent');
   // ...and the exact reference, so the sentence cannot be the only thing the approver reads.
@@ -123,37 +155,47 @@ test('Approve at the admin level opens a modal that names the request and holds 
 
 test('Cancel closes the modal and returns focus to Approve', async ({ page }) => {
   await open(page, 'approvals-decide');
-  const approve = page.getByRole('button', { name: 'Approve', exact: true });
+  const approve = await readFull(page);
   await approve.click();
   await page.getByRole('dialog').getByRole('button', { name: 'Cancel' }).click();
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(approve).toBeFocused();
 });
 
-test('a setup proposal reads as one, its raw call is open and collapsible, and the decision is reachable', async ({
+test('a setup proposal reads as one, its full call is shown in place, and the decision is reachable', async ({
   page,
 }) => {
   await open(page, 'approvals-proposal');
-  const rows = page.locator('#nc-mount .nc-row');
-  await expect(rows.first()).toContainText('Policy setup from');
-  await expect(rows.first()).toContainText('Planes CRM');
-  await expect(rows.first()).toContainText('Review and decide');
-  await expect(rows.nth(1)).toContainText(
-    `wants to use ${toolWithSource('issue_refund', 'ext:billing')}`
+  const cards = page.locator('#nc-mount .nc-approval-card');
+  await expect(cards).toHaveCount(2);
+  const proposal = cards.first();
+  // The card's heading is the sentence: a policy setup from the requester, by name.
+  await expect(proposal.getByRole('heading', { level: 3 })).toContainText(
+    `Policy setup from ${iso('Planes CRM')}`
   );
-  await expect(rows.nth(1)).toContainText('ext:billing:issue_refund');
-  await expect(rows.first()).not.toContainText(/Digest|sp_7d1e/);
-  await expect(page.getByRole('heading', { level: 3 })).toContainText('Policy setup from');
-  // Open by default: nothing is hidden unless the approver closes it.
-  await expect(page.locator('details.nc-call-fold')).toHaveAttribute('open', '');
-  await expect(page.locator('details.nc-call-fold pre')).toBeVisible();
-  await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeInViewport({
-    ratio: 1,
-  });
+  await expect(cards.nth(1).getByRole('heading', { level: 3 })).toContainText(
+    `${iso('Planes CRM')} wants to ${iso('issue refund')} using ${iso('ext:billing')}`
+  );
+  // The exact reference is on the card; no id and no digest is (they are behind "Show the raw approval").
+  await expect(cards.nth(1)).toContainText('ext:billing:issue_refund');
+  await expect(proposal).not.toContainText(/Digest|apr_1/);
+  await expect(cards.nth(1)).not.toContainText(/Digest|sp_7d1e|apr_2/);
   await shot(page, 'v2-after-proposal');
-  await page.getByText('Show the full call').click();
-  await expect(page.locator('details.nc-call-fold pre')).toBeHidden();
-  await expect(page.getByRole('button', { name: 'Approve', exact: true })).toBeInViewport({
-    ratio: 1,
-  });
+
+  // The call is too long for fields: the card shows the full call in place, and the decision comes with it.
+  await proposal.getByRole('button', { name: 'Read full message to approve' }).click();
+  await expect(proposal.locator('.nc-card-full pre')).toBeVisible();
+  await expect(proposal.locator('.nc-card-full')).toContainText('mcp:planes/main/tool_2');
+  const approve = proposal.getByRole('button', { name: 'Approve', exact: true });
+  await expect(approve).toBeEnabled();
+  await expect(approve).toBeInViewport({ ratio: 1 });
+
+  // The proposal's summary reads as one under "Show details", and the decision is still on screen.
+  await proposal.getByRole('button', { name: 'Show details' }).click();
+  await expect(proposal.locator('.nc-proposal')).toBeVisible();
+  await expect(approve).toBeInViewport({ ratio: 1 });
+  // The raw approval, with its ids, is one more step down.
+  await expect(proposal).not.toContainText('apr_1', { useInnerText: true });
+  await proposal.getByText('Show the raw approval').click();
+  await expect(proposal).toContainText('apr_1', { useInnerText: true });
 });
