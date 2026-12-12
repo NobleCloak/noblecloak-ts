@@ -4,17 +4,18 @@
  *
  * - Hostile host: the host's own elements (its `h1`, `button`, `input` and the rest) compute the same styles
  *   before and after the stylesheet loads and the modules mount, on a hostile page and on a plain one; and the
- *   modules' elements compute the same styles on the hostile page as on the plain one, with the queue rows, the
- *   reason box and the decision buttons visible and focusable.
+ *   modules' elements compute the same styles on the hostile page as on the plain one, with the queue's cards, a
+ *   card's details button, the reason box and the decision buttons visible and focusable.
  * - One Button replaces every button: with `Button` replaced through `NcProvider` or a module's `components`
  *   prop, each module (and the queue and detail in their render-failure state) shows as many replaced buttons as
  *   its default render shows native ones, and no native button of the theme is left, on the hostile page.
  * - A builder Button's own classed elements keep the builder's rules under the module's plain-element reset, and
  *   so do a builder's shadcn-style Card and Alert that merge the module's class (`nc-detail`, `nc-error`) into
  *   their own, with the builder's rules unlayered and loaded first, or in a cascade layer.
- * - A queue row, the open request's row and the detail keep their pinned look (layout, padding, borders).
- * - The Pending/Recent tabs row keeps its height with a short detail and a tall one (noblecloak-ui#55).
- * - Focus: a primitive shows the theme's ring (2px, --nc-ring); the detail heading the module's (3px, accent).
+ * - A queue card, its fields and level pill, and a request's detail keep their pinned look (layout, padding,
+ *   borders, the card's radius and shadow).
+ * - The tabs row keeps its height with a short card and a tall one (noblecloak-ui#55).
+ * - Focus: a primitive shows the theme's ring (2px, --nc-ring); a card heading the module's (3px, accent).
  * - Re-theme by `--nc-*` only: a stylesheet that sets only `--nc-*` names on the modules' wrapper changes the
  *   colours and radius of the Button, Textarea, Alert, Card and Tabs elements the modules render.
  *
@@ -73,13 +74,16 @@ test('the modules render on a hostile host as on a plain one', async ({ browser 
     const { external } = await openHostPage(page, hostile);
     await injectStylesheet(page, '/react/styles.css');
     await mountAll(page);
-    const rows = page.locator('#nc-mount .nc-row');
-    await expect(rows).toHaveCount(3);
+    const cards = page.locator('#nc-mount .nc-approval-card');
+    await expect(cards).toHaveCount(3);
+    // The first card holds the read: its call as fields, the reason box and the decision; every card opens its
+    // details.
+    const first = cards.first();
     const focusable = [
-      rows.first(),
-      page.getByRole('textbox', { name: 'Reason (optional)' }),
-      page.getByRole('button', { name: 'Approve', exact: true }),
-      page.getByRole('button', { name: 'Deny', exact: true }),
+      first.getByRole('button', { name: 'Show details' }),
+      first.getByRole('textbox', { name: 'Reason (optional)' }),
+      first.getByRole('button', { name: 'Approve', exact: true }),
+      first.getByRole('button', { name: 'Deny', exact: true }),
     ];
     for (const control of focusable) {
       await expect(control).toBeVisible();
@@ -210,29 +214,36 @@ for (const [sheet, hostile] of [
 }
 
 /**
- * The look of a queue row (the theme's secondary Button laid out as lines, left-aligned, wrapping), of the open
- * request's row and of the detail (the theme's Card, padded by the module), pinned: the 0.4.2 golden spec no
- * longer compares these elements.
+ * The look of a summary card in the queue (the theme's Card, padded by the module, with the theme's card radius,
+ * border and shadow), of the card the read is shown on, and of a request's detail (the theme's Card, padded by the
+ * module, as `ApprovalRequest` renders it), pinned: the 0.4.2 golden spec does not compare these elements. Keyed by
+ * the mount (0: the queue, 1: the request) and the selector inside it.
  */
+const CARD_LOOK = {
+  display: 'block',
+  'padding-top': '16px',
+  'padding-left': '20px',
+  'border-top-width': '1px',
+  'border-top-style': 'solid',
+  'border-top-left-radius': '4px',
+  'box-shadow': 'rgba(0, 0, 0, 0.06) 0px 1px 2px 0px',
+};
+
 const PINNED: Record<string, Record<string, string>> = {
-  '.nc-rows li:nth-child(2) .nc-row': {
+  '0 .nc-cards li:nth-child(1) .nc-approval-card': CARD_LOOK,
+  '0 .nc-cards li:nth-child(2) .nc-approval-card': CARD_LOOK,
+  // The read card's call, as fields in two columns.
+  '0 .nc-card-fields': {
     display: 'grid',
-    'justify-items': 'start',
-    'text-align': 'start',
-    'white-space': 'normal',
-    'padding-top': '6px',
-    'padding-left': '10px',
+  },
+  // The level, in words in a pill.
+  '0 .nc-pill': {
+    display: 'inline-block',
     'border-top-width': '1px',
     'border-top-style': 'solid',
-    'border-top-left-radius': '4px',
-    'font-weight': '400',
+    'border-top-left-radius': '999px',
   },
-  // The open request's row: marked by a border width and style, not colour alone.
-  ".nc-row[aria-current='true']": {
-    'border-top-width': '3px',
-    'border-top-style': 'double',
-  },
-  '.nc-detail': {
+  '1 .nc-detail': {
     display: 'block',
     'padding-top': '16px',
     'padding-left': '16px',
@@ -243,18 +254,21 @@ const PINNED: Record<string, Record<string, string>> = {
 };
 
 for (const hostile of [false, true]) {
-  test(`a queue row and the detail keep their look (${hostile ? 'hostile' : 'plain'} host)`, async ({
+  test(`a queue card and the detail keep their look (${hostile ? 'hostile' : 'plain'} host)`, async ({
     page,
   }) => {
     await openHostPage(page, hostile);
     await injectStylesheet(page, '/react/styles.css');
     await mount(page, { module: 'approvals' });
+    await mount(page, { module: 'request' });
     const seen = await page.evaluate((pinned) => {
       const out: Record<string, Record<string, string>> = {};
-      for (const [selector, properties] of Object.entries(pinned)) {
-        const element = document.querySelector(`#nc-mount ${selector}`);
+      const mounts = [...document.querySelectorAll('#nc-mount')];
+      for (const [key, properties] of Object.entries(pinned)) {
+        const [position, ...rest] = key.split(' ');
+        const element = mounts[Number(position)]?.querySelector(rest.join(' ')) ?? null;
         const style = element === null ? null : getComputedStyle(element);
-        out[selector] = Object.fromEntries(
+        out[key] = Object.fromEntries(
           Object.keys(properties).map((property) => [
             property,
             style?.getPropertyValue(property) ?? 'missing',
@@ -267,10 +281,14 @@ for (const hostile of [false, true]) {
   });
 }
 
-/** The detail's height for the tabs-row check: a short one, and one far taller than the queue column. */
+/**
+ * The read card's height for the tabs-row check (its details open in place, so a card can be far taller than the
+ * screen): a short one, and one far taller than the tabs and the list's heading together.
+ */
 const DETAIL_HEIGHTS = {
-  short: '#nc-mount .nc-root .nc-detail { height: 40px; overflow: hidden; }',
-  tall: '#nc-mount .nc-root .nc-detail { min-height: 1500px; }',
+  short:
+    '#nc-mount .nc-root .nc-cards li:first-child .nc-approval-card { height: 40px; overflow: hidden; }',
+  tall: '#nc-mount .nc-root .nc-cards li:first-child .nc-approval-card { min-height: 1500px; }',
 } as const;
 
 for (const hostile of [false, true]) {
@@ -294,19 +312,20 @@ for (const hostile of [false, true]) {
           return element.getBoundingClientRect();
         };
         const tabs = box('.nc-tabs');
-        const queue = box('.nc-queue');
+        const list = box('.nc-card-list');
+        const heading = box('.nc-card-list > h2');
         return {
-          // The tabs row: from the tabs' top to the queue's top, so a row grown past the tabs shows as a gap.
-          tabsRow: queue.top - tabs.top,
+          // The tabs row: from the tabs' top to the list's top, so a row grown past the tabs shows as a gap.
+          tabsRow: list.top - tabs.top,
           tabs: tabs.height,
-          detail: box('.nc-detail').height,
-          column: queue.bottom - tabs.top,
+          detail: box('.nc-cards li:first-child .nc-approval-card').height,
+          column: heading.bottom - tabs.top,
         };
       });
       await context.close();
     }
     const { short, tall } = seen;
-    // The fixture reaches the case: the tall detail is taller than the tabs and the queue together, the short one not.
+    // The fixture reaches the case: the tall card is taller than the tabs and the list heading together.
     expect(tall?.detail).toBe(1500);
     expect(tall?.detail).toBeGreaterThan(tall?.column ?? Infinity);
     expect(short?.detail).toBe(40);
@@ -316,7 +335,7 @@ for (const hostile of [false, true]) {
   });
 }
 
-test("focus: a primitive draws the theme's 2px ring, the detail heading the module's 3px accent ring", async ({
+test("focus: a primitive draws the theme's 2px ring, a card heading the module's 3px accent ring", async ({
   page,
 }) => {
   await openHostPage(page, true);
@@ -334,14 +353,17 @@ test("focus: a primitive draws the theme's 2px ring, the detail heading the modu
   };
   // --nc-ring and --nc-accent are set apart by the re-theme, so the two rings are told apart by colour too.
   expect(await ring('.nc-textarea')).toBe('2px solid rgb(0, 163, 163)');
-  expect(await ring('.nc-detail > h3')).toBe('3px solid rgb(138, 43, 226)');
+  // A card's heading takes focus after a decision (the next card's) and when a card closes.
+  expect(await ring('.nc-cards li:first-child .nc-approval-card > h3')).toBe(
+    '3px solid rgb(138, 43, 226)'
+  );
 });
 
 /** The elements re-theme samples: a Button, Textarea, Alert, Card and Tabs element from each module. */
 const SAMPLED = [
   ['approvals', '.nc-approvals .nc-toggle-group'],
   ['approvals', ".nc-approvals .nc-toggle[aria-pressed='true']"],
-  ['approvals', '.nc-approvals .nc-row'],
+  ['approvals', ".nc-approvals .nc-approval-card .nc-btn[data-variant='secondary']"],
   ['approvals', ".nc-approvals .nc-btn[data-variant='primary']"],
   ['approvals', '.nc-approvals .nc-textarea'],
   ['approvals', '.nc-approvals .nc-alert'],
