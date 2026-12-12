@@ -1,5 +1,12 @@
 # @noblecloak/react
 
+## 0.12.2
+
+### Patch Changes
+
+- Updated dependencies [de70d5a]
+  - @noblecloak/client@0.18.0
+
 ## 0.12.1
 
 ### Patch Changes
