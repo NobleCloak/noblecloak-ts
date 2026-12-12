@@ -23,7 +23,13 @@
 import canonicalize from 'canonicalize';
 
 import { pointer, quote, show } from '../pointer.js';
-import type { PolicySubject, PolicyWrite, ReportEntry, ToolInvocationConfig } from '../types.js';
+import type {
+  PolicySubject,
+  PolicyWrite,
+  ReportEntry,
+  TaggedToolInvocationConfig,
+  ToolInvocationConfig,
+} from '../types.js';
 import {
   APPROVAL_MODES,
   approvalsNeededProblems,
@@ -31,6 +37,7 @@ import {
   excludeProblems,
   isMode,
   rulesProblems,
+  tagsProblems,
   toolInvocationProblems,
 } from '../validate.js';
 import type { Problem } from '../validate.js';
@@ -48,7 +55,7 @@ export const IDENTITY_TOOLS: ToolResolver = (id) => ({ ref: id });
 interface Fields {
   readonly name?: string;
   readonly description?: string;
-  readonly config: ToolInvocationConfig;
+  readonly config: TaggedToolInvocationConfig;
   readonly tools: 'all' | readonly string[];
 }
 
@@ -82,6 +89,7 @@ const KNOWN_NOBLECLOAK = new Set<string>([
   ANNOTATION.approvers,
   ANNOTATION.exclude,
   ANNOTATION.approvalsNeeded,
+  ANNOTATION.tags,
   ANNOTATION.rules,
   ANNOTATION.encoding,
   ANNOTATION.baseline,
@@ -493,6 +501,13 @@ export function decodeStatement(
     (value) => approvalsNeededProblems(value, ''),
     problems
   ) as ToolInvocationConfig['approvals_needed'];
+  const tags = readMember(
+    annotations.get(ANNOTATION.tags),
+    at(ANNOTATION.tags),
+    '@noblecloak_tags',
+    (value) => tagsProblems(value, ''),
+    problems
+  ) as TaggedToolInvocationConfig['tags'];
   const onDenyText = annotations.get(ANNOTATION.onDeny);
   const onDeny = onDenyText === 'resume' || onDenyText === 'halt' ? onDenyText : undefined;
   if (onDenyText !== undefined && onDeny === undefined)
@@ -564,7 +579,7 @@ export function decodeStatement(
           if (resolved.lossy !== undefined) lossy.push(resolved.lossy);
           return resolved.ref;
         });
-  const config: ToolInvocationConfig = {
+  const config: TaggedToolInvocationConfig = {
     mode,
     ...(onDeny === undefined ? {} : { on_deny: onDeny }),
     ...(annotations.has(ANNOTATION.expiresAfter)
@@ -575,6 +590,7 @@ export function decodeStatement(
     ...(approvers === undefined ? {} : { approvers }),
     ...(exclude === undefined ? {} : { exclude }),
     ...(approvalsNeeded === undefined ? {} : { approvals_needed: approvalsNeeded }),
+    ...(tags === undefined ? {} : { tags }),
   };
   const name = annotations.get(ANNOTATION.name);
   const description = annotations.get(ANNOTATION.description);

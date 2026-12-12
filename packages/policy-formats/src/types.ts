@@ -11,6 +11,14 @@ export type Tool = components['schemas']['Tool'];
 export type PolicySubject = components['schemas']['PolicySubject'];
 export type PolicyMode = components['schemas']['PolicyMode'];
 export type ToolInvocationConfig = components['schemas']['ToolInvocationConfig'];
+/**
+ * A config as this package reads it: the generated `ToolInvocationConfig` plus the rev 21 `tags` member, which the
+ * generated client types do not carry until `packages/client/src/schema.ts` is regenerated against rev 21 (Task 5
+ * of the rev 21 plan). Once it is, this is `ToolInvocationConfig` and the intersection can go.
+ */
+export type TaggedToolInvocationConfig = ToolInvocationConfig & {
+  readonly tags?: readonly string[];
+};
 
 /**
  * A policy to export: its content and its `id`, which becomes the policy key of every statement the
