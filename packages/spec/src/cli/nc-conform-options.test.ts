@@ -164,6 +164,10 @@ describe('nc-conform arguments', () => {
       'as',
       '--approver-token-without-resolve-scope',
       'nrs',
+      '--service-owner-token',
+      'so',
+      '--owned-service-token',
+      'ows',
     ]);
     expect(target.baseUrl).toBe('https://govern.example.com');
     expect(target.tokens).toEqual({
@@ -180,6 +184,8 @@ describe('nc-conform arguments', () => {
       other_service: 'os',
       approver_surface_token: 'as',
       approver_token_without_resolve_scope: 'nrs',
+      service_owner: 'so',
+      owned_service: 'ows',
     });
   });
 
@@ -287,6 +293,22 @@ describe('the rev 5 flags', () => {
       parseConformArgs([...BASE, '--oauth-return-to', 'https://app.example.com/back']).target
         .fixtures.oauth_return_to
     ).toBe('https://app.example.com/back');
+  });
+
+  it('maps --revoked-owned-approval-id to the revoked_owned_approval_id fixture (rev 21)', () => {
+    expect(parseConformArgs(BASE).target.fixtures.revoked_owned_approval_id).toBeUndefined();
+    expect(
+      parseConformArgs([...BASE, '--revoked-owned-approval-id', 'apr_1']).target.fixtures
+        .revoked_owned_approval_id
+    ).toBe('apr_1');
+  });
+
+  it('maps --approver-owned-approval-id to the approver_owned_approval_id fixture (rev 21)', () => {
+    expect(parseConformArgs(BASE).target.fixtures.approver_owned_approval_id).toBeUndefined();
+    expect(
+      parseConformArgs([...BASE, '--approver-owned-approval-id', 'apr_2']).target.fixtures
+        .approver_owned_approval_id
+    ).toBe('apr_2');
   });
 
   it('maps --admin-role to the admin_role fixture (rev 11), and leaves it unset otherwise', () => {

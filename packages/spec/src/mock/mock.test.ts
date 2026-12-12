@@ -636,11 +636,13 @@ describe('rev 6 behaviours of the mock', () => {
       id: 'user_creator',
       kind: 'user',
       display_name: 'Creator',
+      email: 'user_creator@example.test',
     });
     expect(resolved.approver).toEqual({
       id: 'user_approver',
       kind: 'user',
       display_name: 'Approver',
+      email: 'user_approver@example.test',
     });
     expect((resolved.resolution_history as Json[])[0]?.by).toMatchObject({
       display_name: 'Approver',
@@ -691,6 +693,7 @@ describe('rev 6 behaviours of the mock', () => {
       id: 'user_approver',
       kind: 'user',
       display_name: 'Approver',
+      email: 'user_approver@example.test',
     });
     expect((asUser.waiting_on as Json).count).toBe(2);
     expect(
@@ -2496,7 +2499,7 @@ describe('rev 11 behaviours of the mock: policies', () => {
       expect.arrayContaining(['policies.retire', 'policies.tightest_wins'])
     );
     // Rev 16 adds rules, approvers and exclude to rev 11's three members, and the approval_routing kind; rev 19 adds
-    // approvals_needed.
+    // approvals_needed, and rev 21 tags.
     expect(caps.policy_forms).toEqual({
       tool_invocation: {
         modes: ['always_allow', 'ask', 'escalate', 'deny'],
@@ -2510,6 +2513,7 @@ describe('rev 11 behaviours of the mock: policies', () => {
           'approvers',
           'exclude',
           'approvals_needed',
+          'tags',
         ],
       },
       approval_routing: { config_members: ['org_admin_break_glass'] },

@@ -16,10 +16,14 @@ const CONFIG_MEMBERS = [
   'approvers',
   'exclude',
   'approvals_needed',
+  'tags',
 ];
 const MAX_RULES = 32;
 /** Contract rev 19: `approvals_needed` is an integer from 1 to this. */
 const MAX_APPROVALS_NEEDED = 10;
+/** Contract rev 21: `tags` (on a policy and on a rule) holds at most this many tags, each matching `TAG`. */
+const MAX_TAGS = 8;
+const TAG = /^[a-z0-9][a-z0-9_-]{0,39}$/;
 const MAX_APPROVERS = 32;
 const MAX_CONDITIONS = 8;
 const MAX_IN_VALUES = 100;
@@ -235,7 +239,25 @@ function configProblems(policy: PolicyWrite): Problem[] {
   if (members.exclude !== undefined) problems.push(...excludeProblems(members.exclude));
   if (members.approvals_needed !== undefined)
     problems.push(...approvalsNeededProblems(members.approvals_needed, '/config/approvals_needed'));
+  if (members.tags !== undefined) problems.push(...tagsProblems(members.tags, '/config/tags'));
   return problems;
+}
+
+/** Rev 21: `tags` is an array of at most 8 tags, each a lowercase letter or digit then up to 39 lowercase letters, digits, `_` or `-`. */
+export function tagsProblems(tags: unknown, path: string): Problem[] {
+  if (!Array.isArray(tags) || tags.length > MAX_TAGS)
+    return [{ path, reason: `tags is an array of at most ${String(MAX_TAGS)} tags` }];
+  return (tags as unknown[]).flatMap((tag, index) =>
+    typeof tag === 'string' && TAG.test(tag)
+      ? []
+      : [
+          {
+            path: `${path}${pointer(index)}`,
+            reason:
+              'a tag is a lowercase letter or digit, then up to 39 lowercase letters, digits, _ or -',
+          },
+        ]
+  );
 }
 
 /** Rev 19: `approvals_needed` is an integer from 1 to 10 (on a policy and on a rule). */
@@ -376,8 +398,14 @@ export function rulesProblems(rules: unknown, path: string): Problem[] {
   return (rules as unknown[]).flatMap((rule, index) => {
     const at = `${path}${pointer(index)}`;
     if (!isObject(rule))
-      return [{ path: at, reason: 'a rule is { when, then, approvers?, approvals_needed? }' }];
-    const problems = extraMembers(rule, ['when', 'then', 'approvers', 'approvals_needed'], at);
+      return [
+        { path: at, reason: 'a rule is { when, then, approvers?, approvals_needed?, tags? }' },
+      ];
+    const problems = extraMembers(
+      rule,
+      ['when', 'then', 'approvers', 'approvals_needed', 'tags'],
+      at
+    );
     problems.push(...conditionsProblems(rule.when, `${at}/when`));
     if (typeof rule.then !== 'string' || !RULE_OUTCOMES.includes(rule.then))
       problems.push({ path: `${at}/then`, reason: `then is one of ${RULE_OUTCOMES.join(', ')}` });
@@ -398,6 +426,7 @@ export function rulesProblems(rules: unknown, path: string): Problem[] {
         });
       problems.push(...approvalsNeededProblems(rule.approvals_needed, `${at}/approvals_needed`));
     }
+    if (rule.tags !== undefined) problems.push(...tagsProblems(rule.tags, `${at}/tags`));
     return problems;
   });
 }

@@ -18,8 +18,10 @@ export interface paths {
          *     body. `actor.run_id` names an `external` run the caller owns and selects its scope; without it the
          *     principal scope applies. `continuation` is stored if and only if the decision is `step_up`; one
          *     continuation per obligation, so a different one for the same open identity is 409
-         *     `continuation_conflict` and an identical one (the same JSON value; member order does not matter) is the idempotent retry. `expect_approval_id` is a
-         *     hint only: this route never consumes.
+         *     `continuation_conflict` and an identical one (the same JSON value; member order does not matter) is the idempotent retry. Rev 20, where the
+         *     feature `continuations.conflict_approval_id` is listed: a `continuation_conflict` with the open obligation carries `approval_id`, the open
+         *     approval whose continuation differs, when the caller may read it (see Who sees an approval), and the stored continuation stays as it was (see
+         *     `ConflictContinuation`). `expect_approval_id` is a hint only: this route never consumes.
          *
          *     A deployment that does not advertise `approvals` (see `GET /v1/capabilities`) has nowhere to keep a
          *     continuation and opens no obligation. It answers 422 `continuation_unsupported` if, and only if,
@@ -77,6 +79,15 @@ export interface paths {
          *     rejected-duplicate rule (see Terminal states free the identity). The `continuation` rule of `/v1/decisions`
          *     applies to each element: on a deployment that does not advertise `approvals`, one element that is
          *     `step_up` and carries a `continuation` refuses the whole batch with 422 `continuation_unsupported`.
+         *     Rev 20: a batch whose elements that would step up offer different continuations for one identity (the
+         *     same principal or run scope, tool and arguments) is refused whole as well, with 409 `continuation_conflict`,
+         *     before any element is decided. Nothing is stored, so that 409 carries no `approval_id`. A batch element
+         *     that conflicts with an open obligation already stored refuses the batch whole as well, with the 409 of
+         *     `/v1/decisions`, which names that obligation's approval where the feature `continuations.conflict_approval_id`
+         *     is listed. That check also runs before any element is decided, so a batch refused for a continuation conflict stores nothing: no earlier
+         *     element has opened an approval. An element is checked against the earlier elements of the batch first: one
+         *     that disagrees with an earlier element is refused without an `approval_id`, even if it would also conflict
+         *     with a stored obligation.
          *
          *     At most 100 requests: a body above that is a schema violation (400 `invalid_request`). A deployment
          *     may accept fewer and says so in `limits.decisions_batch_max_items` on `GET /v1/capabilities`; a
@@ -159,7 +170,9 @@ export interface paths {
          *     the caller may resolve answers 503 `service_unavailable` with `reason` `eligibility_lookup`. A user principal sees every approval of
          *     its organisation; a service principal sees only the approvals it created, with or without
          *     `created_by=me` (see Who sees an approval). Each row carries `continuation` only when the caller
-         *     created it.
+         *     created it. Rev 21: `tag` filters to the approvals carrying any of the tags named (see Approval tags),
+         *     and `created_by=owned` to those the caller created and those of the service principals it created,
+         *     where `approvals.created_by_owned` is listed (see the parameter).
          */
         get: operations["listApprovals"];
         put?: never;
@@ -431,7 +444,10 @@ export interface paths {
          *     with or without `created_by=me` (see Who sees an approval). An event carries `continuation` only
          *     when the caller created the approval. A deployment that cannot determine eligibility when the
          *     stream opens with `approver=me` answers 503 `service_unavailable` with `reason`
-         *     `eligibility_lookup` and opens no stream.
+         *     `eligibility_lookup` and opens no stream. Rev 21: `tag` delivers only events whose approval carries
+         *     any of the tags named (see Approval tags), and `created_by=owned` only those of approvals the caller
+         *     created or that a service principal it created opened, where `approvals.created_by_owned` is listed (see
+         *     the parameter).
          */
         get: operations["streamApprovals"];
         put?: never;
@@ -1819,6 +1835,8 @@ export interface components {
             policy_id?: string;
             /** @description Only on `rejected_duplicate`: the most recent rejected approval, within the window, whose identity the request repeats, readable under the rules of Who sees an approval. */
             rejected_approval_id?: string;
+            /** @description Rev 20, only on `continuation_conflict`, and only where the deployment lists the feature `continuations.conflict_approval_id`: the open approval whose continuation differs from the one offered, present only when the caller can read that approval under the rules of Who sees an approval. Absent for a conflict between two elements of one batch, where nothing is stored, and when the conflicting obligation is no longer found. The stored continuation is not replaced. */
+            approval_id?: string;
             /** @description Only on `connection_exists` (rev 11): the existing registration of the same server, when the caller may read it (see `Owner`); absent otherwise. */
             connection_id?: string;
             /** @description Only on `principal_bound` (rev 13): the agent the service principal is already bound to. Always present on `principal_bound`. */
@@ -1872,10 +1890,22 @@ export interface components {
             kind: components["schemas"]["PrincipalKind"];
             /** @description The name the deployment knows the principal by. Optional: absent when the deployment cannot name the principal, never the id repeated and never null (see Who is named on an approval). */
             display_name?: string;
+            /**
+             * Format: email
+             * @description Rev 21: the principal's email address. Optional: present only when the reader is a user principal of the same organisation and the named principal is a user; absent for a service, agent or guest reader and always absent for a named service principal; never the id and never null (see Who is named on an approval). `display_name` keeps its meaning: a client shows the name, then the email, then a generic word.
+             */
+            email?: string;
         };
         PolicyRef: {
             id: string;
             version: number;
+        };
+        /** @description Rev 21: a policy as an approval names it, `PolicyRef` with an optional name. Used only on `Approval.policy` and on the entries of `Approval.requirements[].policies`; a record, the Resumption, `DecisionPolicy` and an import report keep the bare `PolicyRef` (see Who is named on an approval). */
+        NamedPolicyRef: {
+            id: string;
+            version: number;
+            /** @description The policy's name. Optional and never the id repeated. */
+            name?: string;
         };
         DecisionPolicy: {
             id: string;
@@ -1940,6 +1970,8 @@ export interface components {
             continuation?: components["schemas"]["Continuation"];
             /** @description A hint only, used to log a mismatch. This route never consumes. */
             expect_approval_id?: string;
+            /** @description Rev 21, on a deployment that lists `approvals.tags`: the caller's tags for the approval a `step_up` opens or joins, merged after the policy tags. Used only when the result is `step_up`: an `allow` or a `deny` stores nothing. Not part of the call identity or the digest. A deployment that does not list the feature answers the member 400 `invalid_request` (see Approval tags). */
+            tags?: components["schemas"]["ApprovalTags"];
         };
         DecisionBatchRequest: {
             requests: components["schemas"]["DecisionRequest"][];
@@ -1987,7 +2019,11 @@ export interface components {
             run_id?: string;
             resource?: components["schemas"]["Resource"];
             context?: components["schemas"]["DecisionContext"];
+            /** @description Rev 21, on a deployment that lists `approvals.tags`: the caller's tags for the approval this opens or joins, merged after the policy tags. Not part of the call identity or the digest. A deployment that does not list the feature answers the member 400 `invalid_request` (see Approval tags). */
+            tags?: components["schemas"]["ApprovalTags"];
         };
+        /** @description Rev 21: tags, at most 8, each a lowercase letter or digit followed by up to 39 lowercase letters, digits, `_` or `-`. The type of `Approval.tags` and of every input that sets tags: a caller's (`CreateApprovalRequest.tags`, `DecisionRequest.tags`, `context.noblecloak.tags` on AuthZEN) and a policy's (`ToolInvocationConfig.tags`, `PolicyRule.tags`). Served under the feature `approvals.tags` (see Approval tags). */
+        ApprovalTags: string[];
         HistoryEntry: {
             resolution: components["schemas"]["Resolution"];
             by: components["schemas"]["NamedPrincipalRef"];
@@ -2002,6 +2038,8 @@ export interface components {
             state: components["schemas"]["ApprovalState"];
             resolution?: components["schemas"]["Resolution"];
             tool_ref: string;
+            /** @description Rev 21: the catalog's display name for the tool. Optional: absent when the catalog has none, never the `tool_ref` repeated and never a name derived from it (see Who is named on an approval). */
+            tool_display_name?: string;
             obligation_kind: components["schemas"]["ObligationKind"];
             action_digest: components["schemas"]["Digest"];
             /** @description The arguments as the caller sent them (their digest is `action_digest`). Present only on `GET /v1/approvals/{id}`, and only when the tool has `show_arguments_to_approvers` on at the time of the read, the approval is not final and the reader is the principal that created it or one eligible to approve it; absent everywhere else, and then the digest is all a reader sees (see Who sees the arguments of an approval). */
@@ -2015,16 +2053,18 @@ export interface components {
             arguments_state?: "shown" | "not_enabled" | "not_sent" | "withheld" | "final";
             scope_id: string;
             side_effect_level: components["schemas"]["SideEffectLevel"];
-            policy?: components["schemas"]["PolicyRef"];
+            policy?: components["schemas"]["NamedPolicyRef"];
+            /** @description Rev 21: the approval's tags, the policy tags then the caller tags, de-duplicated, at most 8. Present on every representation of the approval (the single read, a row of the list, a stream event) to every reader who can see it, on a deployment that lists the feature `approvals.tags`, and only there; always an array (`[]` when there are none), never null. A join may add tags; none is ever removed (see Approval tags). */
+            tags?: components["schemas"]["ApprovalTags"];
             /** @description The principal that created the approval. Present on every representation to any reader who can see the approval (see Who is named on an approval). */
             requester?: components["schemas"]["NamedPrincipalRef"];
-            /** @description Who a pending approval waits on, to the principal that created it and to no one else, on `GET /v1/approvals/{id}` only: never a row of `GET /v1/approvals` or an event of the stream. `count` is the number of principals eligible to resolve the approval that the deployment knows of at the time of the read; it may be zero, may change between reads, and is not a promise that any of them has been notified. `principals` is at most five of them. Rev 16: on an approval that carries `requirements`, the principals counted are those eligible for at least one unmet requirement, never the creator. Absent on an approval that is not pending and for every other reader, and absent when the deployment cannot determine who is eligible (the read is still 200, never an error on that account). For a service-principal creator `principals` is omitted and only the count is given. */
+            /** @description Who a pending approval waits on, to the principal that created it and to no one else, on `GET /v1/approvals/{id}` only: never a row of `GET /v1/approvals` or an event of the stream. `count` is the number of principals eligible to resolve the approval that the deployment knows of at the time of the read; it may be zero, may change between reads, and is not a promise that any of them has been notified. `principals` is at most five of them. Rev 16: on an approval that carries `requirements`, the principals counted are those eligible for at least one unmet requirement, never the creator. Absent on an approval that is not pending and for every other reader, and absent when the deployment cannot determine who is eligible (the read is still 200, never an error on that account). For a service-principal creator `principals` is omitted and only the count is given. Rev 21: where `approvals.created_by_owned` is listed, the owner of an approval created by a service principal reads it as the creator, with `principals` (the user-creator shape), while the service principal still reads the count only (see Who is named on an approval). The owner counts as the requester, so it is never one of the principals counted or named, as the creator never is. */
             waiting_on?: {
                 count: number;
                 principals?: components["schemas"]["NamedPrincipalRef"][];
             };
             /**
-             * @description What the requester's run does when the approval is denied, as the policy that matched stated it when the approval was created (rev 9): a snapshot of that policy's `on_deny`, so a later edit of the policy does not change an approval that already exists. It is the creator's alone, on every representation of the approval that the creator reads, and absent for every other reader. It is absent when no named policy matched (`policy` is absent), when the matching policy states none, and when the matching policy's mode is not `ask` or `escalate`, where `ToolInvocationConfig` makes `on_deny` illegal. A deployment that does not implement `on_deny` on its policies omits it from every approval, and a client then treats what a deny does as not stated, never as `resume` or `halt`.
+             * @description What the requester's run does when the approval is denied, as the policy that matched stated it when the approval was created (rev 9): a snapshot of that policy's `on_deny`, so a later edit of the policy does not change an approval that already exists. It is the creator's alone, on every representation of the approval that the creator reads, and absent for every other reader. Rev 21: where `approvals.created_by_owned` is listed, the owner of an approval created by a service principal reads it too, on the same representations (see Who is named on an approval). It is absent when no named policy matched (`policy` is absent), when the matching policy states none, and when the matching policy's mode is not `ask` or `escalate`, where `ToolInvocationConfig` makes `on_deny` illegal. A deployment that does not implement `on_deny` on its policies omits it from every approval, and a client then treats what a deny does as not stated, never as `resume` or `halt`.
              * @enum {string}
              */
             on_deny?: "resume" | "halt";
@@ -2070,9 +2110,9 @@ export interface components {
             /**
              * @description Rev 16: what must be met before the approval is approved, one entry per requirement. Each policy whose result asked and that contributed to the step-up that opened the approval (for one opened through `POST /v1/approvals`, the step-up a decision of the same call would give) contributes one requirement, and two policies whose approver entries in force, `exclude` and (rev 19) `needed` are the same (an entry listed twice counts once) contribute one requirement between them, which lists both. Present on every representation of the approval to every reader who can see it, on a deployment that lists the feature `approvals.requirements`, and only there: a deployment that does not list it never sets the member. Where the feature is listed, an approval without the member has one requirement, satisfied as before rev 16.
              *
-             *     Joining: a decision or `POST /v1/approvals` whose call matches an open approval joins it (two requirements are the same when their approver entries and `exclude` are, and, rev 19, their `needed`). A `pending` approval that lacks requirements the call sets gains them, unmet, and emits `approval.updated`, so a joined `pending` approval never carries fewer requirements than the call sets. An `approved` approval that has not been consumed is joined as it is: its requirements are the ones in force when it was approved, and a requirement the call sets later is not added to it and does not open another approval. An approval binds the decision it answered, the same reason `on_deny` and the organisation's break-glass setting are fixed when the approval opens, and there is one approval per call identity at a time.
+             *     Joining: a decision or `POST /v1/approvals` whose call matches an open approval joins it (two requirements are the same when their approver entries and `exclude` are, and, rev 19, their `needed`). A `pending` approval that lacks requirements the call sets gains them, unmet, and emits `approval.updated`, so a joined `pending` approval never carries fewer requirements than the call sets. An `approved` approval that has not been consumed is joined as it is: its requirements are the ones in force when it was approved, and a requirement the call sets later is not added to it and does not open another approval. An approval binds the decision it answered, the same reason `on_deny` and the organisation's break-glass setting are fixed when the approval opens, and there is one approval per call identity at a time. Rev 21: a join also adds its caller tags, up to the cap, where `approvals.tags` is listed, including an `approved` approval not yet consumed: its tags, unlike its requirements, still grow, and `approval.updated` is emitted when they change (see Approval tags).
              *
-             *     Approve: the approver satisfies every unmet requirement they are eligible for, so one person may satisfy several, and the approval is `approved` once every requirement is met. An approve that leaves a requirement unmet answers 200 with the approval still `pending`, no `resolution`, and the requirements it satisfied recording the approver; it emits `approval.updated`. Reject: any principal eligible for at least one unmet requirement rejects the approval, whatever has been met. An approve or reject by a principal eligible for no unmet requirement is 403 `not_eligible` while the approval is `pending`; once it is not, a principal eligible for any of its requirements is answered as before rev 16 (409 `already_resolved` for an approval already resolved). The rules on the creator (see Who may resolve, and `Capabilities.self_approval_from_approver_surface`) apply on top: a requirement whose `exclude` holds `requester` is never satisfied by the creator, from any surface. Rev 19, where `approvals.quorum` is listed: a requirement with `needed` above 1 is met by that many distinct principals, and an approve that gives it fewer leaves it unmet (the approval stays `pending`, as above). A principal that has answered a requirement is not eligible for it again, for approve or for reject, so a second approve from the same principal on a requirement it has answered is not an answer to it, and when no unmet requirement is left for it, is 403 `not_eligible`; a reject by a principal that has answered every unmet requirement it is eligible for is 403 `not_eligible` likewise. Two requirements with the same approver entries and `exclude` but a different `needed` are two requirements, and a decision that sets one an open approval lacks joins it as above. A rev 15 reader never needs it.
+             *     Approve: the approver satisfies every unmet requirement they are eligible for, so one person may satisfy several, and the approval is `approved` once every requirement is met. An approve that leaves a requirement unmet answers 200 with the approval still `pending`, no `resolution`, and the requirements it satisfied recording the approver; it emits `approval.updated`. Reject: any principal eligible for at least one unmet requirement rejects the approval, whatever has been met. An approve or reject by a principal eligible for no unmet requirement is 403 `not_eligible` while the approval is `pending`; once it is not, a principal eligible for any of its requirements is answered as before rev 16 (409 `already_resolved` for an approval already resolved). The rules on the creator (see Who may resolve, and `Capabilities.self_approval_from_approver_surface`) apply on top: a requirement whose `exclude` holds `requester` is never satisfied by the creator, from any surface (rev 21: nor by the owner of a creating service principal, where `approvals.created_by_owned` is listed). Rev 19, where `approvals.quorum` is listed: a requirement with `needed` above 1 is met by that many distinct principals, and an approve that gives it fewer leaves it unmet (the approval stays `pending`, as above). A principal that has answered a requirement is not eligible for it again, for approve or for reject, so a second approve from the same principal on a requirement it has answered is not an answer to it, and when no unmet requirement is left for it, is 403 `not_eligible`; a reject by a principal that has answered every unmet requirement it is eligible for is 403 `not_eligible` likewise. Two requirements with the same approver entries and `exclude` but a different `needed` are two requirements, and a decision that sets one an open approval lacks joins it as above. A rev 15 reader never needs it.
              */
             requirements?: components["schemas"]["ApprovalRequirement"][];
         };
@@ -2081,7 +2121,7 @@ export interface components {
             /** @description Stable within the approval. */
             id: string;
             /** @description The policies that contributed the requirement, at the versions that decided. */
-            policies: components["schemas"]["PolicyRef"][];
+            policies: components["schemas"]["NamedPolicyRef"][];
             /** @description The approver entries in force when the approval was opened (the matching rule's `approvers` when it had them, else the policy's, keeping only the entries whose `when` held). Empty: the organisation's administrators. */
             approvers: components["schemas"]["ApproverRef"][];
             exclude: "requester"[];
@@ -2429,7 +2469,7 @@ export interface components {
             rules?: components["schemas"]["PolicyRule"][];
             /** @description Rev 16: who may satisfy the requirement this policy contributes when its result asks: `mode` asks and no rule matched, or a rule whose `then` is `ask` matched and carries no `approvers` of its own. Not when a fact with no value stopped the walk (see the evaluation above). Each entry is a role or a user, and is in force for a call only while its own `when` holds. The deployment enforces it, unlike `approver_groups`, which it leaves as it was. Served under the feature `approvals.requirements`. */
             approvers?: components["schemas"]["PolicyApprover"][];
-            /** @description Rev 16: who may never satisfy this policy's requirement, whatever else makes them eligible. `requester`: the principal that opened the approval, including from the approver surface and as an organisation administrator under break-glass. Served under the feature `approvals.requirements`. */
+            /** @description Rev 16: who may never satisfy this policy's requirement, whatever else makes them eligible. `requester`: the principal that opened the approval, including from the approver surface and as an organisation administrator under break-glass. Rev 21: where `approvals.created_by_owned` is listed, `requester` also holds the owner of a creating service principal, on the same terms (see Who may resolve). Served under the feature `approvals.requirements`. */
             exclude?: "requester"[];
             /**
              * @description Rev 19: how many distinct eligible principals must approve the requirement this policy contributes (absent means 1): "two of the holders of `risk-committee`" is `approvers: [{ role: risk-committee }]` with `approvals_needed: 2`. The count goes with the approvers it applies to: the requirement takes the `approvals_needed` of the matching `ask` rule when that rule's own `approvers` are used (1 if it has no count, not the policy's), otherwise the policy's. A stopped walk takes the stopping `ask` rule's `approvals_needed` (1 without one) when that rule's own `approvers` are used, and 1 when the requirement falls back to the organisation's administrators. Legal with every mode, and does nothing on a policy none of whose outcomes asks, as `approvers` does. Valid without `approvers`: it then asks for that many of the organisation's administrators. It is the `ApprovalRequirement.needed` of the requirement, and it joins the requirement's identity: two requirements with the same approvers and `exclude` but different counts are two requirements, and one approve answers every one the approver is eligible for.
@@ -2437,6 +2477,8 @@ export interface components {
              *     Write-time refusal: when every entry of the list the count applies to is a named user (each a `user`, none with `when`) and `approvals_needed` exceeds the number of distinct users, the write is 400 `invalid_request` with `member` naming `config.approvals_needed`, or on a rule `config.rules[<i>].approvals_needed`. A list with a role or a `when` is not checked at write time, since who holds a role changes: an approval a count cannot be met for opens anyway, and says so in `ApprovalRequirement.eligible_count`. Served under the feature `approvals.quorum`; a deployment that does not list it refuses the member, here and on a rule, with 422 `unsupported_policy_form` naming it, and every requirement it keeps has `needed` 1.
              */
             approvals_needed?: number;
+            /** @description Rev 21: tags this policy contributes to an approval when its result asks and it contributed a requirement to the step-up that opened it, before the tags of the rule of it that decided and before the caller's; across policies, in the order of `Approval.requirements` and, within a requirement, of its `policies` (see Approval tags). Legal with every mode, and does nothing on a policy none of whose outcomes asks. Display routing only: never part of the call identity, and never a change to who may resolve. Served under the feature `approvals.tags`, and listed in `policy_forms` as `tags`; a deployment that does not list it refuses the member, here and on a rule, with 422 `unsupported_policy_form` naming it (see Approval tags). */
+            tags?: components["schemas"]["ApprovalTags"];
         };
         /** @description Rev 16: the name of a fact a tool declares (`Tool.facts`) and a condition names (`PolicyCondition.fact`). */
         FactName: string;
@@ -2470,6 +2512,8 @@ export interface components {
             approvers?: components["schemas"]["PolicyApprover"][];
             /** @description Rev 19: how many distinct eligible principals must approve the requirement this rule's outcome contributes (absent means 1 when the rule has its own `approvers`). Legal only with `then: ask`, as `approvers` is. The count goes with the rule's own `approvers`: it is used when they are, and with them and no `approvals_needed` the count is 1, not the policy's. A rule's `approvals_needed` without its own `approvers` is accepted and never used: the requirement keeps the policy's `approvers` and the policy's count (and the organisation's administrators, with count 1, when a fact with no value stops the walk at the rule). A matching `ask` rule with neither leaves both to the policy. See `ToolInvocationConfig.approvals_needed`, including the write-time refusal. Served under the feature `approvals.quorum`. */
             approvals_needed?: number;
+            /** @description Rev 21: tags this rule contributes, after its policy's own, when it is the rule that decided its policy's result and that result asks. Legal with every `then`; on an `always_allow` or `deny` rule it does nothing. Served under the feature `approvals.tags` (see Approval tags and `ToolInvocationConfig.tags`). */
+            tags?: components["schemas"]["ApprovalTags"];
         };
         /** @description Rev 16: one entry of who may satisfy a requirement: every holder of a role (`role`, its bare key, as a role subject's id) or one user (`user`, the principal id). With `when`, the entry is in force for a call only when every condition holds; a condition that is false or unevaluable leaves it out. */
         PolicyApprover: {
@@ -2965,7 +3009,7 @@ export interface components {
             kids: string[];
             /** @description The resolutions this deployment can produce. Empty when it does not serve approvals. A resolution it does not serve, `escalated` where it has no escalation, is refused with 400 `invalid_request`. */
             resolutions: string[];
-            /** @description The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. An edge deployment omits the hosted-only features and the families that are hosted-only. */
+            /** @description The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. Rev 21: `approvals.created_by_owned` says the deployment takes `created_by=owned` on the list and the stream (the caller's own approvals and those of the service principals it created, revoked or expired ones included; a user principal only) and treats the user who created a service principal as the creator of that principal's approvals for `waiting_on`, the arguments rule and `on_deny`, never for `continuation` (see Who is named on an approval), and counts that user as the requester for every self-approval rule (see Who may resolve). A deployment that does not list it answers `created_by=owned` 400 `invalid_request` and treats only the creating principal as the creator and the requester. An edge deployment omits the hosted-only features and the families that are hosted-only. */
             features: string[];
             /** Format: uri */
             authzen_configuration: string;
@@ -3025,7 +3069,7 @@ export interface components {
                 /** @description The optional members of `PolicySetProposal` beyond those of rev 14 that this deployment accepts, possibly none. Open-ended: a client treats a member it does not know as one it does not send. Known values: tool_grants. */
                 members: string[];
             };
-            /** @description Whether a person may resolve an obligation their own agent opened when the resolving token was issued to the deployment's approver surface (the approvals module's own client). `true`: such a token resolves it; the creating principal's own token, from any client but the approver surface, is never eligible, and a token issued to the approver surface may not open an obligation on any path (`POST /v1/approvals`, a `step_up` on `POST /v1/decisions` or its batch, or an AuthZEN evaluation: 403 `forbidden`; `allow` and `deny` decisions are still answered) and may not consume a Resumption (`POST /v1/approvals/{id}/consume`: 403 `forbidden`), so one such token cannot approve an obligation and spend it. `false`: the creating principal never resolves its own obligation, from any surface. Absent means `false`, the rev 6 behaviour. A scenario that depends on it runs only where the deployment advertises the matching value. */
+            /** @description Whether a person may resolve an obligation their own agent opened when the resolving token was issued to the deployment's approver surface (the approvals module's own client). `true`: such a token resolves it; the creating principal's own token, from any client but the approver surface, is never eligible, and a token issued to the approver surface may not open an obligation on any path (`POST /v1/approvals`, a `step_up` on `POST /v1/decisions` or its batch, or an AuthZEN evaluation: 403 `forbidden`; `allow` and `deny` decisions are still answered) and may not consume a Resumption (`POST /v1/approvals/{id}/consume`: 403 `forbidden`), so one such token cannot approve an obligation and spend it. `false`: the creating principal never resolves its own obligation, from any surface. Absent means `false`, the rev 6 behaviour. Rev 21: where `approvals.created_by_owned` is listed, the owner of a creating service principal (the user who created it) is that person: this setting governs the owner exactly as it governs the creator, so with `true` the owner resolves from the approver surface and from nowhere else, and with `false` from nowhere. A scenario that depends on it runs only where the deployment advertises the matching value. */
             self_approval_from_approver_surface?: boolean;
             /** @description The OAuth scope a user-track token must carry to resolve an approval: `POST /v1/approvals/{id}/resolve`, `/approve`, `/deny` and `POST /v1/approvals/resolve/batch` answer 403 `insufficient_scope` to a user's token that lacks it, and answer it before the body is validated, before the approval is looked up and before eligibility: an approval id that does not exist is still 403 `insufficient_scope`, and a missing scope is never reported as `not_found`, `invalid_request` or `not_eligible`. Every non-service principal (a user or an agent) is asked for it; a service principal never resolves and is not asked. Withdraw, consume and every read are not gated by it. Absent means the deployment requires no user scope to resolve (the rev 7 behaviour). A scenario that depends on it runs only where the deployment advertises the member. */
             user_resolve_scope?: string;
@@ -3068,6 +3112,7 @@ export interface components {
             subject: components["schemas"]["AuthzenSubject"];
             action: components["schemas"]["AuthzenAction"];
             resource: components["schemas"]["AuthzenSubject"];
+            /** @description Open, as AuthZEN's own `context` is. Rev 21: on a deployment that lists `approvals.tags`, `noblecloak.tags` (an `ApprovalTags`, mirroring the response's `context.noblecloak`) is the caller's tags for the approval a step-up opens or joins, as `DecisionRequest.tags` is; invalid tags are 400 `invalid_request` naming the member. A deployment that does not list the feature ignores the member, and its answer is unchanged (see Approval tags). */
             context?: {
                 [key: string]: unknown;
             };
@@ -3359,7 +3404,18 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The open obligation already has a different continuation. */
+        /**
+         * @description The open obligation already has a different continuation. Rev 20, where the feature `continuations.conflict_approval_id` is listed:
+         *     the problem carries `approval_id`, the open approval whose continuation differs, when the caller may read it under Who sees an
+         *     approval. The member is absent for a conflict between two elements of one batch (nothing is stored) and when the
+         *     conflicting obligation is no longer found. Status, problem type and what is stored are unchanged: the stored
+         *     continuation stays the approval's continuation and is not replaced. A client that wants that approval reads its
+         *     Resumption and consumes it as for any approval; it checks first that the approval is the one it means (the
+         *     `tool_ref` and `action_digest` of the Resumption, and, for a client that matches approvals to sessions, the
+         *     correlation of the stored continuation), because the identity is scoped to the principal, or to the run `actor.run_id` selects, never to a session, so the
+         *     approval may have been opened by another session of the same principal. The server never reads the correlation.
+         *     A deployment that does not list the feature never sets the member, and the conflict is a refusal, as before rev 20.
+         */
         ConflictContinuation: {
             headers: {
                 [name: string]: unknown;
@@ -3368,7 +3424,7 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The open obligation already has a different continuation, or an identical call was rejected within the window of the duplicate-requests policy (`rejected_duplicate`, with `rejected_approval_id`). */
+        /** @description The open obligation already has a different continuation (`continuation_conflict`; rev 20, with `approval_id` under the feature `continuations.conflict_approval_id`, as for `ConflictContinuation`), or an identical call was rejected within the window of the duplicate-requests policy (`rejected_duplicate`, with `rejected_approval_id`). */
         ConflictCreateApproval: {
             headers: {
                 [name: string]: unknown;
@@ -3549,8 +3605,8 @@ export interface components {
         IdempotencyKey: string;
         /** @description The `meta.next` of the previous page. */
         Cursor: string;
-        /** @description `me` returns only the approvals whose creating principal is the caller. Any other value is 400 `invalid_request`. */
-        CreatedBy: "me";
+        /** @description `me` returns only the approvals whose creating principal is the caller. Rev 21, on a deployment that lists the feature `approvals.created_by_owned`: `owned` returns the caller's own approvals and those created by a service principal whose creator is the caller, a revoked or expired service principal included. It is a filter over the approvals a user already reads (every approval of its organisation), not a grant of visibility. Only a user principal may ask for `owned`: a service or agent principal gets 400 `invalid_request`. A deployment that does not list the feature answers `owned` 400 `invalid_request`, as it answers any value other than `me`. Any other value is 400 `invalid_request`. It combines with the other filters as AND, on the list and on the stream alike. */
+        CreatedBy: "me" | "owned";
         Limit: number;
         /**
          * @description One approval state or a comma-separated set of them (`state=approved,rejected`): the approvals
@@ -3559,6 +3615,16 @@ export interface components {
         ApprovalStateSet: string;
         /** @description `created_at` (the default) orders newest first by creation. `resolved_at` orders newest first by resolution time and returns only the approvals that have one. Any other value is 400 `invalid_request`. */
         ApprovalOrder: "created_at" | "resolved_at";
+        /**
+         * @description Rev 21, on a deployment that lists `approvals.tags`: one tag or a comma-separated set of them
+         *     (`tag=billing,ops`), up to 8 values, each in the tag format: the approvals carrying any of them. It
+         *     combines with the other parameters as AND. A value named twice counts once (`tag=a,a` is `tag=a`), and
+         *     the cap counts distinct values. A value out of the format (one with whitespace included), an empty
+         *     value, more than 8 distinct values and a repeated parameter (`?tag=a&tag=b`; name several in one, with
+         *     commas) are 400 `invalid_request`; a well-formed value that no approval carries matches nothing. A deployment that
+         *     does not list `approvals.tags` answers the parameter 400 `invalid_request` (see Approval tags).
+         */
+        ApprovalTag: string;
         /** @description The approval id. */
         ApprovalId: string;
         /** @description The record id. */
@@ -3712,9 +3778,19 @@ export interface operations {
                 state?: components["parameters"]["ApprovalStateSet"];
                 /** @description `created_at` (the default) orders newest first by creation. `resolved_at` orders newest first by resolution time and returns only the approvals that have one. Any other value is 400 `invalid_request`. */
                 order?: components["parameters"]["ApprovalOrder"];
+                /**
+                 * @description Rev 21, on a deployment that lists `approvals.tags`: one tag or a comma-separated set of them
+                 *     (`tag=billing,ops`), up to 8 values, each in the tag format: the approvals carrying any of them. It
+                 *     combines with the other parameters as AND. A value named twice counts once (`tag=a,a` is `tag=a`), and
+                 *     the cap counts distinct values. A value out of the format (one with whitespace included), an empty
+                 *     value, more than 8 distinct values and a repeated parameter (`?tag=a&tag=b`; name several in one, with
+                 *     commas) are 400 `invalid_request`; a well-formed value that no approval carries matches nothing. A deployment that
+                 *     does not list `approvals.tags` answers the parameter 400 `invalid_request` (see Approval tags).
+                 */
+                tag?: components["parameters"]["ApprovalTag"];
                 /** @description `me` returns approvals the caller is eligible to resolve. */
                 approver?: "me";
-                /** @description `me` returns only the approvals whose creating principal is the caller. Any other value is 400 `invalid_request`. */
+                /** @description `me` returns only the approvals whose creating principal is the caller. Rev 21, on a deployment that lists the feature `approvals.created_by_owned`: `owned` returns the caller's own approvals and those created by a service principal whose creator is the caller, a revoked or expired service principal included. It is a filter over the approvals a user already reads (every approval of its organisation), not a grant of visibility. Only a user principal may ask for `owned`: a service or agent principal gets 400 `invalid_request`. A deployment that does not list the feature answers `owned` 400 `invalid_request`, as it answers any value other than `me`. Any other value is 400 `invalid_request`. It combines with the other filters as AND, on the list and on the stream alike. */
                 created_by?: components["parameters"]["CreatedBy"];
                 /** @description A scope id (see `GET /v1/runs/{id}`). */
                 scope?: string;
@@ -4017,8 +4093,18 @@ export interface operations {
     streamApprovals: {
         parameters: {
             query?: {
-                /** @description `me` returns only the approvals whose creating principal is the caller. Any other value is 400 `invalid_request`. */
+                /** @description `me` returns only the approvals whose creating principal is the caller. Rev 21, on a deployment that lists the feature `approvals.created_by_owned`: `owned` returns the caller's own approvals and those created by a service principal whose creator is the caller, a revoked or expired service principal included. It is a filter over the approvals a user already reads (every approval of its organisation), not a grant of visibility. Only a user principal may ask for `owned`: a service or agent principal gets 400 `invalid_request`. A deployment that does not list the feature answers `owned` 400 `invalid_request`, as it answers any value other than `me`. Any other value is 400 `invalid_request`. It combines with the other filters as AND, on the list and on the stream alike. */
                 created_by?: components["parameters"]["CreatedBy"];
+                /**
+                 * @description Rev 21, on a deployment that lists `approvals.tags`: one tag or a comma-separated set of them
+                 *     (`tag=billing,ops`), up to 8 values, each in the tag format: the approvals carrying any of them. It
+                 *     combines with the other parameters as AND. A value named twice counts once (`tag=a,a` is `tag=a`), and
+                 *     the cap counts distinct values. A value out of the format (one with whitespace included), an empty
+                 *     value, more than 8 distinct values and a repeated parameter (`?tag=a&tag=b`; name several in one, with
+                 *     commas) are 400 `invalid_request`; a well-formed value that no approval carries matches nothing. A deployment that
+                 *     does not list `approvals.tags` answers the parameter 400 `invalid_request` (see Approval tags).
+                 */
+                tag?: components["parameters"]["ApprovalTag"];
                 /** @description `me` delivers only approvals the caller is eligible to resolve. Any other value is 400 `invalid_request`. */
                 approver?: "me";
                 /**

@@ -57,6 +57,7 @@ export function loadScenarios(dirs: readonly string[] = [SCENARIO_DIR()]): Scena
 const OPERATORS = [
   'equals',
   'equals_canonical',
+  'equals_when_present',
   'not_equals',
   'exists',
   'matches',

@@ -5,6 +5,7 @@
  */
 import { createClient } from './client.js';
 import type { ClientOptions, ModuleApiClient } from './client.js';
+import { FeatureNotServedError } from './feature-not-served.js';
 import { ModuleApiError, messageOf } from './module-api-error.js';
 import type { Jwks } from './resumption.js';
 import type { components } from './schema.js';
@@ -58,21 +59,32 @@ function problemOf(status: number, error: unknown): Problem {
     isObject(error) && typeof error.rejected_approval_id === 'string'
       ? error.rejected_approval_id
       : undefined;
+  const code = type.slice(type.lastIndexOf('/') + 1);
+  const approvalId =
+    code === 'continuation_conflict' && isObject(error) && typeof error.approval_id === 'string'
+      ? error.approval_id
+      : undefined;
   return {
     status,
-    code: type.slice(type.lastIndexOf('/') + 1),
+    code,
     ...(detail === undefined ? {} : { detail }),
     ...(reason === undefined ? {} : { reason }),
     ...(refusalCode === undefined ? {} : { refusalCode }),
     ...(rejectedApprovalId === undefined ? {} : { rejectedApprovalId }),
+    ...(approvalId === undefined ? {} : { approvalId }),
   };
 }
+
+/** The capability feature a deployment lists when it takes caller tags and the `tag` filter (rev 21). */
+const TAGS_FEATURE = 'approvals.tags';
 
 /** Everything a governed runtime asks of `/v1`. */
 export class GovernanceApi {
   readonly #client: ModuleApiClient;
   readonly #isPassThrough: (error: unknown) => boolean;
   readonly baseUrl: string;
+  /** The capabilities read made for a feature check; kept once it succeeds, dropped when it does not. */
+  #capabilities: Promise<Answer<Capabilities>> | undefined;
 
   constructor(options: ApiOptions) {
     this.baseUrl = options.baseUrl;
@@ -120,6 +132,29 @@ export class GovernanceApi {
     );
   }
 
+  /**
+   * Runs `send` when the deployment lists `feature`, after one cached capabilities read. Throws
+   * {@link FeatureNotServedError} without sending when it does not. A capabilities read that is a problem
+   * (4xx) is returned as the call's answer and not cached; one that fails (network, 5xx) throws as
+   * `capabilities()` does and is not cached either.
+   */
+  async #requiring<T>(feature: string, send: () => Promise<Answer<T>>): Promise<Answer<T>> {
+    const read = (this.#capabilities ??= this.capabilities());
+    let answer: Answer<Capabilities>;
+    try {
+      answer = await read;
+    } catch (error) {
+      if (this.#capabilities === read) this.#capabilities = undefined;
+      throw error;
+    }
+    if (!answer.ok) {
+      if (this.#capabilities === read) this.#capabilities = undefined;
+      return answer;
+    }
+    if (!answer.data.features.includes(feature)) throw new FeatureNotServedError(feature);
+    return send();
+  }
+
   async jwks(): Promise<Jwks> {
     let response: Response;
     try {
@@ -150,31 +185,58 @@ export class GovernanceApi {
     );
   }
 
+  /**
+   * Decides one call (`POST /v1/decisions`). A non-empty `tags` needs `approvals.tags`: a deployment that
+   * does not list it makes this throw {@link FeatureNotServedError} before anything but the (cached)
+   * capabilities read is sent. An empty `tags` counts as none and is not sent (a rev 20 deployment closes the
+   * body and would answer 400). When the capabilities read for that check is itself a problem (a 4xx), that
+   * problem is returned as this call's own answer: the decision is not sent.
+   */
   decide(body: DecisionRequest): Promise<Answer<Decision>> {
-    return this.#call(
-      () => this.#client.POST('/v1/decisions', { body }),
-      (data) => data as Decision
-    );
+    const sent = this.#withoutEmptyTags(body);
+    const send = (): Promise<Answer<Decision>> =>
+      this.#call(
+        () => this.#client.POST('/v1/decisions', { body: sent }),
+        (data) => data as Decision
+      );
+    return this.#hasTags(body.tags) ? this.#requiring(TAGS_FEATURE, send) : send();
+  }
+
+  #hasTags(tags: readonly string[] | undefined): boolean {
+    return tags !== undefined && tags.length > 0;
+  }
+
+  /** The body without an empty `tags` member: an empty list is no tags, and an older deployment refuses the member. */
+  #withoutEmptyTags<T extends { tags?: readonly string[] | undefined }>(body: T): T {
+    if (body.tags === undefined || body.tags.length > 0) return body;
+    const rest: Record<string, unknown> = { ...body };
+    delete rest.tags;
+    return rest as T;
   }
 
   /**
    * Opens an approval for an action (`POST /v1/approvals`): the data is the handle, `created` telling a new
-   * obligation from an open one the same call already had. The idempotency key is optional.
+   * obligation from an open one the same call already had. The idempotency key is optional. A non-empty `tags`
+   * needs `approvals.tags` as for {@link GovernanceApi.decide}; an empty one is not sent, and a capabilities read
+   * for that check that is a problem is returned as this call's own answer.
    */
   createApproval(
     body: CreateApprovalRequest,
     idempotencyKey?: string
   ): Promise<Answer<ApprovalHandle>> {
-    return this.#call(
-      () =>
-        this.#client.POST('/v1/approvals', {
-          body,
-          ...(idempotencyKey === undefined
-            ? {}
-            : { params: { header: { 'Idempotency-Key': idempotencyKey } } }),
-        }),
-      (data) => data as ApprovalHandle
-    );
+    const sent = this.#withoutEmptyTags(body);
+    const send = (): Promise<Answer<ApprovalHandle>> =>
+      this.#call(
+        () =>
+          this.#client.POST('/v1/approvals', {
+            body: sent,
+            ...(idempotencyKey === undefined
+              ? {}
+              : { params: { header: { 'Idempotency-Key': idempotencyKey } } }),
+          }),
+        (data) => data as ApprovalHandle
+      );
+    return this.#hasTags(body.tags) ? this.#requiring(TAGS_FEATURE, send) : send();
   }
 
   /** Declares an agent of the organisation (`POST /v1/agents`). The idempotency key is optional. */
@@ -269,16 +331,39 @@ export class GovernanceApi {
   /**
    * One page of the approvals in `state` that this principal created, newest first (`created_by=me`: a
    * worker may run under a user token, which sees its organisation's approvals, so it always asks).
+   * `options.tags` keeps the approvals carrying any of them (`tag=a,b`) and needs `approvals.tags`: a
+   * deployment that does not list it makes this throw {@link FeatureNotServedError} without listing. An empty
+   * `tags` is no filter (no `tag` parameter) and reads nothing; when the capabilities read for the check is itself
+   * a problem (a 4xx), that problem is returned as this call's own answer and nothing is listed.
    */
   listApprovals(
     state: Schemas['ApprovalState'],
-    cursor?: string
+    cursor?: string,
+    options?: { readonly tags?: readonly string[] }
+  ): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> {
+    const tags = options?.tags;
+    const send = (): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> =>
+      this.#listPage(state, cursor, tags);
+    return this.#hasTags(tags)
+      ? this.#requiring(TAGS_FEATURE, send)
+      : this.#listPage(state, cursor);
+  }
+
+  #listPage(
+    state: Schemas['ApprovalState'],
+    cursor: string | undefined,
+    tags?: readonly string[]
   ): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> {
     return this.#call(
       () =>
         this.#client.GET('/v1/approvals', {
           params: {
-            query: { state, created_by: 'me', ...(cursor === undefined ? {} : { cursor }) },
+            query: {
+              state,
+              created_by: 'me',
+              ...(cursor === undefined ? {} : { cursor }),
+              ...(this.#hasTags(tags) ? { tag: (tags ?? []).join(',') } : {}),
+            },
           },
         }),
       (data, envelope) => {

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { BREAKS } from '../mock/breaks.js';
 import { loadCommittedDocument } from '../spec/testing.js';
-import { MOCK_FIXTURES } from '../conformance/against-mock.js';
+import { MOCK_FIXTURES, seedOwnedFixtures } from '../conformance/against-mock.js';
 import { startMock } from '../mock/serve.js';
 import type { Report, ScenarioResult } from '../conformance/types.js';
 import { formatSkipWarning, unconfiguredSkips } from '../conformance/run.js';
@@ -87,7 +87,14 @@ describe('nc-conform against a running mock', () => {
     });
     try {
       const t = await mock.tokens();
+      const owned = await seedOwnedFixtures(mock);
       const flags: Record<string, string> = {
+        ...(owned.revoked_owned_approval_id === undefined
+          ? {}
+          : { '--revoked-owned-approval-id': owned.revoked_owned_approval_id }),
+        ...(owned.approver_owned_approval_id === undefined
+          ? {}
+          : { '--approver-owned-approval-id': owned.approver_owned_approval_id }),
         '--base-url': mock.baseUrl,
         '--token': t.creator,
         '--approver-token': t.approver,
@@ -105,6 +112,8 @@ describe('nc-conform against a running mock', () => {
         '--admin-token': t.admin,
         '--approver-surface-token': t.approver_surface_token,
         '--approver-token-without-resolve-scope': t.approver_token_without_resolve_scope,
+        '--service-owner-token': t.service_owner,
+        '--owned-service-token': t.owned_service,
         '--clock-control': `${mock.baseUrl}/__mock/advance`,
         '--mock-control': `${mock.baseUrl}/__mock/control`,
         '--reserved-tool-ref': MOCK_FIXTURES.reserved_tool_ref,

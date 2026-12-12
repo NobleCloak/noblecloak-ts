@@ -227,6 +227,12 @@ try {
 - `ModuleApiError` has one code, `unreachable`, and keeps the original failure as `cause`. It is thrown for a
   network failure, any 5xx, a 2xx body without a `data` member, a list page whose `data` is not an array or
   whose `meta.next` is neither a string nor null, and any non-ok answer from `jwks` and `stream`.
+- `FeatureNotServedError` (`name`, `feature`) is thrown, before the request, when a call carries tags that the
+  deployment does not accept (rev 21): `decide` or `createApproval` with a non-empty `tags`, or `listApprovals(state,
+cursor, { tags })` (sent as `tag=a,b`, any of), on a deployment whose capabilities do not list
+  `approvals.tags`. The client reads `/v1/capabilities` once per `GovernanceApi` and keeps the answer; a read that
+  fails is not kept. An empty `tags` array counts as no tags and reads nothing. Tags are display routing, never
+  identity. The client has no `created_by=owned` option, so there is no refusal for `approvals.created_by_owned`.
 - `isTransient(answer | problem | error)` is true for a `ModuleApiError` with code `unreachable` and for a
   refused answer (or bare `Problem`) with status 5xx, 408 or 429. It is false for success, other statuses
   such as 400, 403, 404 and 409, and any other error (an `Error` that carries a numeric `status`, as an SDK
@@ -354,7 +360,7 @@ type Decision = components['schemas']['Decision'];
 
 ## Versioning
 
-This version implements **contract revision 19** (release `contract-v1-rev19` of `@noblecloak/spec`, which
+This version implements **contract revision 21** (release `contract-v1-rev21` of `@noblecloak/spec`, which
 it pairs with). The revision is the contract's, not the OpenAPI document's `info.version`. The
 CHANGELOG names the revision each release was regenerated from. Members added in a revision are optional, so
 against a service of an older revision they are absent.
