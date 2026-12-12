@@ -211,9 +211,11 @@ info:
     principal of the same organisation and the named principal is a user: never for a service, agent or
     guest reader and never for a named service principal, never the id repeated and never null. It is not
     behind a feature: a deployment that predates rev 21 omits it. A client shows the name, then the email,
-    then a generic word. `PolicyRef.name` (rev 21) is the name of the policy and appears on `Approval.policy` and
+    then a generic word. `NamedPolicyRef.name` (rev 21) is the name of the policy and appears on `Approval.policy` and
     on the entries of `requirements[].policies` only; it is optional, never empty and never the id
-    repeated. `DecisionPolicy`, a record and the signed Resumption keep `{id, version}` and carry no policy name.
+    repeated. `DecisionPolicy`, a record and the signed Resumption keep `{id, version}` (`PolicyRef`) and carry no
+    policy name. A record body whose `policy` carries a `name` is accepted, as `PolicyRef` is not a closed schema,
+    and the name is dropped on store: a record keeps `{id, version}`.
     `Approval.tool_display_name` is the catalog's display name for the tool: optional, never empty, never
     the `tool_ref` repeated and never a name a deployment derives from the reference; a tool the catalog
     has no display name for has none here. `Approval.waiting_on` is the creator's alone, and
@@ -4587,11 +4589,25 @@ components:
         version:
           type: integer
           minimum: 0
+    NamedPolicyRef:
+      type: object
+      description: |
+        Rev 21: a policy as an approval names it, `PolicyRef` with an optional name. Used only on `Approval.policy` and on the entries of `Approval.requirements[].policies`; a record, the Resumption, `DecisionPolicy` and an import report keep the bare `PolicyRef` (see Who is named on an approval).
+      required:
+        - id
+        - version
+      properties:
+        id:
+          type: string
+          minLength: 1
+        version:
+          type: integer
+          minimum: 0
         name:
           type: string
           minLength: 1
           description: |
-            Rev 21: the policy's name. Optional and never the id repeated. It is set on `Approval.policy` and on the entries of `Approval.requirements[].policies` only; a record, the Resumption and `DecisionPolicy` keep `{id, version}` (see Who is named on an approval).
+            The policy's name. Optional and never the id repeated.
     DecisionPolicy:
       type: object
       required:
@@ -4964,7 +4980,7 @@ components:
         side_effect_level:
           $ref: "#/components/schemas/SideEffectLevel"
         policy:
-          $ref: "#/components/schemas/PolicyRef"
+          $ref: "#/components/schemas/NamedPolicyRef"
         tags:
           $ref: "#/components/schemas/ApprovalTags"
           description: |
@@ -5129,7 +5145,7 @@ components:
           type: array
           minItems: 1
           items:
-            $ref: "#/components/schemas/PolicyRef"
+            $ref: "#/components/schemas/NamedPolicyRef"
           description: |
             The policies that contributed the requirement, at the versions that decided.
         approvers:

@@ -313,7 +313,7 @@
         body:
           - { path: data.policy.id, equals: '${policy_id}' }
           - { path: data.policy.name, equals_when_present: 'Bare refs ${uniq}' }
-    - name: a record of the same policy reads back with no name, single and listed
+    - name: a record appended with a policy name is accepted, and keeps no name, single and listed
       as: creator
       request:
         method: POST
@@ -321,7 +321,7 @@
         body:
           tool_ref: 'ext:r21r:${uniq}'
           decision: allow
-          policy: { id: '${policy_id}', version: 1 }
+          policy: { id: '${policy_id}', version: 1, name: 'Sent by the caller ${uniq}' }
       expect:
         status: 201
         body:

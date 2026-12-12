@@ -160,6 +160,34 @@ describe('the mock, rev 21: NamedPrincipalRef.email', () => {
     );
   });
 
+  it('never gives an agent reader an email', async () => {
+    const m = await make();
+    const agent = await m.mock.issuer.mint({
+      sub: 'agent_names_probe',
+      org: 'org_mock',
+      aud: m.mock.config.audience,
+      exp: Math.floor(Date.now() / 1000) + 60,
+      principal_kind: 'agent',
+      scope: 'module_api',
+    });
+    const id = await m.open(m.tokens.creator_user, await m.tool());
+    const answer = await m.call(agent, 'GET', `/v1/approvals/${id}`);
+    expect(answer.status, JSON.stringify(answer.body)).toBe(200);
+    const seen = m.data(answer);
+    expect(seen.requester).toMatchObject({ id: 'user_creator', kind: 'user' });
+    expect(emailOf(seen.requester)).toBeUndefined();
+  });
+
+  it('goes to a user reader for a named service principal under email_for_named_service_principal', async () => {
+    const m = await make({ breaks: new Set<Break>(['email_for_named_service_principal']) });
+    const id = await m.open(m.tokens.creator, await m.tool());
+    expect(emailOf((await m.read(id, m.tokens.approver)).requester)).toBe(
+      'svc_adapter@example.test'
+    );
+    // A service reader is still refused: only the kind check of the named principal was dropped.
+    expect(emailOf((await m.read(id, m.tokens.creator)).requester)).toBeUndefined();
+  });
+
   it('adds exactly one member, email, to the reference a user reader already read', async () => {
     const m = await make();
     const id = await m.open(m.tokens.creator_user, await m.tool());
@@ -236,6 +264,63 @@ describe('the mock, rev 21: PolicyRef.name', () => {
     });
     expect(record.status, JSON.stringify(record.body)).toBe(201);
     expect(m.data(record).policy).toEqual({ id: 'pol_default', version: 3 });
+  });
+
+  it('drops a name a record body carries on store, with no 400', async () => {
+    const m = await make();
+    const record = await m.call(m.tokens.creator, 'POST', '/v1/records', {
+      tool_ref: TITLED_TOOL,
+      decision: 'allow',
+      policy: { id: 'pol_default', version: 3, name: 'pol_default' },
+    });
+    expect(record.status, JSON.stringify(record.body)).toBe(201);
+    expect(m.data(record).policy).toEqual({ id: 'pol_default', version: 3 });
+    const read = await m.call(m.tokens.creator, 'GET', `/v1/records/${String(m.data(record).id)}`);
+    expect(m.data(read).policy).toEqual({ id: 'pol_default', version: 3 });
+  });
+
+  it('names the Resumption policy under name_on_resumption, and a record under policy_name_on_record', async () => {
+    const m = await make({
+      breaks: new Set<Break>(['name_on_resumption', 'policy_name_on_record']),
+    });
+    const id = await m.decide(m.tokens.creator, TITLED_TOOL);
+    await m.approve(id);
+    const resumption = m.data(
+      await m.call(m.tokens.creator, 'GET', `/v1/approvals/${id}/resumption`)
+    );
+    expect(resumption.policy).toMatchObject({ id: 'pol_default', name: POLICY_NAME });
+    const record = await m.call(m.tokens.creator, 'POST', '/v1/records', {
+      tool_ref: TITLED_TOOL,
+      decision: 'allow',
+      policy: { id: 'pol_default', version: 3, name: 'sent' },
+    });
+    expect(m.data(record).policy).toHaveProperty('name');
+  });
+
+  it('leaves a version the mock does not hold bare, and never borrows another version’s name', async () => {
+    const m = await make();
+    const ref = await m.tool();
+    const created = await m.call(m.tokens.admin, 'POST', '/v1/policies', {
+      kind: 'tool_invocation',
+      name: 'Only version 1',
+      subjects: [{ type: 'organization' }],
+      targets: { tools: [ref] },
+      config: { mode: 'ask', exclude: ['requester'] },
+    });
+    const policyId = String(m.data(created).id);
+    await m.call(m.tokens.admin, 'POST', `/v1/policies/${policyId}/publish`);
+    const id = await m.decide(m.tokens.creator_user, ref);
+    expect(((await m.read(id, m.tokens.approver)).policy as Json).name).toBe('Only version 1');
+    // Edit the policy so the approval's version is superseded: the name is the version it was opened at.
+    const edited = await m.call(m.tokens.admin, 'PUT', `/v1/policies/${policyId}`, {
+      kind: 'tool_invocation',
+      name: 'Renamed',
+      subjects: [{ type: 'organization' }],
+      targets: { tools: [ref] },
+      config: { mode: 'ask', exclude: ['requester'] },
+    });
+    expect(edited.status, JSON.stringify(edited.body)).toBe(200);
+    expect(((await m.read(id, m.tokens.approver)).policy as Json).name).toBe('Only version 1');
   });
 
   it('is the id under the defect policy_name_is_id', async () => {

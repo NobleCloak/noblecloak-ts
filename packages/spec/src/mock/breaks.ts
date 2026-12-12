@@ -249,6 +249,9 @@ export const BREAKS = [
   'email_to_non_user_reader',
   'policy_name_is_id',
   'tool_display_name_is_ref',
+  'email_for_named_service_principal',
+  'name_on_resumption',
+  'policy_name_on_record',
 ] as const;
 
 export type Break = (typeof BREAKS)[number];

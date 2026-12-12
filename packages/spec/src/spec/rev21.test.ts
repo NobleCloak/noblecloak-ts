@@ -316,11 +316,23 @@ describe('the owner counts as the requester for every self-approval rule (rev 21
 });
 
 describe('names on an approval (rev 21, no feature flag)', () => {
-  it('PolicyRef.name is optional and never empty', () => {
-    const name = propertiesOf('PolicyRef').name;
+  it('NamedPolicyRef.name is optional and never empty, and the bare PolicyRef has none', () => {
+    expect(propertiesOf('PolicyRef').name).toBeUndefined();
+    const name = propertiesOf('NamedPolicyRef').name;
     expect(name?.type).toBe('string');
     expect(name?.minLength).toBe(1);
-    expect(schemas.PolicyRef?.required as string[]).not.toContain('name');
+    expect(schemas.NamedPolicyRef?.required as string[]).toEqual(['id', 'version']);
+  });
+
+  it('NamedPolicyRef is used on Approval.policy and requirement policies only', () => {
+    const named = '#/components/schemas/NamedPolicyRef';
+    expect(propertiesOf('Approval').policy?.$ref).toBe(named);
+    const policies = obj(propertiesOf('ApprovalRequirement').policies, 'policies');
+    expect(obj(policies.items, 'policies.items').$ref).toBe(named);
+    for (const [name, schema] of Object.entries(schemas)) {
+      if (name === 'Approval' || name === 'ApprovalRequirement') continue;
+      expect(JSON.stringify(schema), name).not.toContain(named);
+    }
   });
 
   it('NamedPrincipalRef.email is optional and an email address', () => {
@@ -355,8 +367,9 @@ describe('names on an approval (rev 21, no feature flag)', () => {
     );
     expect(info).toContain('A client shows the name, then the email, then a generic word.');
     expect(info).toContain(
-      '`DecisionPolicy`, a record and the signed Resumption keep `{id, version}` and carry no policy name'
+      '`DecisionPolicy`, a record and the signed Resumption keep `{id, version}` (`PolicyRef`) and carry no policy name'
     );
+    expect(info).toContain('and the name is dropped on store: a record keeps `{id, version}`');
     expect(info).toContain(
       "`Approval.tool_display_name` is the catalog's display name for the tool"
     );

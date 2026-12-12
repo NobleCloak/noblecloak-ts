@@ -2413,21 +2413,22 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const showsEmail = (audience: { reader: Principal; org: string }, kind: string): boolean =>
     broken('email_to_non_user_reader')
       ? audience.reader.kind !== 'user'
-      : audience.reader.kind === 'user' && audience.reader.org === audience.org && kind === 'user';
+      : audience.reader.kind === 'user' &&
+        audience.reader.org === audience.org &&
+        (kind === 'user' || broken('email_for_named_service_principal'));
 
   /**
    * Rev 21: `ref` with the name of the policy it references, for `Approval.policy` and the policies of a requirement
-   * only (a record and the Resumption keep `{id, version}`). The name is the stored version's, else the policy's read
-   * view's; a policy the mock holds no version of is left bare. The defect names the policy by its id.
+   * only (a record and the Resumption keep `{id, version}`). The name is that exact version's; a version the mock does
+   * not hold is left bare, and a name equal to the id is never given. The defect names the policy by its id.
    */
   const withPolicyName = <T extends { id: string; version: number }>(
     ref: T
   ): T & { name?: string } => {
     if (!namesServed()) return ref;
     if (broken('policy_name_is_id')) return { ...ref, name: ref.id };
-    const versions = state.policyVersions.get(ref.id) ?? [];
-    const named = versions.find((v) => v.version === ref.version) ?? readVersion(versions);
-    return named === undefined ? ref : { ...ref, name: named.name };
+    const held = (state.policyVersions.get(ref.id) ?? []).find((v) => v.version === ref.version);
+    return held === undefined || held.name === ref.id ? ref : { ...ref, name: held.name };
   };
 
   const FINAL_STATES: readonly string[] = ['consumed', 'rejected', 'expired', 'withdrawn'];
@@ -3105,7 +3106,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         : (o.approver ?? { id: 'unknown', kind: 'user' }),
       resolved_at: (o.resolvedAt ?? state.now()).toISOString(),
       expires_at: o.expiresAt.toISOString(),
-      ...(policyOfApproval(o) === undefined ? {} : { policy: policyOfApproval(o) }),
+      // The defect `name_on_resumption` names the policy, as an approval does.
+      ...(policyOfApproval(o) === undefined
+        ? {}
+        : {
+            policy: broken('name_on_resumption')
+              ? withPolicyName(policyOfApproval(o) as { id: string; version: number })
+              : policyOfApproval(o),
+          }),
       continuation: echoedContinuation(o),
     };
     const wantsToken = broken('external_tool_no_resume_token')
@@ -3539,8 +3547,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         : { id: p.sub, kind: p.kind },
       tool_ref: String(input.tool_ref),
       // Absent stays absent. The defect writes `null` for a record appended without a policy.
+      // Rev 21: a record keeps `{id, version}`; a `name` in the body is dropped on store. The defect `policy_name_on_record`
+      // keeps the body's policy as sent, and names it when the body did not.
       ...(isObj(input.policy)
-        ? { policy: input.policy as NonNullable<RecordRow['policy']> }
+        ? {
+            policy: broken('policy_name_on_record')
+              ? withPolicyName(input.policy as { id: string; version: number })
+              : { id: String(input.policy.id), version: Number(input.policy.version) },
+          }
         : broken('null_policy_on_default')
           ? { policy: null }
           : {}),

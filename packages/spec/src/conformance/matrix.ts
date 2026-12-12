@@ -1528,6 +1528,24 @@ export const MATRIX: readonly Flip[] = [
     deployment: 'hosted',
     fails: ['rev21-tool-display-name-from-the-catalog'],
   },
+  {
+    // Rev 21: an email goes to a user reader of the organisation for a named service principal too.
+    flip: 'email_for_named_service_principal',
+    deployment: 'hosted',
+    fails: ['rev21-service-principal-never-has-email'],
+  },
+  {
+    // Rev 21: the signed Resumption names its policy.
+    flip: 'name_on_resumption',
+    deployment: 'hosted',
+    fails: ['rev21-resumption-and-record-keep-bare-policy-refs'],
+  },
+  {
+    // Rev 21: a record keeps the name its body carried (and is named where it carried none).
+    flip: 'policy_name_on_record',
+    deployment: 'hosted',
+    fails: ['rev21-resumption-and-record-keep-bare-policy-refs'],
+  },
 ];
 
 export interface FlipResult {
