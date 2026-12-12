@@ -17,9 +17,9 @@ import { toolInvocationProblems } from './validate.js';
 const ORG = [{ type: 'organization' as const }];
 const GT = { fact: 'amount', op: 'gt' as const, value: 100 };
 
-// `tags` is in the rev 21 spec; the generated client types gain it with the client regeneration (Task 5).
-// Until then a config literal carrying it is built through this cast.
-function config(value: Record<string, unknown>): ToolInvocationConfig {
+// A deliberately malformed config (a tag outside the format, tags that are not an array): the types forbid it,
+// so it is built through this cast. Every valid config below is a typed literal.
+function malformed(value: Record<string, unknown>): ToolInvocationConfig {
   return value as unknown as ToolInvocationConfig;
 }
 
@@ -27,16 +27,14 @@ function policy(value: ToolInvocationConfig, id = 'p'): ExportablePolicy {
   return { id, kind: 'tool_invocation', subjects: ORG, targets: { tools: ['t1'] }, config: value };
 }
 
-const tagged = policy(
-  config({
-    mode: 'ask',
-    tags: ['finance', 'eu'],
-    rules: [{ when: [GT], then: 'ask', tags: ['refunds', 'a_b-c'] }],
-  })
-);
+const tagged = policy({
+  mode: 'ask',
+  tags: ['finance', 'eu'],
+  rules: [{ when: [GT], then: 'ask', tags: ['refunds', 'a_b-c'] }],
+});
 
 const unsupportedPaths = (value: Record<string, unknown>): string[] =>
-  exportCedar([policy(config(value))]).unsupported.map((entry) => entry.path);
+  exportCedar([policy(malformed(value))]).unsupported.map((entry) => entry.path);
 
 describe('policy and rule tags in Cedar and AGT', () => {
   it('round-trips policy tags and rule tags exactly, order included, in Cedar and in AGT', async () => {
@@ -56,7 +54,7 @@ describe('policy and rule tags in Cedar and AGT', () => {
 
   it('writes policy tags as @noblecloak_tags with a JCS array and keeps the statement', () => {
     const plain = exportCedar([policy({ mode: 'ask' })]).text;
-    const withTags = exportCedar([policy(config({ mode: 'ask', tags: ['finance', 'eu'] }))]).text;
+    const withTags = exportCedar([policy({ mode: 'ask', tags: ['finance', 'eu'] })]).text;
     expect(withTags).toContain('@noblecloak_tags("[\\"finance\\",\\"eu\\"]")');
     const statement = (text: string): string => text.replace(/^\/\/.*\n/gm, '');
     expect(
@@ -70,9 +68,9 @@ describe('policy and rule tags in Cedar and AGT', () => {
 
   it('keeps tags on a policy that does not ask, and an empty list', async () => {
     for (const value of [
-      config({ mode: 'deny', tags: ['x'] }),
-      config({ mode: 'deny', tags: [] }),
-    ]) {
+      { mode: 'deny', tags: ['x'] },
+      { mode: 'deny', tags: [] },
+    ] satisfies ToolInvocationConfig[]) {
       const original = policy(value);
       const back = await importCedar(exportCedar([original]).text, { cedar });
       expect(back.unsupported).toEqual([]);
@@ -97,7 +95,7 @@ describe('policy and rule tags in Cedar and AGT', () => {
       const value = { mode: 'ask', tags: ['ok', bad] };
       expect(unsupportedPaths(value), String(bad)).toEqual(['/0/config/tags/1']);
       expect(
-        toolInvocationProblems(policy(config(value))).map((problem) => problem.path),
+        toolInvocationProblems(policy(malformed(value))).map((problem) => problem.path),
         String(bad)
       ).toEqual(['/config/tags/1']);
     }
@@ -127,7 +125,7 @@ describe('policy and rule tags in Cedar and AGT', () => {
   });
 
   it('an annotation that is not a valid tag list is unsupported on import', async () => {
-    const text = exportCedar([policy(config({ mode: 'deny', tags: ['finance'] }))]).text;
+    const text = exportCedar([policy({ mode: 'deny', tags: ['finance'] })]).text;
     for (const bad of ['"nope"', '"[\\"Bad\\"]"', '"[1]"', '"{}"']) {
       const imported = await importCedar(
         text.replace(/@noblecloak_tags\("[^\n]*"\)/, `@noblecloak_tags(${bad})`),
@@ -137,7 +135,23 @@ describe('policy and rule tags in Cedar and AGT', () => {
       expect(
         imported.unsupported.map((entry) => entry.path),
         bad
-      ).toHaveLength(1);
+      ).toEqual(['/policies/0/annotations/noblecloak_tags']);
     }
+  });
+
+  it('decodes a non-canonical but equal tag array and re-encodes it canonically', async () => {
+    const text = exportCedar([policy({ mode: 'deny', tags: ['a', 'b'] })]).text;
+    const spaced = text.replace(
+      /@noblecloak_tags\("[^\n]*"\)/,
+      '@noblecloak_tags("[\\"a\\", \\"b\\"]")'
+    );
+    expect(spaced).not.toBe(text);
+    const imported = await importCedar(spaced, { cedar });
+    expect(imported.unsupported).toEqual([]);
+    const [decoded] = imported.policies.map(asExportable);
+    expect(decoded?.config).toEqual({ mode: 'deny', tags: ['a', 'b'] });
+    expect(exportCedar(imported.policies.map(asExportable)).text).toContain(
+      '@noblecloak_tags("[\\"a\\",\\"b\\"]")'
+    );
   });
 });

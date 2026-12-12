@@ -12,7 +12,6 @@ import type {
   ExportablePolicy,
   ExportResult,
   ReportEntry,
-  TaggedToolInvocationConfig,
   ToolInvocationConfig,
 } from './types.js';
 import { hasLoneSurrogate, toolInvocationProblems } from './validate.js';
@@ -132,7 +131,7 @@ export function approvalSettingsLossy(
   policy: ExportablePolicy,
   engine: string
 ): ReportEntry[] {
-  const config = policy.config as TaggedToolInvocationConfig;
+  const config = policy.config as ToolInvocationConfig;
   const entries: ReportEntry[] = [];
   for (const [member, annotation] of [
     ['on_deny', 'noblecloak_on_deny'],

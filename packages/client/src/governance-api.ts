@@ -5,6 +5,7 @@
  */
 import { createClient } from './client.js';
 import type { ClientOptions, ModuleApiClient } from './client.js';
+import { FeatureNotServedError } from './feature-not-served.js';
 import { ModuleApiError, messageOf } from './module-api-error.js';
 import type { Jwks } from './resumption.js';
 import type { components } from './schema.js';
@@ -74,11 +75,16 @@ function problemOf(status: number, error: unknown): Problem {
   };
 }
 
+/** The capability feature a deployment lists when it takes caller tags and the `tag` filter (rev 21). */
+const TAGS_FEATURE = 'approvals.tags';
+
 /** Everything a governed runtime asks of `/v1`. */
 export class GovernanceApi {
   readonly #client: ModuleApiClient;
   readonly #isPassThrough: (error: unknown) => boolean;
   readonly baseUrl: string;
+  /** The capabilities read made for a feature check; kept once it succeeds, dropped when it does not. */
+  #capabilities: Promise<Answer<Capabilities>> | undefined;
 
   constructor(options: ApiOptions) {
     this.baseUrl = options.baseUrl;
@@ -126,6 +132,29 @@ export class GovernanceApi {
     );
   }
 
+  /**
+   * Runs `send` when the deployment lists `feature`, after one cached capabilities read. Throws
+   * {@link FeatureNotServedError} without sending when it does not. A capabilities read that is a problem
+   * (4xx) is returned as the call's answer and not cached; one that fails (network, 5xx) throws as
+   * `capabilities()` does and is not cached either.
+   */
+  async #requiring<T>(feature: string, send: () => Promise<Answer<T>>): Promise<Answer<T>> {
+    const read = (this.#capabilities ??= this.capabilities());
+    let answer: Answer<Capabilities>;
+    try {
+      answer = await read;
+    } catch (error) {
+      if (this.#capabilities === read) this.#capabilities = undefined;
+      throw error;
+    }
+    if (!answer.ok) {
+      if (this.#capabilities === read) this.#capabilities = undefined;
+      return answer;
+    }
+    if (!answer.data.features.includes(feature)) throw new FeatureNotServedError(feature);
+    return send();
+  }
+
   async jwks(): Promise<Jwks> {
     let response: Response;
     try {
@@ -156,11 +185,22 @@ export class GovernanceApi {
     );
   }
 
+  /**
+   * Decides one call (`POST /v1/decisions`). A non-empty `tags` needs `approvals.tags`: a deployment that
+   * does not list it makes this throw {@link FeatureNotServedError} before anything but the (cached)
+   * capabilities read is sent. An empty `tags` counts as none.
+   */
   decide(body: DecisionRequest): Promise<Answer<Decision>> {
-    return this.#call(
-      () => this.#client.POST('/v1/decisions', { body }),
-      (data) => data as Decision
-    );
+    const send = (): Promise<Answer<Decision>> =>
+      this.#call(
+        () => this.#client.POST('/v1/decisions', { body }),
+        (data) => data as Decision
+      );
+    return this.#hasTags(body.tags) ? this.#requiring(TAGS_FEATURE, send) : send();
+  }
+
+  #hasTags(tags: readonly string[] | undefined): boolean {
+    return tags !== undefined && tags.length > 0;
   }
 
   /**
@@ -171,16 +211,18 @@ export class GovernanceApi {
     body: CreateApprovalRequest,
     idempotencyKey?: string
   ): Promise<Answer<ApprovalHandle>> {
-    return this.#call(
-      () =>
-        this.#client.POST('/v1/approvals', {
-          body,
-          ...(idempotencyKey === undefined
-            ? {}
-            : { params: { header: { 'Idempotency-Key': idempotencyKey } } }),
-        }),
-      (data) => data as ApprovalHandle
-    );
+    const send = (): Promise<Answer<ApprovalHandle>> =>
+      this.#call(
+        () =>
+          this.#client.POST('/v1/approvals', {
+            body,
+            ...(idempotencyKey === undefined
+              ? {}
+              : { params: { header: { 'Idempotency-Key': idempotencyKey } } }),
+          }),
+        (data) => data as ApprovalHandle
+      );
+    return this.#hasTags(body.tags) ? this.#requiring(TAGS_FEATURE, send) : send();
   }
 
   /** Declares an agent of the organisation (`POST /v1/agents`). The idempotency key is optional. */
@@ -275,16 +317,37 @@ export class GovernanceApi {
   /**
    * One page of the approvals in `state` that this principal created, newest first (`created_by=me`: a
    * worker may run under a user token, which sees its organisation's approvals, so it always asks).
+   * `options.tags` keeps the approvals carrying any of them (`tag=a,b`) and needs `approvals.tags`: a
+   * deployment that does not list it makes this throw {@link FeatureNotServedError} without listing.
    */
   listApprovals(
     state: Schemas['ApprovalState'],
-    cursor?: string
+    cursor?: string,
+    options?: { readonly tags?: readonly string[] }
+  ): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> {
+    const tags = options?.tags;
+    const send = (): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> =>
+      this.#listPage(state, cursor, tags);
+    return this.#hasTags(tags)
+      ? this.#requiring(TAGS_FEATURE, send)
+      : this.#listPage(state, cursor);
+  }
+
+  #listPage(
+    state: Schemas['ApprovalState'],
+    cursor: string | undefined,
+    tags?: readonly string[]
   ): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> {
     return this.#call(
       () =>
         this.#client.GET('/v1/approvals', {
           params: {
-            query: { state, created_by: 'me', ...(cursor === undefined ? {} : { cursor }) },
+            query: {
+              state,
+              created_by: 'me',
+              ...(cursor === undefined ? {} : { cursor }),
+              ...(this.#hasTags(tags) ? { tag: (tags ?? []).join(',') } : {}),
+            },
           },
         }),
       (data, envelope) => {

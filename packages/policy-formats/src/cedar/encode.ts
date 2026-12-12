@@ -8,11 +8,7 @@ import canonicalize from 'canonicalize';
 
 import { compareSubjects, normalizePolicy } from '../canonical.js';
 import { tightestOutcome } from '../rules.js';
-import type {
-  ExportablePolicy,
-  TaggedToolInvocationConfig,
-  ToolInvocationConfig,
-} from '../types.js';
+import type { ExportablePolicy, ToolInvocationConfig } from '../types.js';
 import { APPROVAL_MODES } from '../validate.js';
 import type { Mode } from '../validate.js';
 import type { Dialect, EntityRef, Scope, Statement } from './ast.js';
@@ -103,7 +99,7 @@ function resourceOf(
  * subjects in canonical order (type, then id).
  */
 export function encodePolicy(policy: ExportablePolicy, context: EncodeContext): Statement[] {
-  const config = policy.config as TaggedToolInvocationConfig;
+  const config = policy.config as ToolInvocationConfig;
   const key = policy.id;
   const outcome = encodedOutcome(config);
   const approval = APPROVAL_MODES.includes(outcome);

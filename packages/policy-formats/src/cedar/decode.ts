@@ -23,13 +23,7 @@
 import canonicalize from 'canonicalize';
 
 import { pointer, quote, show } from '../pointer.js';
-import type {
-  PolicySubject,
-  PolicyWrite,
-  ReportEntry,
-  TaggedToolInvocationConfig,
-  ToolInvocationConfig,
-} from '../types.js';
+import type { PolicySubject, PolicyWrite, ReportEntry, ToolInvocationConfig } from '../types.js';
 import {
   APPROVAL_MODES,
   approvalsNeededProblems,
@@ -55,7 +49,7 @@ export const IDENTITY_TOOLS: ToolResolver = (id) => ({ ref: id });
 interface Fields {
   readonly name?: string;
   readonly description?: string;
-  readonly config: TaggedToolInvocationConfig;
+  readonly config: ToolInvocationConfig;
   readonly tools: 'all' | readonly string[];
 }
 
@@ -507,7 +501,7 @@ export function decodeStatement(
     '@noblecloak_tags',
     (value) => tagsProblems(value, ''),
     problems
-  ) as TaggedToolInvocationConfig['tags'];
+  ) as ToolInvocationConfig['tags'];
   const onDenyText = annotations.get(ANNOTATION.onDeny);
   const onDeny = onDenyText === 'resume' || onDenyText === 'halt' ? onDenyText : undefined;
   if (onDenyText !== undefined && onDeny === undefined)
@@ -579,7 +573,7 @@ export function decodeStatement(
           if (resolved.lossy !== undefined) lossy.push(resolved.lossy);
           return resolved.ref;
         });
-  const config: TaggedToolInvocationConfig = {
+  const config: ToolInvocationConfig = {
     mode,
     ...(onDeny === undefined ? {} : { on_deny: onDeny }),
     ...(annotations.has(ANNOTATION.expiresAfter)
