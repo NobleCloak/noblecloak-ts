@@ -5,7 +5,8 @@ description: Wire the NobleCloak Approvals module into a Next.js App Router app,
 
 # Add the Approvals module to a Next.js app
 
-This skill adds an `/approvals` page (the queue and the detail of one request, with Approve and Deny), the
+This skill adds an `/approvals` page (the requests as cards in three tabs, Waiting for me, Waiting on others and History, each card
+with its call and, where it waits for the person, Approve and Deny), the
 sign-in callback at `/approvals/callback`, and a token getter, to an existing Next.js App Router project. It
 installs `@noblecloak/react`. Its script adds files under `app/approvals/`, keys to `.env.example`, and
 `!.env.example` to `.gitignore` when a `.env*` rule there would keep that file out of git; the script touches no middleware, no root layout and no framework configuration. One change is the user's to make

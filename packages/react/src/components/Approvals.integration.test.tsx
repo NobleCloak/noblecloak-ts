@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { userEvent } from '@testing-library/user-event';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -16,7 +16,7 @@ import {
 } from '../testing/approvals-harness.js';
 import type { Harness, Recorder } from '../testing/approvals-harness.js';
 import { clock, completeFlow, newStub } from '../testing/auth-harness.js';
-import { findRowById, hasRow } from '../testing/rows.js';
+import { findCardById, hasCard } from '../testing/rows.js';
 import { Approvals } from './Approvals.js';
 
 /**
@@ -70,27 +70,32 @@ const optionsFor = (
   ...extra,
 });
 
-const button = (name: string): HTMLButtonElement =>
-  screen.getByRole<HTMLButtonElement>('button', { name });
+/** A button of `card` (other approvals the mock holds have cards of their own). */
+const button = (card: HTMLElement, name: string): HTMLButtonElement =>
+  within(card).getByRole<HTMLButtonElement>('button', { name });
 
-/** Opens the queue row of the approval `id`; a row names its request in words, so it is found by id. */
-async function openRow(user: ReturnType<typeof userEvent.setup>, id: string): Promise<void> {
-  await user.click(await findRowById(id));
+/**
+ * The card of the approval `id`, once the store has read it and Approve is on. A card names its request in words and
+ * carries no id, so it is found by its place in the list.
+ */
+async function readCard(expose: Exposed, id: string): Promise<HTMLElement> {
+  const card = await findCardById(() => expose.current?.approvals, id);
   await waitFor(() => {
-    expect(button('Approve').disabled).toBe(false);
+    expect(button(card, 'Approve').disabled).toBe(false);
   });
+  return card;
 }
 
 const posts = (rec: Recorder) => rec.calls.filter((c) => c.method === 'POST');
 
 describe('c1-17 the component over a real store', () => {
-  it('approve: the POST carries the read digest, the row leaves, a stale list does not revive it, the detail closes', async () => {
+  it('approve: the POST carries the read digest, the card leaves, a stale list does not revive it', async () => {
     const user = userEvent.setup();
     const opened = await openApproval(h.baseUrl, h.tokens.creator);
     const rec = recorder();
     const expose: Exposed = { current: undefined };
     render(<Probe options={optionsFor(rec)} expose={expose} />);
-    await openRow(user, opened.id);
+    const card = await readCard(expose, opened.id);
 
     // A stale list that still shows the row as pending, as a lagging replica would.
     let stale: unknown;
@@ -108,7 +113,7 @@ describe('c1-17 the component over a real store', () => {
     stale = expose.current?.approvals.find((a) => a.id === opened.id);
     expect(stale).toBeDefined();
 
-    await user.click(button('Approve'));
+    await user.click(button(card, 'Approve'));
     await screen.findByText('Approved. The request has left your queue.');
     expect(posts(rec)).toHaveLength(1);
     expect(posts(rec)[0]?.path).toBe(`/v1/approvals/${opened.id}/resolve`);
@@ -116,8 +121,10 @@ describe('c1-17 the component over a real store', () => {
       resolution: 'approved',
       expected_action_digest: opened.digest,
     });
-    expect(hasRow(opened.id)).toBe(false);
-    expect(document.querySelector('.nc-detail')).toBeNull();
+    await waitFor(() => {
+      expect(hasCard(expose.current?.approvals, opened.id)).toBe(false);
+    });
+    expect(card.isConnected).toBe(false);
 
     await act(async () => {
       await expose.current?.refresh();
@@ -126,43 +133,47 @@ describe('c1-17 the component over a real store', () => {
       expect(expose.current?.status).toBe('ready');
     });
     expect(expose.current?.approvals.some((a) => a.id === opened.id)).toBe(false);
-    expect(hasRow(opened.id)).toBe(false);
+    expect(hasCard(expose.current?.approvals, opened.id)).toBe(false);
   });
 
-  it('deny: the POST carries the reason and the rejected resolution, and the detail closes', async () => {
+  it('deny: the POST carries the reason and the rejected resolution, and the card leaves', async () => {
     const user = userEvent.setup();
     const opened = await openApproval(h.baseUrl, h.tokens.creator);
     const rec = recorder();
-    render(<Probe options={optionsFor(rec)} expose={{ current: undefined }} />);
-    await openRow(user, opened.id);
-    await user.type(screen.getByRole('textbox'), 'not today');
-    await user.click(button('Deny'));
+    const expose: Exposed = { current: undefined };
+    render(<Probe options={optionsFor(rec)} expose={expose} />);
+    const card = await readCard(expose, opened.id);
+    await user.type(within(card).getByRole('textbox'), 'not today');
+    await user.click(button(card, 'Deny'));
     await screen.findByText('Denied. The request has left your queue.');
     expect(posts(rec)[0]?.body).toMatchObject({
       resolution: 'rejected',
       reason: 'not today',
       expected_action_digest: opened.digest,
     });
-    expect(document.querySelector('.nc-detail')).toBeNull();
+    await waitFor(() => {
+      expect(card.isConnected).toBe(false);
+    });
   });
 
   it('a 409 conflict shows the approval as it is now, and the buttons come back', async () => {
     const user = userEvent.setup();
     const opened = await openApproval(h.baseUrl, h.tokens.creator);
     const rec = recorder();
-    render(<Probe options={optionsFor(rec)} expose={{ current: undefined }} />);
-    await openRow(user, opened.id);
+    const expose: Exposed = { current: undefined };
+    render(<Probe options={optionsFor(rec)} expose={expose} />);
+    const card = await readCard(expose, opened.id);
     rec.intercept((c) =>
       c.method === 'POST' ? problemResponse(409, 'approval_conflict') : undefined
     );
-    await user.click(button('Approve'));
-    expect(await screen.findByText(/changed while you were looking/)).toBeDefined();
-    expect(screen.getByText('Its state now: pending.')).toBeDefined();
+    await user.click(button(card, 'Approve'));
+    expect(await within(card).findByText(/changed while you were looking/)).toBeDefined();
+    expect(within(card).getByText('Its state now: pending.')).toBeDefined();
     await waitFor(() => {
-      expect(button('Approve').disabled).toBe(false);
+      expect(button(card, 'Approve').disabled).toBe(false);
     });
-    expect(button('Deny').disabled).toBe(false);
-    expect(document.querySelector('.nc-detail')).not.toBeNull();
+    expect(button(card, 'Deny').disabled).toBe(false);
+    expect(card.isConnected).toBe(true);
   });
 
   it('an expired session shows Sign in again, which calls onSignIn', async () => {
@@ -171,16 +182,17 @@ describe('c1-17 the component over a real store', () => {
     const rec = recorder();
     const onSignIn = vi.fn();
     let valid = true;
+    const expose: Exposed = { current: undefined };
     render(
       <Probe
         options={optionsFor(rec, { getToken: () => (valid ? h.tokens.approver : 'expired-token') })}
-        expose={{ current: undefined }}
+        expose={expose}
         onSignIn={onSignIn}
       />
     );
-    await openRow(user, opened.id);
+    const card = await readCard(expose, opened.id);
     valid = false;
-    await user.click(button('Approve'));
+    await user.click(button(card, 'Approve'));
     expect((await screen.findAllByText('Your session has expired.')).length).toBeGreaterThan(0);
     // The queue, the detail and the failed decision each offer it; any of them calls onSignIn.
     const offers = await screen.findAllByRole('button', { name: 'Sign in again' });

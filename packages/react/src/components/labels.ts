@@ -18,6 +18,12 @@ export const DEFAULT_LABELS = {
   // name it gave; `{agent}` is the agent the caller named (a hint, never the asker); `{tool}` is the tool as the
   // service wrote it, with its source (`toolWithSource`). With no requester name the `Anon` form is used and the
   // id is in the detail.
+  // The sentence a call reads as: the action and where it comes from (`humanizeTool`). `rowTitleTool*` is the form for
+  // a tool that cannot be turned into words (quoted as written); `rowTitleToolAnon` is no longer used.
+  rowTitleAction: '{who} wants to {action} using {source}',
+  rowTitleActionNoSource: '{who} wants to {action}',
+  whoSomeone: 'Someone',
+  whoService: 'A service principal',
   rowTitleTool: '{who} wants to use {tool}',
   rowTitleToolAnon: 'A request to use {tool}',
   rowTitleProposal: 'Policy setup from {who}',
@@ -36,8 +42,22 @@ export const DEFAULT_LABELS = {
   rowDecidedBy: '{resolution} by {name}',
   rowDecidedNobody: '{resolution}',
   queueShowMore: 'Show more requests',
+  /** Not shown since the three tabs (`tabMine`, `tabOthers`, `tabHistory`). Kept so a host's override still type-checks. */
   tabPending: 'Waiting for you',
+  /** Not shown since the three tabs (`tabMine`, `tabOthers`, `tabHistory`). Kept so a host's override still type-checks. */
   tabRecent: 'Recently decided',
+  // The three tabs of cards. A tab's count is the list's length; `More` when the list has more than its first page.
+  tabMine: 'Waiting for me',
+  tabOthers: 'Waiting on others',
+  tabHistory: 'History',
+  tabCount: '{count}',
+  tabCountMore: '{count}+',
+  othersHeading: 'Requests you made that are waiting on others',
+  othersLoading: 'Loading your requests…',
+  othersEmpty: 'None of your requests is waiting on anyone.',
+  othersRetry: 'Try again',
+  othersTruncated: 'Only your first requests are shown. More are waiting.',
+  othersShowMore: 'Show more of your requests',
   recentHeading: 'Recently decided requests',
   recentLoading: 'Loading decided requests…',
   recentEmpty: 'Nothing has been decided yet.',
@@ -76,9 +96,53 @@ export const DEFAULT_LABELS = {
   obligationToolInvocation: 'Tool call',
   obligationSpending: 'Spending',
 
+  // A summary card: the sentence, the call's content as fields, and Approve and Deny on the card
+  cardReadFullToApprove: 'Read full message to approve',
+  cardShowDetails: 'Show details',
+  cardHideDetails: 'Hide details',
+  cardLoadingContent: 'Loading what it wants to do…',
+  cardMoreFields: '{count} more fields',
+  cardNoArguments: 'This call has no arguments.',
+  // Why a card shows no arguments. The card shows no digest, so unlike the detail's `call*` sentences these name none.
+  cardDigestOnlyOpen:
+    'The arguments of this call are not shown to you. You are approving the call as the agent sent it.',
+  cardDigestOnlyFinal: 'The arguments of this call are not shown.',
+  cardNoArgumentsReturned: 'No arguments were returned for this request.',
+  cardNotEnabled:
+    'This tool is not set to show its calls to approvers. You are approving the call as the agent sent it.',
+  cardNotSent:
+    'The request that opened this approval did not carry the call itself, so none is shown. You are approving the call as the agent sent it.',
+  cardWithheld: 'The call itself is not shown to you.',
+  cardUpdating: 'Updating to the latest version…',
+  pillLevel: '{level}',
+
+  // The card's details (plain language, no ids) and its raw layer (the ids)
+  detailsHeading: 'Details',
+  detailsWhy: 'Why it needs approval',
+  detailsPolicyUnnamed: 'A policy (version {version})',
+  detailsWhoCanApprove: 'Who can approve',
+  detailsApproverRole: 'role {role}',
+  detailsApproverPeople: '{count} named people',
+  detailsWaitingOnCount: '{count} in all',
+  detailsKind: 'What kind of approval',
+  detailsTool: 'Tool',
+  detailsRequestedBy: 'Requested by',
+  detailsExpires: 'Expires',
+  detailsExpiresSoon: 'in under a minute',
+  detailsExpiresMinutes: 'in {count} min',
+  detailsExpiresHours: 'in {count} h',
+  detailsExpiresDays: 'in {count} d',
+  detailsExpired: 'expired {age}',
+  detailsHistory: 'What has happened',
+  rawShow: 'Show the raw approval',
+  rawApprovalId: 'Approval ID',
+  rawDigest: 'Digest',
+
   // Detail
   detailHeadingFallback: 'Request details',
   detailClose: 'Close',
+  /** The request a host opened by id (a deep link) that no tab lists, shown above the tabs: closing it calls `closeDetail`. */
+  focusedClose: 'Close this request',
   detailLoading: 'Loading the request…',
   detailRefreshing: 'Updating…',
   detailNotFound: 'This request is gone, or you can no longer see it.',

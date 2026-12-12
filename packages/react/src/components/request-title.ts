@@ -1,8 +1,11 @@
 import { PROPOSE_POLICY_SET_TOOL } from '../approvals-proposal.js';
-import type { ApprovalSummary } from '../approvals-types.js';
+import type { ApprovalSummary, NamedPrincipalRef } from '../approvals-types.js';
 import { clipText } from './format.js';
 import { escapeInvisible } from './format-json.js';
 import type { Translate } from './labels.js';
+import { humanizeTool, isProviderName, toolParts } from './tool-words.js';
+
+export { toolParts, type ToolParts } from './tool-words.js';
 
 /** What a title reads: the tool, the verified requester, and the agent hint the caller sent. */
 export type TitledApproval = Pick<ApprovalSummary, 'tool_ref'> &
@@ -16,28 +19,6 @@ const ISOLATE_END = String.fromCodePoint(0x2069);
 const NAME_MAX = 40;
 const TOOL_MAX = 80;
 const SOURCE_MAX = 60;
-
-/** A tool reference split into the tool and where it comes from. The service sends no display name for a tool. */
-export interface ToolParts {
-  readonly tool: string;
-  /** The namespace of `ext:billing:issue_refund` (`ext:billing`), or the server of `mcp:{server}/{surface}/{tool}`. */
-  readonly source?: string;
-}
-
-/**
- * `mcp:{server}/{surface}/{tool}` is the tool and its server (the tool may itself hold `:`). Any other reference is
- * split at its last `:`, the part before it being the source. The tool is shown as the service wrote it, so
- * `issue_refund` and `issue-refund` stay different. A reference with no `:` is the tool alone.
- */
-export function toolParts(toolRef: string): ToolParts {
-  const mcp = /^mcp:([^/]+)\/([^/]+)\/(.+)$/.exec(toolRef);
-  if (mcp?.[1] !== undefined && mcp[3] !== undefined) return { tool: mcp[3], source: mcp[1] };
-  const colon = toolRef.lastIndexOf(':');
-  if (colon > 0 && colon < toolRef.length - 1) {
-    return { tool: toolRef.slice(colon + 1), source: toolRef.slice(0, colon) };
-  }
-  return { tool: toolRef };
-}
 
 /**
  * A name the service sent, made safe to put in a sentence: only a string counts (a malformed reply may hold anything),
@@ -123,6 +104,19 @@ function toolText(toolRef: unknown, t: Translate): string {
 }
 
 /**
+ * Who is asking, in words and never as an id: the requester's name escaped and isolated, else "Someone" (a user or any
+ * kind this version does not know) or "A service principal" (a service). The id is only in the raw view.
+ */
+export function principalName(
+  ref: Pick<NamedPrincipalRef, 'kind' | 'display_name'> | undefined,
+  t: Translate
+): string {
+  const name = nameOf(ref?.display_name);
+  if (name !== undefined) return shown(name);
+  return t(ref?.kind === 'service' ? 'whoService' : 'whoSomeone');
+}
+
+/**
  * Who is asking is the requester the service verified. The agent is the caller's own hint (`actor.agent_id`, "display
  * only": an approver must not treat it as identity), so it is never the asker: see `requestVia`.
  */
@@ -144,11 +138,36 @@ export function requestVia(approval: TitledApproval, t: Translate): string | und
 }
 
 /**
+ * The connector words of the active labels, lower-cased: the literal words after `{action}` in `rowTitleAction`
+ * ("using", or a translation) and those of `rowVia` ("via"). An action holding one could fake where it ends.
+ */
+function connectorWords(t: Translate): ReadonlySet<string> {
+  const action = t('rowTitleAction');
+  const at = action.indexOf('{action}');
+  const after = at < 0 ? action : action.slice(at + '{action}'.length);
+  const found = new Set<string>();
+  for (const text of [after, t('rowVia')]) {
+    for (const word of text.replace(/\{\w+\}/g, ' ').match(/[\p{L}\p{N}]+/gu) ?? []) {
+      found.add(word.toLowerCase());
+    }
+  }
+  return found;
+}
+
+/** True when the action holds a connector word ("using", "via"), which could fake the end of the action or a source. */
+function readsAsTemplate(action: string, t: Translate): boolean {
+  const own = connectorWords(t);
+  return (action.match(/[\p{L}\p{N}]+/gu) ?? []).some((word) => own.has(word.toLowerCase()));
+}
+
+/**
  * What a request is, in a sentence, for a row, the heading of its detail and the confirm dialog. A call is the
- * requester wanting to use the tool, with where the tool comes from; a policy-set proposal is a policy setup from the
+ * requester wanting to do an action using a source (`humanizeTool`); a tool that cannot be put in words, or whose
+ * words hold a word of the sentence labels, keeps the quoted "use {tool}" form; a policy-set proposal is a policy setup from the
  * requester. The title never says which agent a proposal is for: the agent is the caller's unverified hint, and what
- * the proposal targets is in its parsed policy (the detail shows it). With no requester name the sentence has none
- * (the id is in the detail), and the agent is never put in its place. Every value from the service is escaped,
+ * the proposal targets is in its parsed policy (the detail shows it). With no requester name the sentence says
+ * "Someone" or "A service principal" (`principalName`), never the id (it is in the detail), and the agent is never put
+ * in its place. Every value from the service is escaped,
  * names and the parts of a tool reference are isolated and cut short, so the text is safe in a `<bdi>`.
  */
 export function requestTitle(approval: TitledApproval, t: Translate): string {
@@ -158,8 +177,17 @@ export function requestTitle(approval: TitledApproval, t: Translate): string {
       ? t('rowTitleProposalAnon')
       : t('rowTitleProposal', { who: shown(who) });
   }
-  const tool = toolText(approval.tool_ref, t);
-  return who === undefined
-    ? t('rowTitleToolAnon', { tool })
-    : t('rowTitleTool', { who: shown(who), tool });
+  const words = typeof approval.tool_ref === 'string' ? humanizeTool(approval.tool_ref) : undefined;
+  const whoText = principalName(approval.requester, t);
+  if (words?.humanized === true && !readsAsTemplate(words.action, t)) {
+    const action = shown(clipText(words.action, TOOL_MAX));
+    if (words.source === undefined) return t('rowTitleActionNoSource', { who: whoText, action });
+    // A source the service wrote that equals a provider name is quoted, so it cannot pass for the friendly source.
+    const source =
+      words.providerSource !== true && isProviderName(words.source)
+        ? shown(`“${quotedBody(words.source)}”`)
+        : refPartText(words.source, SOURCE_MAX);
+    return t('rowTitleAction', { who: whoText, action, source });
+  }
+  return t('rowTitleTool', { who: whoText, tool: toolText(approval.tool_ref, t) });
 }

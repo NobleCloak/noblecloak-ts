@@ -65,16 +65,19 @@ The eight names `@noblecloak/react` already reads, unchanged:
 The additions the primitives need, each defaulting to something derived from the eight, so a page that sets
 only the eight still gets a coherent result:
 
-| Name             | Meaning                                                  | Default                              |
-| ---------------- | -------------------------------------------------------- | ------------------------------------ |
-| `--nc-accent-fg` | Text on the accent colour                                | light `#ffffff`, dark `#121212`      |
-| `--nc-danger-fg` | Text on the danger colour                                | light `#ffffff`, dark `#121212`      |
-| `--nc-surface`   | A raised surface (Card, Dialog, Tooltip)                 | `--nc-bg`                            |
-| `--nc-subtle`    | A quiet surface (Skeleton, Tabs track, row hover, Badge) | 8% of `--nc-fg` mixed into `--nc-bg` |
-| `--nc-success`   | Success colour                                           | light `#1b6e33`, dark `#7fd18f`      |
-| `--nc-warning`   | Warning colour                                           | light `#8a5300`, dark `#f2c066`      |
-| `--nc-font-mono` | Monospace family (code Input)                            | `ui-monospace, monospace`            |
-| `--nc-ring`      | Focus ring colour                                        | `--nc-accent`                        |
+| Name               | Meaning                                                             | Default                              |
+| ------------------ | ------------------------------------------------------------------- | ------------------------------------ |
+| `--nc-accent-fg`   | Text on the accent colour                                           | light `#ffffff`, dark `#121212`      |
+| `--nc-danger-fg`   | Text on the danger colour                                           | light `#ffffff`, dark `#121212`      |
+| `--nc-surface`     | A raised surface (Card, Dialog, Tooltip)                            | `--nc-bg`                            |
+| `--nc-subtle`      | A quiet surface (Skeleton, Tabs track, row hover, Badge)            | 8% of `--nc-fg` mixed into `--nc-bg` |
+| `--nc-success`     | Success colour                                                      | light `#1b6e33`, dark `#7fd18f`      |
+| `--nc-warning`     | Warning colour                                                      | light `#8a5300`, dark `#f2c066`      |
+| `--nc-font-mono`   | Monospace family (code Input)                                       | `ui-monospace, monospace`            |
+| `--nc-ring`        | Focus ring colour                                                   | `--nc-accent`                        |
+| `--nc-shadow`      | Box shadow of a Card and the approval cards; `none` keeps them flat | `0 1px 2px rgb(0 0 0 / 0.06)`        |
+| `--nc-card-radius` | Corner radius of a Card                                             | `--nc-radius`                        |
+| `--nc-card-border` | Border colour of a Card                                             | `--nc-border`                        |
 
 `tokens.json` carries the same table in machine-readable form, for generating a theme file. The `--nc-i-*`
 variables in the CSS are internal and not a contract.

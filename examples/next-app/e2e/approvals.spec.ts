@@ -32,7 +32,12 @@ test.afterEach(async () => {
   demo = undefined;
 });
 
-const rowOf = (page: Page) => page.getByRole('button', { name: /issue_refund/ });
+/**
+ * The refund's summary card, by the exact tool reference it shows under its sentence. The card reads its own
+ * approval as it comes into view, and its Approve and Deny are on the card.
+ */
+const cardOf = (page: Page) =>
+  page.getByRole('article').filter({ hasText: 'ext:billing:issue_refund' });
 
 // Three kinds of test live here. The CSP tests are tagged `@csp`: they assert the example's content-security
 // policy (`app/csp.ts`, applied by `proxy.ts`). The callback-headers test is tagged `@callback-headers`: it
@@ -138,19 +143,20 @@ test.describe('across two origins, against the mock', () => {
     // The brief's 2 s, timed from the page's load (the approval already exists then: the agent paused
     // before the page opened, so this is the page's own latency, not the agent-to-page time).
     const loaded = Date.now();
-    await expect(rowOf(page)).toBeVisible({ timeout: 10_000 });
+    const card = cardOf(page);
+    await expect(card).toBeVisible({ timeout: 10_000 });
     expect(Date.now() - loaded).toBeLessThan(2_000);
     await expect(page.getByText(/Live\./)).toBeVisible({ timeout: 10_000 });
 
-    await rowOf(page).click();
-    // The read has not come back: the detail says it is loading and offers nothing to decide with.
-    const approve = page.getByRole('button', { name: 'Approve', exact: true });
+    // The card in view reads its approval by itself. The read has not come back: the card says it is loading
+    // and offers nothing to decide with.
+    const approve = card.getByRole('button', { name: 'Approve', exact: true });
     await expect.poll(() => held).toBe(1);
     // Still waiting after a moment: the page does not offer a decision on a request it has not read.
     await page.waitForTimeout(500);
-    await expect(page.getByText('Loading the request…')).toBeVisible();
+    await expect(card.getByText('Loading what it wants to do…')).toBeVisible();
     // Absent or disabled both mean "nothing to decide with"; an enabled one does not.
-    const deny = page.getByRole('button', { name: 'Deny', exact: true });
+    const deny = card.getByRole('button', { name: 'Deny', exact: true });
     for (const button of [approve, deny]) {
       const count = await button.count();
       expect(count === 0 || (await button.first().isDisabled())).toBe(true);
@@ -158,8 +164,8 @@ test.describe('across two origins, against the mock', () => {
     release();
     await expect(approve).toBeEnabled();
     await expect(deny).toBeEnabled();
-    // The detail shows the call: the tool was registered to show its arguments to approvers.
-    await expect(page.getByText('A-7').first()).toBeVisible();
+    // The card shows the call: the tool was registered to show its arguments to approvers.
+    await expect(card.getByText('A-7').first()).toBeVisible();
 
     await approve.click();
     await expect(page.getByText('Approved. The request has left your queue.')).toBeVisible();
@@ -176,10 +182,10 @@ test.describe('across two origins, against the mock', () => {
     const problems = await watch(page);
     demo = await startBrowserDemo('deny', APP_ORIGIN);
     await page.goto('/approvals');
-    await rowOf(page).click();
-    const deny = page.getByRole('button', { name: 'Deny', exact: true });
+    const card = cardOf(page);
+    const deny = card.getByRole('button', { name: 'Deny', exact: true });
     await expect(deny).toBeEnabled();
-    await page.getByLabel('Reason (optional)').fill('Not for this order.');
+    await card.getByLabel('Reason (optional)').fill('Not for this order.');
     await deny.click();
     await expect(page.getByText('Denied. The request has left your queue.')).toBeVisible();
     expect(await problems()).toEqual([]);
@@ -195,8 +201,7 @@ test.describe('across two origins, against the mock', () => {
       const problems = await watch(page);
       demo = await startBrowserDemo('approve', APP_ORIGIN, expected);
       await page.goto('/approvals');
-      await rowOf(page).click();
-      const approve = page.getByRole('button', { name: 'Approve', exact: true });
+      const approve = cardOf(page).getByRole('button', { name: 'Approve', exact: true });
       await expect(approve).toBeEnabled();
       await approve.click();
       await expect(page.getByText('Approved. The request has left your queue.')).toBeVisible();

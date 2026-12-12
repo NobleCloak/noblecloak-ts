@@ -405,8 +405,19 @@ The person decides on a **fresh read of that one request**, and what the read re
   are facts of the open request. A queue row never carries the
   call's arguments: the module removes them from anything the list, the stream or a decision returns. The
   queue shows more of itself on request ("Show more requests", in steps of 50 up to the 200 the service
-  returns at once), and a "Recently decided" tab lists the requests decided lately, newest decision first, with
-  who decided each. **"Approve selected"** is offered only for a request that shows no arguments: its
+  returns at once). `<Approvals />` has three tabs of full-width cards: **Waiting for me** (the queue),
+  **Waiting on others** (the requests you made that are still open; read on first use) and **History** (the
+  requests decided lately, newest decision first, with who decided each). A card's content loads as it scrolls
+  into view and is released when it scrolls away. A card shows the sentence, the call's content as fields
+  (a field key is shown exactly as written, in quotes unless it is a plain identifier of letters, digits and
+  `_ . -`) and, for a request you may decide, **Approve** and **Deny** on the card itself. The whole-call rule
+  holds there as in the detail: Approve and Deny are offered only once the card's fields show the whole call
+  (otherwise "Read full message to approve" opens the full call first) and enable only while the card's own
+  read is loaded and pending. A card has two further layers, both closed by default: **"Show details"**
+  explains, without ids, why it needs approval, who can approve, the kind of approval, the tool, the requester,
+  the expiry and what has happened; **"Show the raw approval"** adds the ids and the digest. A local
+  `approval_conflict` (`local: true`) means this request changed while you were looking at it: reload it (both
+  the card and any open detail are read again). **"Approve selected"** is offered only for a request that shows no arguments: its
   `arguments_state` is `not_enabled` (the tool does not show its calls to approvers) or `not_sent` (the
   agent sent only a digest), so there is nothing an approver could have been shown. Every other row has no
   checkbox and says why in words: it has a call to read, it is withheld from you, or the service did not say
@@ -419,6 +430,19 @@ The person decides on a **fresh read of that one request**, and what the read re
   takes `shown`, the digests the person confirmed, as a required argument, so every caller states what the person
   saw; an id with no entry in it is not sent (it answers `conflict`). Against a rev 5
   service no row is eligible, so the control is absent and the single approve and deny work as before.
+- **The cards on the controller** are additive and optional, so a controller written before them still
+  type-checks: `details` (the single read of each card, by approval id), `readCard(id)`, `releaseCard(id)` and
+  `retryCard(id)` (start, drop and retry that read), `others` (the "waiting on others" list, absent until
+  first asked for), `loadOthers()` and `loadMoreOthers()`. `approve` and `deny` accept a request whose card is
+  loaded and pending as well as one whose detail is open; if the two show different digests they refuse with
+  the local `approval_conflict` and read both again. The new label keys are `tabMine`, `tabOthers`,
+  `tabHistory`, `tabCount`, `tabCountMore`, `othersHeading`, `othersLoading`, `othersEmpty`, `othersRetry`,
+  `othersTruncated`, `othersShowMore`, the `card*` keys (`cardShowDetails`, `cardHideDetails`,
+  `cardReadFullToApprove`, `cardMoreFields` and the rest), the `details*` keys (`detailsTool` and the rest),
+  the `raw*` keys (`rawShow`, `rawApprovalId`, `rawDigest`) and `focusedClose`, the "Close this request"
+  control above the tabs for a request opened by id that no tab lists. `tabPending` and `tabRecent`
+  stay, unused, so a host's override still type-checks. The cards read three optional theme
+  inputs, `--nc-shadow`, `--nc-card-radius` and `--nc-card-border` (see `@noblecloak/theme`).
 - **The detail** is read on its own: selecting a row reads that request again, every time, and **Approve and
   Deny are disabled until that read has loaded**. The store enforces this, not only the component: a decision
   for a request whose detail is not open and loaded is refused locally, with no network call. The digest sent
@@ -563,7 +587,7 @@ export function Inbox(props: {
   render, its fallback message keeps the default words and the theme's own frame; its retry button is your
   `Button`, or the theme's when yours throws, so a failing replacement stays inside the module too.
 - A replacement `Tabs` gets `onReselect` as well as `onValueChange`: call it when the pressed toggle is pressed
-  again, which is how choosing "Recently decided" again reads that list again.
+  again, which is how choosing "History" again reads that list again.
 - `@noblecloak/react/slots` re-exports `@noblecloak/theme`'s provider, so a provider from either package reaches
   the modules: there is one context. The import line of the stylesheet is unchanged.
 

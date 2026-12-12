@@ -1,7 +1,8 @@
 # NobleCloak example app
 
 A Next.js (App Router) app with the Approvals, Permissions and Connections modules embedded: `/approvals` is the
-queue and the detail of one request, `/approvals/callback` is where sign-in returns; `/permissions` is the role ×
+requests as cards in three tabs (Waiting for me, Waiting on others, History), each card with its call and, where
+it waits for you, Approve and Deny; `/approvals/callback` is where sign-in returns; `/permissions` is the role ×
 tool table of tool policies with its editor and dry run, and `/permissions/callback` its sign-in return;
 `/connections` lists the registered tool servers, registers one, refreshes its tools and links the person's own
 credential with consent, and `/connections/callback` is its sign-in return. `/` and `/api/health` are the fixture
@@ -54,9 +55,11 @@ NEXT_PUBLIC_NC_MODE=mock NEXT_PUBLIC_NC_API_URL=http://127.0.0.1:8787 bun run de
 Open http://localhost:3000/approvals. In mock mode there is no sign-in: the page takes the `approver` token
 from the mock and says so in a **Mock token** banner. Then:
 
-1. The refund request is in the queue within a couple of seconds, and the page says it is live.
-2. Select it. The detail says **Loading the request...** and offers nothing to decide with until the call has
-   been read; then **Approve** and **Deny** are enabled, and the call's arguments (order `A-7`) are shown.
+1. The refund request's card is under **Waiting for me** within a couple of seconds, and the page says it is
+   live.
+2. The card reads the request by itself. Until the call has been read it says **Loading what it wants to
+   do...** and offers nothing to decide with; then the call's arguments (order `A-7`) are shown on the card,
+   with **Approve** and **Deny** under them.
 3. Click **Approve**. The page says **Approved. The request has left your queue.**
 4. In the first terminal `start:demo` prints its events, including `worker_resumed`, and exits 0. It exits 0
    only when the outcome matches the decision: after an Approve, the approval was consumed and exactly one
@@ -145,8 +148,8 @@ server is exempt. `/approvals/callback` is also sent with `Cache-Control: no-sto
   CI runs it as the `e2e / example app` job of `ci.yml` (build, install the browser, `test:e2e`). It uses ports
   3000 and, in mock mode, 8787; in sign-in mode the sign-in service and the API are answered by the test.
   - Mock mode (`e2e/approvals.spec.ts`), across `http://localhost:3000` and `http://127.0.0.1:8787`: the
-    policy header, the queue, the detail read (nothing can be decided before it loads), Approve and Deny. The
-    queue row must show within 2 s of the page's load (measured from the page's load,
+    policy header, the queue, the card's read (nothing can be decided before it loads), Approve and Deny on the
+    card. The card must show within 2 s of the page's load (measured from the page's load,
     when the approval already exists; the agent-to-page time is not timed).
   - Mock mode (`e2e/permissions.spec.ts`): each test starts its own mock with this app's origin allowed. The
     table shows the two seeded policies; an administrator sets an Organisation cell, simulates the draft (it

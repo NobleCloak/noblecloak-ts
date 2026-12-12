@@ -59,6 +59,9 @@
   --nc-i-warning: var(--nc-warning, #8a5300);
   --nc-i-font-mono: var(--nc-font-mono, ui-monospace, monospace);
   --nc-i-ring: var(--nc-ring, var(--nc-i-accent));
+  --nc-i-shadow: var(--nc-shadow, 0 1px 2px rgb(0 0 0 / 0.06));
+  --nc-i-card-radius: var(--nc-card-radius, var(--nc-i-radius));
+  --nc-i-card-border: var(--nc-card-border, var(--nc-i-border));
 }
 
 @media (prefers-color-scheme: dark) {

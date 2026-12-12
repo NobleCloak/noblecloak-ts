@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { useApprovals } from '../use-approvals.js';
 import { canned } from '../testing/canned-api.js';
 import { cannedApproval } from '../testing/approvals-harness.js';
-import { queueRows, renderController } from '../testing/component-harness.js';
+import { cardsOf, queueRows, renderController } from '../testing/component-harness.js';
 import { detailStates, fakeController } from '../testing/fake-controller.js';
 import { Approvals } from './Approvals.js';
 import type { ApprovalsLabels } from './labels.js';
@@ -86,24 +86,27 @@ describe('c2-5 a render failure is contained by an error boundary', () => {
     });
   });
 
-  it('a throwing label in the detail leaves the queue and the host in place', () => {
+  it('a throwing label in one card leaves the other cards, the list and the host in place', () => {
     const state = { on: true };
     render(
       <main>
         <p>host content</p>
         <Approvals
           controller={fakeController({
-            approvals: queueRows(1),
+            approvals: queueRows(2),
             status: 'ready',
-            detail: detailStates('apr_1').loaded,
+            // Only the first card is read, so only it shows "Show details", whose label throws.
+            details: cardsOf(detailStates('apr_1').loaded),
           })}
-          labels={throwing('detailClose', state)}
+          labels={throwing('cardShowDetails', state)}
         />
       </main>
     );
-    expect(screen.getByText('Something went wrong showing this. Try again.')).toBeDefined();
+    expect(screen.getAllByText('Something went wrong showing this. Try again.')).toHaveLength(1);
     expect(screen.getByText('host content')).toBeDefined();
-    expect(screen.getAllByRole('button', { name: /tool_1/ }).length).toBeGreaterThan(0);
+    expect(screen.getByRole('heading', { name: 'Approval requests' })).toBeDefined();
+    expect(screen.getAllByRole('article')).toHaveLength(1);
+    expect(screen.getByRole('article').textContent).toContain('tool_2');
   });
 
   it('renders normally through renderController when nothing throws', () => {
