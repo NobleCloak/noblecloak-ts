@@ -162,6 +162,12 @@ export function check(
   }
   if ('equals' in predicate && JSON.stringify(actual) !== JSON.stringify(predicate.equals))
     fail(`should equal ${JSON.stringify(predicate.equals)}`);
+  if (
+    'equals_when_present' in predicate &&
+    actual !== undefined &&
+    JSON.stringify(actual) !== JSON.stringify(predicate.equals_when_present)
+  )
+    fail(`should be absent or equal ${JSON.stringify(predicate.equals_when_present)}`);
   if ('equals_canonical' in predicate && !sameJson(actual, predicate.equals_canonical))
     fail(`should be the same JSON value as ${JSON.stringify(predicate.equals_canonical)}`);
   if ('not_equals' in predicate && JSON.stringify(actual) === JSON.stringify(predicate.not_equals))

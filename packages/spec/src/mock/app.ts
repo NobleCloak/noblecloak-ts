@@ -138,6 +138,43 @@ export interface MockOptions {
    */
   readonly conflictApprovalId?: boolean;
   /**
+   * Rev 21: whether the mock serves `approvals.tags`, where it serves approvals. `false` starts it as a rev 20
+   * deployment: a `tags` body member and the `tag` parameter are 400 `invalid_request`, a policy `tags` member is 422
+   * `unsupported_policy_form`, AuthZEN's `context.noblecloak.tags` is ignored, no approval carries `tags`, and the
+   * feature is not advertised. Absent: served.
+   */
+  readonly tags?: boolean;
+  /**
+   * Rev 21: whether the mock serves `approvals.created_by_owned`, where it serves approvals. `false` starts it as a
+   * rev 20 deployment: `created_by=owned` is 400 `invalid_request`, only the creating principal reads an approval as
+   * its creator, and the feature is not advertised. Absent: served.
+   */
+  readonly owned?: boolean;
+  /**
+   * Rev 21: whether the mock names what an approval names: `PolicyRef.name`, `NamedPrincipalRef.email` and
+   * `Approval.tool_display_name`, which no feature gates. `false` starts it as a rev 20 deployment, which omits all
+   * three. Absent: served.
+   */
+  readonly names?: boolean;
+  /**
+   * Rev 21: the user who created each service principal (service principal sub → creating user sub), all of the
+   * mock's one organisation. Where `approvals.created_by_owned` is served, that user is the owner of the principal's
+   * approvals: `created_by=owned` lists them, and it reads them as their creator for `waiting_on`, the arguments rule
+   * and `on_deny`, never for `continuation`; and it counts as the requester for every self-approval rule. Absent:
+   * `{ svc_owned: 'user_owner', svc_owned_retired: 'user_owner', svc_approver_owned: 'user_approver' }`
+   * (`MockTokens.owned_service`, `retired_owned_service`, `approver_owned_service`), service principals no scenario
+   * before rev 21 uses. The user `user_owner` (`MockTokens.service_owner`) is never eligible to approve, whatever this
+   * map holds: the mock keeps it ineligible so its scenarios read what an owner reads, never what an approver may do
+   * (`baseEligible`).
+   */
+  readonly servicePrincipalCreators?: Readonly<Record<string, string>>;
+  /**
+   * Rev 21: service principals revoked from the start: a token of one is refused 401 `invalid_token`. A revoked
+   * principal still counts for ownership. The control member `revoke_service_principal` revokes one more until the
+   * next reset, which returns to this list. Absent: none.
+   */
+  readonly revokedServicePrincipals?: readonly string[];
+  /**
    * The continuation deliveries the mock serves, advertised as `continuation_deliveries`. A continuation
    * whose delivery is not listed is 400 `invalid_continuation`. Absent: all three, and nothing advertised.
    */
@@ -246,6 +283,24 @@ export interface MockTokens {
   readonly approver_surface_token: string;
   /** The `approver`'s own user (same `sub`), with a token minted without the `approvals:resolve` scope. */
   readonly approver_token_without_resolve_scope: string;
+  /**
+   * Rev 21: a user of the organisation that created the service principal `owned_service` (by default; see
+   * `MockOptions.servicePrincipalCreators`): its owner. It is not an administrator and, like `member`, never eligible
+   * to approve, so it reads the arguments of its service principal's approvals only as their owner.
+   */
+  readonly service_owner: string;
+  /** Rev 21: a service principal of the organisation that `service_owner` created. */
+  readonly owned_service: string;
+  /**
+   * Rev 21: a second service principal `service_owner` created, for a run to open the approval of the
+   * `revoked_owned_approval_id` fixture with before it retires the principal (see `seedRevokedOwnedApproval`).
+   */
+  readonly retired_owned_service: string;
+  /**
+   * Rev 21: a service principal the `approver` user created, for a run to open the approval of the
+   * `approver_owned_approval_id` fixture with (see `seedApproverOwnedApproval`).
+   */
+  readonly approver_owned_service: string;
 }
 
 /** The default `client_id` of the mock's approver surface. */
@@ -256,6 +311,24 @@ export const TOOL_REF_IN_USE = 'mcp:gateway:aliased_tool';
 
 /** The one user principal of the organisation that is never eligible to approve (see `isEligible`). */
 const MEMBER_SUB = 'user_member';
+
+/** Rev 21: the user that created the service principal `OWNED_SERVICE_SUB` (`MockTokens.service_owner`). */
+const OWNER_SUB = 'user_owner';
+/** Rev 21: the service principal `OWNER_SUB` created (`MockTokens.owned_service`). */
+const OWNED_SERVICE_SUB = 'svc_owned';
+/**
+ * Rev 21: a second service principal `OWNER_SUB` created (`MockTokens.retired_owned_service`), which a mock run opens
+ * one approval with and then retires (control `retire_service_principal`): the `revoked_owned_approval_id` fixture.
+ */
+export const RETIRED_OWNED_SERVICE_SUB = 'svc_owned_retired';
+/**
+ * Rev 21: a service principal that `user_approver` created (`MockTokens.approver_owned_service`), which a mock run
+ * opens one approval with: the `approver_owned_approval_id` fixture. Its owner would be eligible but for being its
+ * owner, so that approval shows the self-approval rules counting the owner as the requester.
+ */
+const APPROVER_OWNED_SERVICE_SUB = 'svc_approver_owned';
+/** The user the `approver` alias is. */
+const APPROVER_SUB = 'user_approver';
 
 /**
  * The organisation's administrators: `user_admin`, and the adapter's service principal, which is what the
@@ -275,6 +348,7 @@ const nameOfSub = (sub: string): string =>
 const SEED_TOOLS: Pick<
   ToolRow,
   | 'tool_ref'
+  | 'title'
   | 'transport'
   | 'side_effect_level'
   | 'mode'
@@ -301,6 +375,7 @@ const SEED_TOOLS: Pick<
   },
   {
     tool_ref: 'mcp:tracker:create_issue',
+    title: 'Create issue',
     transport: 'mcp',
     side_effect_level: 'write',
     mode: 'ask',
@@ -317,6 +392,7 @@ const SEED_TOOLS: Pick<
   },
   {
     tool_ref: 'ext:local:send_email',
+    title: 'Send email',
     transport: 'external',
     side_effect_level: 'external',
     mode: 'ask',
@@ -528,12 +604,42 @@ const APPROVAL_REQUIREMENTS_FEATURE = 'approvals.requirements';
 const APPROVAL_QUORUM_FEATURE = 'approvals.quorum';
 /** Rev 20: the feature that says a `continuation_conflict` names the open approval whose continuation differs (`approval_id`). */
 const CONFLICT_APPROVAL_ID_FEATURE = 'continuations.conflict_approval_id';
+/** Rev 21: the feature that says approvals carry tags (caller and policy, merged) and the list and the stream filter by them. */
+const APPROVAL_TAGS_FEATURE = 'approvals.tags';
+/** Rev 21: the feature that says `created_by=owned` is served and the owner of a service principal reads its approvals as their creator. */
+const CREATED_BY_OWNED_FEATURE = 'approvals.created_by_owned';
+/** Rev 21: the member that carries tags, on a request body, on `ToolInvocationConfig`, on a rule and on an approval. */
+const TAGS_MEMBER = 'tags';
+/** Rev 21: the format of one tag (`ApprovalTags.items.pattern`). */
+const TAG_FORMAT = /^[a-z0-9][a-z0-9_-]{0,39}$/;
+/** Rev 21: the most tags an approval, a caller input, a policy or a rule carries, and the most values of `tag=`. */
+const TAGS_MAX = 8;
+
+/** Rev 21: the union of `lists`, de-duplicated in first-seen order, the earliest `TAGS_MAX` kept. */
+function mergeTags(...lists: readonly (readonly string[])[]): string[] {
+  return [...new Set(lists.flat())].slice(0, TAGS_MAX);
+}
+
+/**
+ * Rev 21: why `value` is not a valid tags member at `at` (`tags`, `requests[0].tags`, ...), naming the member at fault,
+ * or undefined when it is an array of at most `TAGS_MAX` tags, each in the format.
+ */
+function tagsProblem(value: unknown, at: string): string | undefined {
+  if (!Array.isArray(value)) return `${at} must be an array of tags.`;
+  if (value.length > TAGS_MAX)
+    return `${at} holds ${String(value.length)} tags; at most ${String(TAGS_MAX)} are accepted.`;
+  const bad = value.findIndex((tag) => typeof tag !== 'string' || !TAG_FORMAT.test(tag));
+  return bad < 0
+    ? undefined
+    : `${at}[${String(bad)}] must match ${TAG_FORMAT.source}: a lowercase letter or digit, then up to 39 lowercase letters, digits, _ or -.`;
+}
 
 /**
  * The `tool_invocation` forms the mock enforces (rev 11, `Capabilities.policy_forms`): every mode but the
  * provisional `not_granted`, which it refuses with 422 (see `policyWriteRefused`), every subject type, a target
  * of every tool, and the config members: rev 11's three, `rules` (rev 16) and, where it serves approvals, `approvers`
- * and `exclude` (rev 16) with the `approval_routing` kind (see `policyForms`).
+ * and `exclude` (rev 16) with the `approval_routing` kind, `approvals_needed` (rev 19) and `tags` (rev 21) (see
+ * `policyForms`).
  */
 const POLICY_FORMS = {
   tool_invocation: {
@@ -548,6 +654,7 @@ const POLICY_FORMS = {
       'approvers',
       'exclude',
       'approvals_needed',
+      'tags',
     ],
   },
   approval_routing: { config_members: ['org_admin_break_glass'] },
@@ -607,6 +714,71 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /** Rev 20: `continuations.conflict_approval_id` is served where approvals are, unless `MockOptions.conflictApprovalId` is `false`. */
   const conflictApprovalIdServed = (): boolean =>
     served.has('approvals') && options.conflictApprovalId !== false;
+  /** Rev 21: `approvals.tags` is served where approvals are, unless `MockOptions.tags` is `false`. */
+  const tagsServed = (): boolean => served.has('approvals') && options.tags !== false;
+  /** Rev 21: `approvals.created_by_owned` is served where approvals are, unless `MockOptions.owned` is `false`. */
+  const ownedServed = (): boolean => served.has('approvals') && options.owned !== false;
+  /** Rev 21: the names of an approval are served unless `MockOptions.names` is `false` (a rev 20 deployment omits them). */
+  const namesServed = (): boolean => options.names !== false;
+  /** Rev 21: the user who created each service principal (see `MockOptions.servicePrincipalCreators`). */
+  const servicePrincipalCreators: Readonly<Record<string, string>> =
+    options.servicePrincipalCreators ?? {
+      [OWNED_SERVICE_SUB]: OWNER_SUB,
+      [RETIRED_OWNED_SERVICE_SUB]: OWNER_SUB,
+      [APPROVER_OWNED_SERVICE_SUB]: APPROVER_SUB,
+    };
+  /** Rev 21: the service principals revoked now: those of the option, and those mock control revoked since a reset. */
+  const revokedServicePrincipals = new Set<string>(options.revokedServicePrincipals ?? []);
+  /** Rev 21: the service principals mock control retired: revoked for the rest of the mock's life, a reset included. */
+  const retiredServicePrincipals = new Set<string>();
+  /**
+   * Rev 21: whether `reader` owns `o`: `o` was created by a service principal of `reader`'s organisation that `reader`
+   * created, revoked or not. Only a user owns anything.
+   */
+  const ownsApproval = (o: Obligation, reader: Principal): boolean =>
+    reader.kind === 'user' && o.org === reader.org && ownerSubOf(o) === reader.sub;
+  /** Rev 21: the sub of the user who created the service principal that created `o`, when it has one. */
+  const ownerSubOf = (o: Obligation): string | undefined =>
+    o.creatorKind === 'service' && Object.hasOwn(servicePrincipalCreators, o.creatorSub)
+      ? servicePrincipalCreators[o.creatorSub]
+      : undefined;
+  /**
+   * The subs that count as the requester of `o` for every self-approval rule (the creator bar, `exclude: requester`,
+   * the approver-surface rule and who `waiting_on` names): the creating principal and (rev 21, where
+   * `approvals.created_by_owned` is served) the owner of a creating service principal. The one place the rules read
+   * it, so they cannot drift. The defect `owner_not_requester_for_self_approval` drops the owner.
+   */
+  const requesterSubs = (o: Obligation): readonly string[] => {
+    const owner = ownerSubOf(o);
+    return owner !== undefined && ownedServed() && !broken('owner_not_requester_for_self_approval')
+      ? [o.creatorSub, owner]
+      : [o.creatorSub];
+  };
+  /** Whether `reader` is on the requester side of `o` (see `requesterSubs`). */
+  const isRequesterSide = (reader: Principal, o: Obligation): boolean =>
+    reader.org === o.org && requesterSubs(o).includes(reader.sub);
+  /**
+   * Whether `reader` reads `o` as its creator for `waiting_on`, the arguments rule and `on_deny`: the creating
+   * principal, and (rev 21, where `approvals.created_by_owned` is served) its owner. Never used for `continuation`,
+   * `blocked_on`, withdraw, consume or the Resumption, which stay the creating principal's. The defect
+   * `owner_not_treated_as_creator` drops the owner.
+   */
+  const readsAsCreator = (o: Obligation, reader: Principal): boolean =>
+    (o.org === reader.org && o.creatorSub === reader.sub) ||
+    (ownedServed() && !broken('owner_not_treated_as_creator') && ownsApproval(o, reader));
+  /**
+   * `readsAsCreator` for the arguments rule and `arguments_state`. The defect `owner_not_creator_for_arguments` drops
+   * the owner here only, so it still reads `waiting_on` and `on_deny` as the creator.
+   */
+  const readsArgumentsAsCreator = (o: Obligation, reader: Principal): boolean =>
+    (o.org === reader.org && o.creatorSub === reader.sub) ||
+    (!broken('owner_not_creator_for_arguments') && readsAsCreator(o, reader));
+  /**
+   * Rev 21: a policy's `tags` (and a rule's) are taken where tags are served and the mock composes policies for a
+   * decision (`rulesServed`: hosted, serving `policies`); elsewhere a policy carrying them is refused 422, as a member
+   * `policy_forms` does not list, rather than accepted and never applied.
+   */
+  const policyTagsServed = (): boolean => tagsServed() && rulesServed();
   /** Rev 16: the policy forms the mock advertises: without approvals, no requirement members and no routing kind. */
   const policyForms = (): Obj => {
     const toolInvocation = {
@@ -614,7 +786,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       config_members: POLICY_FORMS.tool_invocation.config_members.filter(
         (member) =>
           (requirementsServed() || !REQUIREMENT_MEMBERS.includes(member)) &&
-          (quorumServed() || member !== QUORUM_MEMBER)
+          (quorumServed() || member !== QUORUM_MEMBER) &&
+          (policyTagsServed() || member !== TAGS_MEMBER)
       ),
       ...(options.restrictPolicyTargets === true ? { targets_all: false } : {}),
     };
@@ -1017,6 +1190,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     );
     if (typeof result === 'string')
       return problem(c, 401, result, `The token was refused: ${result}.`);
+    // Rev 21: a revoked service principal's token is refused, though its approvals stay its owner's.
+    if (
+      result.kind === 'service' &&
+      (revokedServicePrincipals.has(result.sub) || retiredServicePrincipals.has(result.sub))
+    )
+      return problem(c, 401, 'invalid_token', 'The service principal was revoked.');
     if (result.dpopBound && !broken('accept_dpop_as_bearer')) {
       return problem(
         c,
@@ -1335,8 +1514,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   ): 'listed' | 'break_glass' | undefined => {
     if (
       r.exclude.includes('requester') &&
-      reader.org === o.org &&
-      reader.sub === o.creatorSub &&
+      isRequesterSide(reader, o) &&
       !broken('exclude_requester_ignored')
     )
       return undefined;
@@ -1370,14 +1548,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (!('user' in a)) return undefined;
       holders.add(a.user);
     }
-    if (r.exclude.includes('requester')) holders.delete(o.creatorSub);
+    if (r.exclude.includes('requester')) for (const sub of requesterSubs(o)) holders.delete(sub);
     for (const answered of r.approvals) holders.delete(answered.by.id);
     return holders.size < r.needed - r.approvals.length ? holders.size : undefined;
   };
   /**
    * Whether `reader` is a principal the mock would accept as an approver of `o` while it is pending: a
    * user, not its creator unless the token was issued to the approver surface, and not the organisation's
-   * `member`. With `withBreaks` the two defects that let a service principal or the creator resolve apply,
+   * `member` (nor, rev 21, `user_owner`). With `withBreaks` the two defects that let a service principal or the creator resolve apply,
    * as they do for the resolve routes. Rev 16: on an approval with requirements, also eligible for one of them (met
    * or not, so eligibility does not depend on the state); `mayResolveNow` asks for an unmet one.
    */
@@ -1412,10 +1590,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /** The rules of eligibility before rev 16's requirements (see `isEligible`). */
   const baseEligible = (reader: Principal, o: Obligation, withBreaks = false): boolean =>
     (reader.kind !== 'service' || (withBreaks && broken('allow_service_resolve'))) &&
-    (o.creatorSub !== reader.sub ||
+    // The creator bar (rev 21: the owner of a creating service principal included, see `requesterSubs`).
+    (!isRequesterSide(reader, o) ||
       fromApproverSurface(reader) ||
       (withBreaks && broken('allow_creator_self_resolve'))) &&
     reader.sub !== MEMBER &&
+    // Rev 21: the owner of `svc_owned` is, like `member`, a user who is never eligible to approve, so what it reads of
+    // its service principal's approvals it reads as their owner, never as an approver.
+    reader.sub !== OWNER_SUB &&
     // Rev 14: a deployment-applied approval changes the organisation's policies, so only an administrator
     // approves it. The defect lets any user who is eligible for an ordinary approval approve it.
     (!isDeploymentApplied(o.toolRef) ||
@@ -1705,6 +1887,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       policy?: { id: string; version: number };
       /** Rev 16: the requirements that composition gave. */
       requirements?: Requirement[];
+      /** Rev 21: the tags the policies that contributed requirements gave, in order (see `ruledDecision`). */
+      policyTags?: readonly string[];
+      /** Rev 21: the caller's tags, already validated. */
+      callerTags?: readonly string[];
     }
   ):
     | { obligation: Obligation; created: boolean }
@@ -1715,10 +1901,18 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (surface !== undefined) return surface;
     const tooLarge = argumentsTooLarge(c, args.tool, args.arguments);
     if (tooLarge !== undefined) return tooLarge;
-    const identity = identityOf(p.org, args.scope.key, args.tool.tool_ref, args.digest, args.door);
+    const callerTags = args.callerTags ?? [];
+    // Rev 21: tags are never part of the identity. The defect files the call under its caller tags too, so the same
+    // call with other tags opens another approval.
+    const identity =
+      identityOf(p.org, args.scope.key, args.tool.tool_ref, args.digest, args.door) +
+      (broken('tags_in_identity') && callerTags.length > 0
+        ? `|tags:${[...callerTags].sort().join(',')}`
+        : '');
     const existing = args.split === true ? undefined : findOpen(identity);
     // Rev 16: a pending approval that lacks requirements this call sets gains them, unmet. An approved one is
     // joined as it is: it keeps the requirements it was approved under.
+    let changed = false;
     if (existing?.state === 'pending') {
       const lacking = lackingRequirements(existing, args.requirements);
       if (lacking.length > 0) {
@@ -1727,9 +1921,20 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           ...held,
           ...lacking.map((r, i) => ({ ...r, id: `r${String(held.length + i + 1)}` })),
         ];
-        notify(existing);
+        changed = true;
       }
     }
+    // Rev 21: a join adds its caller tags up to the cap, and a refused one (a continuation conflict) adds none. The
+    // defect `tags_merged_on_conflict` adds them before the conflict is found; `tags_dropped_on_join` never adds them.
+    const joinTags = (o: Obligation): boolean => {
+      if (broken('tags_dropped_on_join')) return false;
+      const merged = mergeTags(o.tags, callerTags);
+      if (merged.length === o.tags.length) return false;
+      o.tags = merged;
+      return true;
+    };
+    if (existing !== undefined && broken('tags_merged_on_conflict') && joinTags(existing))
+      changed = true;
     if (existing !== undefined) {
       const had = existing.continuation;
       if (args.continuation !== undefined) {
@@ -1741,6 +1946,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         ) {
           // Rev 20: the conflict is with this stored obligation, which its caller reads: the identity is scoped to
           // the caller's own principal or run, and a principal always reads the approvals it created.
+          if (changed) notify(existing);
           return problem(
             c,
             409,
@@ -1756,6 +1962,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           (existing as Obligation & { explicit?: boolean }).explicit = true;
         }
       }
+      // One `approval.updated` for whatever the join changed: requirements gained, tags added.
+      if (!broken('tags_merged_on_conflict') && joinTags(existing)) changed = true;
+      // The defect `join_event_unchanged` emits `approval.updated` for a join that changed nothing.
+      if (changed || broken('join_event_unchanged')) notify(existing);
       return { obligation: existing, created: false };
     }
     // Nothing open: an identical call a resolver rejected within the window is refused, or reopened
@@ -1809,6 +2019,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       applying: false,
       explicit: args.continuation !== undefined,
       ...(args.requirements === undefined ? {} : { requirements: args.requirements }),
+      // Rev 21: policy tags first, then the caller's, the earliest 8 kept. The defect puts the caller's first.
+      tags: broken('policy_tags_after_caller')
+        ? mergeTags(callerTags, args.policyTags ?? [])
+        : mergeTags(args.policyTags ?? [], callerTags),
     };
     state.obligations.set(o.id, o);
     state.open.set(identity, o.id);
@@ -1872,6 +2086,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const continuation = continuationOf(body);
     const refused = guardContinuation(c, continuation);
     if (refused !== undefined) return refused;
+    const fixtureTags = ruled === undefined ? fixturePolicyTags(c, body, tool) : undefined;
     const opened = openObligation(c, {
       tool,
       digest,
@@ -1892,7 +2107,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         : {
             policy: ruled.policy,
             ...(ruled.requirements === undefined ? {} : { requirements: ruled.requirements }),
+            ...(ruled.tags === undefined ? {} : { policyTags: ruled.tags }),
           }),
+      // Rev 21: a call the fixture decides still carries the tags of the policies that match it.
+      ...(ruled === undefined && fixtureTags !== undefined ? { policyTags: fixtureTags } : {}),
+      // Rev 21: the caller's tags, checked when the request was read (see `bodyTagsRefused`); used only here, on a
+      // step-up, so an allow or a deny stores nothing.
+      callerTags: callerTagsOf(body),
     });
     if (opened instanceof Response) return opened;
     // The rejected-duplicate rule: a deny that names the rejection and opens nothing. The defect answers a
@@ -1940,7 +2161,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   };
 
   app.post('/v1/decisions', async (c) => {
-    const parsed = await validatedBody(c);
+    const parsed = await validatedBody(c, (body) => bodyTagsRefused(c, body));
     if ('response' in parsed) return parsed.response;
     const decision = await decide(c, parsed.body);
     return decision instanceof Response ? decision : ok(c, decision);
@@ -2032,7 +2253,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   };
 
   app.post('/v1/decisions/batch', async (c) => {
-    const parsed = await validatedBody(c);
+    // Rev 21: each element's tags, checked as a single decision's are, naming the element.
+    const parsed = await validatedBody(c, (body) =>
+      Array.isArray(body.requests)
+        ? (body.requests as unknown[])
+            .map((item, i) =>
+              isObj(item) ? bodyTagsRefused(c, item, `requests[${String(i)}].`) : undefined
+            )
+            .find((refusal) => refusal !== undefined)
+        : undefined
+    );
     if ('response' in parsed) return parsed.response;
     const refusal = batchTooLarge(c, (parsed.body.requests as Obj[]).length, limits.decisions);
     if (refusal !== undefined) return refusal;
@@ -2094,7 +2324,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     }
     if (typeof context.arg_digest === 'string') action.arg_digest = context.arg_digest;
     else if (context.arguments !== undefined) action.arguments = context.arguments;
-    const decision = await decide(c, { action });
+    // Rev 21: the caller's tags in `context.noblecloak.tags`, checked as `DecisionRequest.tags` is. The request's
+    // `context` is open, so a deployment without the feature ignores the member and answers as it would without it.
+    const noblecloak = isObj(context.noblecloak) ? context.noblecloak : {};
+    const tagged = tagsServed() && 'tags' in noblecloak ? { tags: noblecloak.tags } : {};
+    const refused = bodyTagsRefused(c, tagged, 'context.noblecloak.');
+    if (refused !== undefined) return refused;
+    const decision = await decide(c, { action, ...tagged });
     if (decision instanceof Response) return decision;
     return c.json({
       decision: decision.decision === 'allow',
@@ -2144,8 +2380,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
 
   /**
    * Whether `reader` is shown the arguments of `o`: only on the single read, only while the tool shows its
-   * arguments to approvers (read now), and only to the approval's creator or a principal eligible to
-   * approve it. Each defect drops one of the conditions.
+   * arguments to approvers (read now), and only to the approval's creator (rev 21: or its owner) or a principal
+   * eligible to approve it. Each defect drops one of the conditions.
    */
   const mayShowArguments = (o: Obligation, reader: Principal, singleRead: boolean): boolean => {
     const tool = toolOfApproval(o);
@@ -2153,7 +2389,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       tool?.show_arguments_to_approvers === true ||
       broken('arguments_without_opt_in') ||
       broken('arguments_kept_when_setting_off');
-    const creator = o.org === reader.org && o.creatorSub === reader.sub;
+    const creator = readsArgumentsAsCreator(o, reader);
     return (
       (singleRead || broken('arguments_beyond_the_single_read')) &&
       optedIn &&
@@ -2165,11 +2401,40 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * A reference to a principal, with the name the mock knows it by. The defect names a principal by its id.
    * (The mock names every principal, so the best-effort case, a name it cannot give, does not arise.)
    */
-  const refOf = (id: string, kind: string): Obj => ({
+  const refOf = (id: string, kind: string, audience?: { reader: Principal; org: string }): Obj => ({
     id,
     kind,
     display_name: broken('display_name_is_the_id') ? id : nameOfSub(id),
+    ...(audience !== undefined && namesServed() && showsEmail(audience, kind)
+      ? { email: `${id}@example.test` }
+      : {}),
   });
+  /**
+   * Rev 21: whether `audience.reader` is shown the email of a named principal of kind `kind`: a user principal of the
+   * approval's organisation (`audience.org`) reading a user. A service, agent or guest reader never is, and a named
+   * service or agent principal never has one. The defect gives it to every reader that is not a user, whoever is
+   * named.
+   */
+  const showsEmail = (audience: { reader: Principal; org: string }, kind: string): boolean =>
+    broken('email_to_non_user_reader')
+      ? audience.reader.kind !== 'user'
+      : audience.reader.kind === 'user' &&
+        audience.reader.org === audience.org &&
+        (kind === 'user' || broken('email_for_named_service_principal'));
+
+  /**
+   * Rev 21: `ref` with the name of the policy it references, for `Approval.policy` and the policies of a requirement
+   * only (a record and the Resumption keep `{id, version}`). The name is that exact version's; a version the mock does
+   * not hold is left bare, and a name equal to the id is never given. The defect names the policy by its id.
+   */
+  const withPolicyName = <T extends { id: string; version: number }>(
+    ref: T
+  ): T & { name?: string } => {
+    if (!namesServed()) return ref;
+    if (broken('policy_name_is_id')) return { ...ref, name: ref.id };
+    const held = (state.policyVersions.get(ref.id) ?? []).find((v) => v.version === ref.version);
+    return held === undefined || held.name === ref.id ? ref : { ...ref, name: held.name };
+  };
 
   const FINAL_STATES: readonly string[] = ['consumed', 'rejected', 'expired', 'withdrawn'];
 
@@ -2184,7 +2449,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (broken('arguments_state_wrong')) return 'shown';
     if (FINAL_STATES.includes(o.state)) {
       // The defect tells a reader who may not decide a final approval `withheld`, where `final` is the answer to every reader.
-      const creator = o.org === reader.org && o.creatorSub === reader.sub;
+      const creator = readsArgumentsAsCreator(o, reader);
       if (broken('final_state_withheld_from_ineligible') && !(creator || isEligible(reader, o)))
         return 'withheld';
       return 'final';
@@ -2192,7 +2457,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const tool = toolOfApproval(o);
     const setOn = tool?.show_arguments_to_approvers === true;
     if (broken('ineligible_reader_learns_tool_setting') && !setOn) return 'not_enabled';
-    const creator = o.org === reader.org && o.creatorSub === reader.sub;
+    // Rev 21: the owner of a service principal's approval is told what its creator is told.
+    const creator = readsArgumentsAsCreator(o, reader);
     if (!(creator || isEligible(reader, o) || broken('arguments_to_ineligible_reader')))
       return 'withheld';
     if (!setOn) return 'not_enabled';
@@ -2206,18 +2472,22 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * (`state.principals`), not of every member of the organisation: that is what the mock knows, and what
    * the specification says the count means is the owner's to settle. Each candidate is judged from its own
    * stored record, never from the reader's attributes. Rev 16: on an approval with requirements, the candidates are
-   * those eligible for an unmet one (`mayResolveNow`). The defects: it gives it to every reader, and (the
-   * second) wrong content: no one waited on; it puts it on list rows and stream events too.
+   * those eligible for an unmet one (`mayResolveNow`). Rev 21: the owner of a service principal's approval reads it
+   * as its creator, in the user-creator shape, while the service principal still reads the count only. The defects:
+   * it gives it to every reader, and (the second) wrong content: no one waited on; it puts it on list rows and stream
+   * events too.
    */
   const waitingOnOf = (o: Obligation, reader: Principal, singleRead: boolean): Obj | undefined => {
-    const creator = o.org === reader.org && o.creatorSub === reader.sub;
+    const creator = readsAsCreator(o, reader);
     if (!singleRead && !broken('waiting_on_on_list_rows')) return undefined;
     if (o.state !== 'pending' || !(creator || broken('waiting_on_visible_to_all')))
       return undefined;
     // Best effort: with the eligibility lookup down the creator's read still succeeds, without the member.
     if (eligibilityLookupDown) return undefined;
+    // The count only for a service-principal creator reading its own; its owner (a user) gets the names too.
+    const countOnly = o.creatorKind === 'service' && !(creator && reader.kind === 'user');
     if (broken('waiting_on_content_wrong'))
-      return o.creatorKind === 'service' ? { count: 0 } : { count: 0, principals: [] };
+      return countOnly ? { count: 0 } : { count: 0, principals: [] };
     const eligible = [...state.principals.values()].filter(
       (x) =>
         x.org === o.org &&
@@ -2236,13 +2506,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           o
         )
     );
-    const listed = eligible.slice(0, 5).map((x) => refOf(String(x.id), 'user'));
+    const audience = { reader, org: o.org };
+    const listed = eligible.slice(0, 5).map((x) => refOf(String(x.id), 'user', audience));
     // The defect names someone who may not decide: the creator, ahead of the eligible.
     if (broken('waiting_on_lists_ineligible') && o.creatorKind !== 'service')
-      listed.unshift(refOf(o.creatorSub, 'user'));
+      listed.unshift(refOf(o.creatorSub, 'user', audience));
     return {
       count: eligible.length + (broken('waiting_on_lists_ineligible') ? 1 : 0),
-      ...(o.creatorKind === 'service' ? {} : { principals: listed.slice(0, 5) }),
+      ...(countOnly ? {} : { principals: listed.slice(0, 5) }),
     };
   };
 
@@ -2271,6 +2542,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     singleRead = false,
     withState = singleRead
   ): Obj => {
+    const audience = { reader, org: o.org };
     const out: Obj = {
       id: o.id,
       state: o.state,
@@ -2286,21 +2558,28 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       outcome_record_id: o.outcomeRecordId ?? null,
       resolution_history: o.history.map((entry) => ({
         ...entry,
-        by: refOf(entry.by.id, entry.by.kind),
+        by: refOf(entry.by.id, entry.by.kind, audience),
       })),
     };
-    if (!broken('requester_missing')) out.requester = refOf(o.creatorSub, o.creatorKind);
+    // Rev 21: the catalog's display name for the tool: the seed tool's `title`, never the reference. A tool with no
+    // title has none; the defect names it by its reference.
+    const title = toolOfApproval(o)?.title;
+    if (namesServed()) {
+      if (title !== undefined && title !== o.toolRef) out.tool_display_name = title;
+      else if (broken('tool_display_name_is_ref')) out.tool_display_name = o.toolRef;
+    }
+    if (!broken('requester_missing')) out.requester = refOf(o.creatorSub, o.creatorKind, audience);
     if (withState) out.arguments_state = argumentsStateOf(o, reader);
     const waiting = waitingOnOf(o, reader, singleRead);
     if (waiting !== undefined) out.waiting_on = waiting;
     if (o.resolution !== undefined) out.resolution = o.resolution;
     const policy = policyOfApproval(o);
-    if (policy !== undefined) out.policy = policy;
-    // The creator's alone, on every representation it reads; the defect gives it to every reader.
-    if (
-      o.onDeny !== undefined &&
-      ((o.org === reader.org && o.creatorSub === reader.sub) || broken('on_deny_visible_to_all'))
-    )
+    if (policy !== undefined) out.policy = withPolicyName(policy);
+    // Rev 21: on every representation to every reader who sees the approval, always an array, where tags are served.
+    if (tagsServed()) out.tags = [...o.tags];
+    // The creator's alone (rev 21: and its owner's), on every representation it reads; the defect gives it to every
+    // reader.
+    if (o.onDeny !== undefined && (readsAsCreator(o, reader) || broken('on_deny_visible_to_all')))
       out.on_deny = o.onDeny;
     // Every reader who sees the approval, on every representation.
     if (o.priorRejections !== undefined) out.prior_rejections = o.priorRejections;
@@ -2350,8 +2629,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         const eligibleCount = eligibleCountOf(o, r);
         return {
           ...r,
-          policies: r.policies.map((policy) => ({ ...policy })),
-          approvals: r.approvals.map((a) => ({ ...a, by: refOf(a.by.id, a.by.kind) })),
+          policies: r.policies.map((policy) => withPolicyName({ ...policy })),
+          approvals: r.approvals.map((a) => ({
+            ...a,
+            by: refOf(a.by.id, a.by.kind, audience),
+          })),
           ...(eligibleCount === undefined ? {} : { eligible_count: eligibleCount }),
         };
       });
@@ -2363,7 +2645,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       };
     if (o.runId !== undefined && o.runKind !== undefined)
       out.run = { id: o.runId, kind: o.runKind };
-    if (o.approver !== undefined) out.approver = refOf(o.approver.id, o.approver.kind);
+    if (o.approver !== undefined) out.approver = refOf(o.approver.id, o.approver.kind, audience);
     // Echoed as it was sent: an approval opened without a continuation has none to echo, though its
     // continuation_kind reads mcp_held.
     if (
@@ -2386,15 +2668,33 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       broken('service_principal_sees_org_approvals'));
 
   /**
-   * The `created_by` query parameter: `me` or nothing. Any other value is 400. The defect ignores the
-   * parameter altogether, its value included.
+   * The `created_by` query parameter, as the filter it sets: `me`, (rev 21, where `approvals.created_by_owned` is
+   * served) `owned`, or nothing. Any other value is 400, and so is `owned` from a principal that is not a user. The
+   * defect `created_by_filter_ignored` ignores the parameter altogether, its value included.
    */
-  const createdByMe = (c: Ctx): boolean | Response => {
+  const createdByFilter = (c: Ctx): ((o: Obligation) => boolean) | undefined | Response => {
     const value = c.req.query('created_by');
-    if (value === undefined || broken('created_by_filter_ignored')) return false;
-    if (value !== 'me')
-      return problem(c, 400, 'invalid_request', 'created_by takes the single value me.');
-    return true;
+    if (value === undefined || broken('created_by_filter_ignored')) return undefined;
+    const p = principalOf(c);
+    if (value === 'me') return (o) => o.creatorSub === p.sub;
+    if (value !== 'owned' || !ownedServed())
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        ownedServed() ? 'created_by takes me or owned.' : 'created_by takes the single value me.'
+      );
+    if (p.kind !== 'user')
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        'created_by=owned is for a user principal: a service or agent principal owns no other principal.'
+      );
+    // Rev 21: the caller's own, and those of the service principals it created. The defect
+    // `owned_ignores_service_principals` keeps only the caller's own, as `me` does.
+    return (o) =>
+      o.creatorSub === p.sub || (!broken('owned_ignores_service_principals') && ownsApproval(o, p));
   };
 
   const APPROVAL_STATES: readonly string[] = [
@@ -2430,6 +2730,66 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return true;
   };
 
+  /**
+   * Rev 21: the refusal of the `tags` member of `body` (a request body, or one element of a batch at `at`), checked
+   * before the schema so that `detail` names the member as the body has it (`tags[2]`). Where the mock does not serve
+   * `approvals.tags` any `tags` member is 400, as the closed schemas of a rev 20 deployment refuse it; where it does,
+   * one that is not an array of at most 8 tags in the format is. Under `skip_request_validation`, like every other
+   * check of a body's shape, nothing is checked.
+   */
+  const bodyTagsRefused = (c: Ctx, body: Obj, at = ''): Response | undefined => {
+    if (!(TAGS_MEMBER in body) || broken('skip_request_validation')) return undefined;
+    if (!tagsServed())
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        `${at}tags: this deployment does not serve approval tags (approvals.tags is not listed).`
+      );
+    const why = tagsProblem(body.tags, `${at}tags`);
+    return why === undefined ? undefined : problem(c, 400, 'invalid_request', why);
+  };
+
+  /** Rev 21: the caller's tags of a body `bodyTagsRefused` has passed; none where the mock does not serve tags. */
+  const callerTagsOf = (body: Obj): readonly string[] =>
+    tagsServed() && Array.isArray(body.tags)
+      ? (body.tags as unknown[]).filter((tag): tag is string => typeof tag === 'string')
+      : [];
+
+  /**
+   * Rev 21: the `tag` query parameter of the list and the stream: undefined when absent, else the tags named (any of
+   * them matches). Where the mock does not serve `approvals.tags` the parameter is 400; where it does, a repeated
+   * parameter, an empty value, a value out of the format (whitespace included) and more than 8 distinct values are.
+   * A value named twice counts once. The defect `tag_filter_ignored` ignores the parameter altogether, its value
+   * included.
+   */
+  const tagFilter = (c: Ctx): ReadonlySet<string> | undefined | Response => {
+    const all = c.req.queries('tag');
+    const raw = all?.[0];
+    if (raw === undefined || broken('tag_filter_ignored')) return undefined;
+    if (!tagsServed())
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        'tag: this deployment does not serve approval tags (approvals.tags is not listed).'
+      );
+    if ((all?.length ?? 0) > 1)
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        'tag is given once, with its values separated by commas (tag=a,b).'
+      );
+    const values = [...new Set(raw.split(','))];
+    const why = tagsProblem(values, 'tag');
+    if (why !== undefined) return problem(c, 400, 'invalid_request', why);
+    return new Set(values);
+  };
+  /** Rev 21: whether `o` carries one of the tags `filter` names; every approval does when there is no filter. */
+  const carriesTag = (o: Obligation, filter: ReadonlySet<string> | undefined): boolean =>
+    filter === undefined || o.tags.some((tag) => filter.has(tag));
+
   /** The approval a write names: its organisation's, whoever the caller is. */
   const find = (c: Ctx, id: string = c.req.param('id') ?? ''): Obligation | undefined => {
     const o = state.obligations.get(id);
@@ -2454,7 +2814,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
             'identity_not_accepted',
             'An approval id is an identity assertion and is not accepted from a body.'
           )
-        : undefined
+        : bodyTagsRefused(c, body)
     );
     if ('response' in parsed) return parsed.response;
     const body = parsed.body;
@@ -2480,6 +2840,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     // Rev 16: the requirements a step-up of the same call would carry, from the policies that match it, so that an
     // approval opened here is routed as one a decision opens. A proposal is no tool a policy governs.
     const ruled = proposed === undefined ? ruledDecision(c, body, tool) : undefined;
+    const policyTags =
+      proposed !== undefined
+        ? undefined
+        : ruled === undefined
+          ? fixturePolicyTags(c, body, tool)
+          : ruled.tags;
     const opened = openObligation(c, {
       tool,
       digest: await digestOf(action),
@@ -2492,6 +2858,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(ruled?.requirements === undefined
         ? {}
         : { policy: ruled.policy, requirements: ruled.requirements }),
+      // Rev 21: the policy tags a step-up of the same call would carry, then the caller's.
+      ...(policyTags === undefined ? {} : { policyTags }),
+      callerTags: callerTagsOf(body),
     });
     if (opened instanceof Response) return opened;
     if ('rejectedDuplicate' in opened)
@@ -2514,25 +2883,30 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
 
   app.get('/v1/approvals/stream', (c) => {
     const p = principalOf(c);
-    const mine = createdByMe(c);
-    if (mine instanceof Response) return mine;
+    const createdBy = createdByFilter(c);
+    if (createdBy instanceof Response) return createdBy;
     // The defect: the parameter is ignored altogether, its value included, and the organisation's events
     // are delivered regardless.
     const asApprover = broken('stream_approver_filter_ignored') ? false : approverMe(c);
     if (asApprover instanceof Response) return asApprover;
     const states = stateSet(c);
     if (states instanceof Response) return states;
+    const tagged = tagFilter(c);
+    if (tagged instanceof Response) return tagged;
     // The filter is eligibility, which does not depend on the state: the event that resolves an approval
-    // the caller may resolve still arrives.
+    // the caller may resolve still arrives. Rev 21: and the tags the approval carries when the event is sent.
     const wants = (o: Obligation): boolean =>
-      (!asApprover || isEligible(p, o)) && (states === undefined || states.includes(o.state));
+      (!asApprover || isEligible(p, o)) &&
+      (states === undefined || states.includes(o.state)) &&
+      carriesTag(o, tagged);
     const encoder = new TextEncoder();
     let cleanup = (): void => undefined;
     const body = new ReadableStream<Uint8Array>({
       start(controller) {
         controller.enqueue(encoder.encode(': connected\n\n'));
         const listener = (o: Obligation): void => {
-          if (!seesApproval(p, o) || (mine && o.creatorSub !== p.sub) || !wants(o)) return;
+          if (!seesApproval(p, o) || (createdBy !== undefined && !createdBy(o)) || !wants(o))
+            return;
           // The defect: a stream event gives on_deny to every subscriber (the reads still keep it to the creator).
           // Rev 11: blocked_on is never on a stream event.
           const seen = without(view(o, p), 'blocked_on');
@@ -2561,17 +2935,21 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   app.get('/v1/approvals', (c) => {
     const p = principalOf(c);
     const q = c.req.query();
-    const mine = createdByMe(c);
-    if (mine instanceof Response) return mine;
+    const createdBy = createdByFilter(c);
+    if (createdBy instanceof Response) return createdBy;
     const states = stateSet(c);
     if (states instanceof Response) return states;
     const order = c.req.query('order') ?? 'created_at';
     if (order !== 'created_at' && order !== 'resolved_at')
       return problem(c, 400, 'invalid_request', 'order is created_at or resolved_at.');
+    const tagged = tagFilter(c);
+    if (tagged instanceof Response) return tagged;
     let rows = [...state.obligations.values()].filter((o) => seesApproval(p, o));
     rows.forEach(expireIfDue);
-    if (mine) rows = rows.filter((o) => o.creatorSub === p.sub);
+    if (createdBy !== undefined) rows = rows.filter(createdBy);
     if (states !== undefined) rows = rows.filter((o) => states.includes(o.state));
+    // Rev 21: any of the tags named, ANDed with every other parameter.
+    rows = rows.filter((o) => carriesTag(o, tagged));
     if (q.scope !== undefined) rows = rows.filter((o) => o.scopeId === q.scope);
     // Eligibility to resolve does not depend on the state (the document says so), so a resolved approval stays listed.
     const asApprover = approverMe(c);
@@ -2584,9 +2962,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       rows = rows.filter((o) => o.resolvedAt !== undefined);
       rows.sort((a, b) => (b.resolvedAt?.getTime() ?? 0) - (a.resolvedAt?.getTime() ?? 0));
     } else rows.sort((a, b) => b.createdAt.getTime() - a.createdAt.getTime());
+    // Rev 21: the defect `tags_absent_on_row` leaves `tags` off a row of the list (the reads still carry it).
     return paged(
       c,
-      rows.map((o) => view(o, p, false, !broken('list_arguments_state_missing')))
+      rows.map((o) => {
+        const row = view(o, p, false, !broken('list_arguments_state_missing'));
+        return broken('tags_absent_on_row') ? without(row, TAGS_MEMBER) : row;
+      })
     );
   });
 
@@ -2735,7 +3117,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         : (o.approver ?? { id: 'unknown', kind: 'user' }),
       resolved_at: (o.resolvedAt ?? state.now()).toISOString(),
       expires_at: o.expiresAt.toISOString(),
-      ...(policyOfApproval(o) === undefined ? {} : { policy: policyOfApproval(o) }),
+      // The defect `name_on_resumption` names the policy, as an approval does.
+      ...(policyOfApproval(o) === undefined
+        ? {}
+        : {
+            policy: broken('name_on_resumption')
+              ? withPolicyName(policyOfApproval(o) as { id: string; version: number })
+              : policyOfApproval(o),
+          }),
       continuation: echoedContinuation(o),
     };
     const wantsToken = broken('external_tool_no_resume_token')
@@ -3169,8 +3558,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         : { id: p.sub, kind: p.kind },
       tool_ref: String(input.tool_ref),
       // Absent stays absent. The defect writes `null` for a record appended without a policy.
+      // Rev 21: a record keeps `{id, version}`; a `name` in the body is dropped on store. The defect `policy_name_on_record`
+      // keeps the body's policy as sent, and names it when the body did not.
       ...(isObj(input.policy)
-        ? { policy: input.policy as NonNullable<RecordRow['policy']> }
+        ? {
+            policy: broken('policy_name_on_record')
+              ? withPolicyName(input.policy as { id: string; version: number })
+              : { id: String(input.policy.id), version: Number(input.policy.version) },
+          }
         : broken('null_policy_on_default')
           ? { policy: null }
           : {}),
@@ -3493,7 +3888,25 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           'this deployment does not count the approvals of a requirement.',
           `${at}config.rules`
         );
-    } else {
+    }
+    // Rev 21: a policy's tags (and a rule's) where the mock does not take them, as a member `policy_forms` does not list.
+    if (!policyTagsServed()) {
+      if (config[TAGS_MEMBER] !== undefined)
+        return unsupportedForm(
+          c,
+          `${at}config.${TAGS_MEMBER}`,
+          'this deployment does not tag approvals from a policy.'
+        );
+      const ruleWithTags = rules.findIndex((rule) => rule[TAGS_MEMBER] !== undefined);
+      if (ruleWithTags >= 0)
+        return unsupportedForm(
+          c,
+          `${at}config.rules[${String(ruleWithTags)}].${TAGS_MEMBER}`,
+          'this deployment does not tag approvals from a policy.',
+          `${at}config.rules`
+        );
+    }
+    if (quorumServed()) {
       // Rev 19: a count no list of named users can meet is refused when it is written; any other list only when an
       // approval opens (as `eligible_count`), since roles and conditions change who is on it.
       // A rule's count without approvers of its own is never used (the count goes with the approvers), so it has no
@@ -4116,7 +4529,75 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     ...(walk.missing_facts === undefined ? {} : { missing_facts: [...walk.missing_facts] }),
   });
   /** Rev 16: the members of a `tool_invocation` config that make its policy rule-bearing. */
-  const RULE_BEARING: readonly string[] = ['rules', 'approvers', 'exclude', QUORUM_MEMBER];
+  const RULE_BEARING: readonly string[] = [
+    'rules',
+    'approvers',
+    'exclude',
+    QUORUM_MEMBER,
+    // `tags` is not here (rev 21): a policy's tags never change who may resolve, so a policy that carries only tags
+    // leaves the decision to the fixture (see `fixturePolicyTags`, which still lands them on the approval).
+  ];
+
+  /** The published `tool_invocation` policies of the caller's organisation that cover `tool` for a subject the caller holds. */
+  const matchedPolicies = (
+    c: Ctx,
+    body: Obj,
+    tool: ToolRow
+  ): { id: string; version: PolicyVersion }[] => {
+    const p = principalOf(c);
+    const holder = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
+    const matched: { id: string; version: PolicyVersion }[] = [];
+    for (const row of state.policies.values()) {
+      if (row.org !== p.org) continue;
+      const version = inForce(String(row.id));
+      if (version?.kind !== 'tool_invocation' || !targetsCover(version.targets, tool.tool_ref))
+        continue;
+      if (version.subjects.some((subject) => holder(subject)))
+        matched.push({ id: String(row.id), version });
+    }
+    return matched;
+  };
+
+  /**
+   * Rev 21: the policy tags of a call the fixture decides (no matched policy is rule-bearing), where policy tags are
+   * served: the `tags` of each matched published policy's config, in order. Only the tags are read, so a policy that
+   * carries tags alone leaves the decision, the requirements and who may resolve as they would be without them. The
+   * defect `policy_tags_change_eligibility` is `ruledDecision` treating such a policy as rule-bearing.
+   */
+  const fixturePolicyTags = (c: Ctx, body: Obj, tool: ToolRow): string[] | undefined => {
+    if (!policyTagsServed()) return undefined;
+    const tags = matchedPolicies(c, body, tool).flatMap((m) =>
+      Array.isArray(m.version.config.tags)
+        ? m.version.config.tags.filter((tag): tag is string => typeof tag === 'string')
+        : []
+    );
+    return tags.length === 0 ? undefined : tags;
+  };
+
+  /**
+   * Rev 21: the policy tags of an approval, in the order the document defines: walk `requirements` in order, within
+   * each its `policies` in order, and for each policy take its config's `tags`, then those of its rule that decided
+   * (when one did). `contributing` supplies each policy's config and walk. Merged (de-duplicated, the earliest 8 kept)
+   * with the caller's tags in `openObligation`. The defect `policy_tags_unordered` walks the requirements backwards.
+   */
+  const policyTagsOf = (
+    requirements: readonly Requirement[],
+    contributing: readonly { id: string; version: PolicyVersion; walk: WalkResult }[]
+  ): string[] => {
+    const own = (value: unknown): string[] =>
+      Array.isArray(value) ? value.filter((tag): tag is string => typeof tag === 'string') : [];
+    const walked = broken('policy_tags_unordered') ? [...requirements].reverse() : requirements;
+    return walked.flatMap((requirement) =>
+      requirement.policies.flatMap((ref) => {
+        const entry = contributing.find((e) => e.id === ref.id);
+        if (entry === undefined) return [];
+        const config = entry.version.config;
+        const rules = Array.isArray(config.rules) ? (config.rules as Obj[]) : [];
+        const rule = entry.walk.rule === undefined ? undefined : rules[entry.walk.rule.index];
+        return [...own(config.tags), ...own(rule?.tags)];
+      })
+    );
+  };
 
   /**
    * Rev 16: the requirements of an approval opened by `contributing` (the policies whose result asked, each once):
@@ -4172,7 +4653,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * bindings; none for a digest) and the results compose tightest-wins: the first policy of the tightest result
    * names the decision. A composed ask (`ask`, `escalate`) carries a requirement per policy that asked, where
    * `approvals.requirements` is served, and the facts that stopped the walk of a policy that asked
-   * (`Decision.missing_facts`), when any did.
+   * (`Decision.missing_facts`), when any did. Rev 19 adds `approvals_needed` and rev 21 `tags` to the members that make
+   * a policy rule-bearing (`RULE_BEARING`); a composed ask carries the tags of the policies that asked, where policy
+   * tags are served.
    */
   const ruledDecision = (
     c: Ctx,
@@ -4184,22 +4667,17 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         policy: { id: string; version: number };
         requirements?: Requirement[];
         missing_facts?: string[];
+        /** Rev 21: the tags of the policies that asked (see `policyTagsOf`), where policy tags are served. */
+        tags?: string[];
       }
     | undefined => {
     if (!rulesServed()) return undefined;
-    const p = principalOf(c);
     const action = isObj(body.action) ? body.action : {};
-    const holder = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
-    const matched: { id: string; version: PolicyVersion }[] = [];
-    for (const row of state.policies.values()) {
-      if (row.org !== p.org) continue;
-      const version = inForce(String(row.id));
-      if (version?.kind !== 'tool_invocation' || !targetsCover(version.targets, tool.tool_ref))
-        continue;
-      if (version.subjects.some((subject) => holder(subject)))
-        matched.push({ id: String(row.id), version });
-    }
-    if (!matched.some((m) => RULE_BEARING.some((member) => m.version.config[member] !== undefined)))
+    const matched = matchedPolicies(c, body, tool);
+    const ruleBearing = broken('policy_tags_change_eligibility')
+      ? [...RULE_BEARING, TAGS_MEMBER]
+      : RULE_BEARING;
+    if (!matched.some((m) => ruleBearing.some((member) => m.version.config[member] !== undefined)))
       return undefined;
     const facts = readFacts(isObj(action.arguments) ? action.arguments : undefined, tool.facts);
     const evaluated = matched.map((m) => ({ ...m, walk: evaluatePolicy(m.version.config, facts) }));
@@ -4211,12 +4689,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const asks = mode === 'ask' || mode === 'escalate';
     // A stopped walk asks, so only a composed ask can have contributing walks that missed a fact.
     const missing = [...new Set(contributing.flatMap((e) => e.walk.missing_facts ?? []))];
+    const requirements =
+      asks && requirementsServed() ? requirementsOf(contributing, facts) : undefined;
     return {
       mode,
       policy: { id: deciding.id, version: deciding.version.version },
       ...(missing.length > 0 ? { missing_facts: missing } : {}),
-      ...(asks && requirementsServed()
-        ? { requirements: requirementsOf(contributing, facts) }
+      ...(requirements === undefined ? {} : { requirements }),
+      // Policy tags are served only where requirements are (`policyTagsServed` implies `requirementsServed`).
+      ...(requirements !== undefined && policyTagsServed()
+        ? { tags: policyTagsOf(requirements, contributing) }
         : {}),
     };
   };
@@ -5497,6 +5979,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       t as unknown as Obj,
       'mode',
       'org',
+      'title',
       'default_policy',
       'policy_id',
       'dispatched_under_other_identity',
@@ -5935,6 +6418,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(quorumServed() ? [APPROVAL_QUORUM_FEATURE] : []),
       // Rev 20: and a continuation conflict that names the open approval, wherever it serves approvals.
       ...(conflictApprovalIdServed() ? [CONFLICT_APPROVAL_ID_FEATURE] : []),
+      // Rev 21: and approval tags, wherever it serves approvals.
+      ...(tagsServed() ? [APPROVAL_TAGS_FEATURE] : []),
+      // Rev 21: and created_by=owned with owner visibility, wherever it serves approvals.
+      ...(ownedServed() ? [CREATED_BY_OWNED_FEATURE] : []),
     ];
     return ok(c, {
       deployment: config.deployment,
@@ -6088,6 +6575,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         scope: `${USER_RESOLVE_SCOPE} ${roleScope(POLICY_ADMIN_ROLE)}`,
       }),
       approver_token_without_resolve_scope: await mint('user_approver', { scope: '' }),
+      // Rev 21: the owner and the service principal it created (the default `servicePrincipalCreators`).
+      service_owner: await mint(OWNER_SUB),
+      owned_service: await mint(OWNED_SERVICE_SUB, { kind: 'service' }),
+      retired_owned_service: await mint(RETIRED_OWNED_SERVICE_SUB, { kind: 'service' }),
+      approver_owned_service: await mint(APPROVER_OWNED_SERVICE_SUB, { kind: 'service' }),
     };
   };
   if (options.control === true) {
@@ -6159,6 +6651,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     // `eligibility_lookup_down` (boolean) says the deployment cannot determine who is eligible: `waiting_on`
     // is then left out of the creator's read, which still succeeds. `consent` ({ authorization_url, deny? })
     // completes an authorization as following it to the consent page does, and answers where it returns.
+    // `revoke_service_principal` (rev 21; a sub) revokes a service principal until the next reset, and
+    // `retire_service_principal` (rev 21; a sub) for the rest of the mock's life.
     app.post('/__mock/control', async (c) => {
       let body: unknown;
       try {
@@ -6176,6 +6670,33 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         delete limits.resolutions;
         Object.assign(limits, initialLimits);
         maxBodyBytes = options.maxBodyBytes;
+        // Rev 21: back to the service principals the option revoked.
+        revokedServicePrincipals.clear();
+        for (const sub of options.revokedServicePrincipals ?? []) revokedServicePrincipals.add(sub);
+      }
+      // Rev 21: `revoke_service_principal` (a sub) revokes a service principal until the next reset: its token is
+      // refused 401, and its approvals stay its owner's.
+      if (body.revoke_service_principal !== undefined) {
+        if (typeof body.revoke_service_principal !== 'string')
+          return problem(
+            c,
+            400,
+            'invalid_request',
+            'revoke_service_principal takes the sub of a service principal.'
+          );
+        revokedServicePrincipals.add(body.revoke_service_principal);
+      }
+      // Rev 21: `retire_service_principal` (a sub) revokes a service principal for the rest of the mock's life: a
+      // reset does not bring it back. A mock run retires the one behind its `revoked_owned_approval_id` fixture.
+      if (body.retire_service_principal !== undefined) {
+        if (typeof body.retire_service_principal !== 'string')
+          return problem(
+            c,
+            400,
+            'invalid_request',
+            'retire_service_principal takes the sub of a service principal.'
+          );
+        retiredServicePrincipals.add(body.retire_service_principal);
       }
       if (isObj(body.limits)) {
         const {

@@ -1,3 +1,4 @@
+export { FeatureNotServedError } from './feature-not-served.js';
 export { createClient } from './client.js';
 export type { ClientOptions, DpopRequest, ModuleApiClient } from './client.js';
 export { DigestError, MAX_NESTING_DEPTH, argDigest, jcs, sha256Hex } from './digest.js';

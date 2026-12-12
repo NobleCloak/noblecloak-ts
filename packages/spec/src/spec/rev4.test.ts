@@ -58,10 +58,10 @@ describe('approval visibility', () => {
     expect(JSON.stringify(doc)).not.toMatch(/byte[- ]identical|byte for byte/i);
   });
 
-  it('adds created_by, with the single value me, to the list and the stream', () => {
+  it('adds created_by, with the value me (rev 21 adds owned), to the list and the stream', () => {
     const created = obj(parameters.CreatedBy, 'CreatedBy');
     expect(created).toMatchObject({ name: 'created_by', in: 'query' });
-    expect((created.schema as JsonObject).enum).toEqual(['me']);
+    expect((created.schema as JsonObject).enum).toEqual(['me', 'owned']);
     for (const [path, method] of [
       ['/v1/approvals', 'get'],
       ['/v1/approvals/stream', 'get'],

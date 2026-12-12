@@ -169,6 +169,8 @@ export type Alias =
   | 'dpop_bound'
   | 'no_org'
   | 'no_scope'
+  | 'service_owner'
+  | 'owned_service'
   | 'none';
 
 /** One predicate over the JSON body of a response. `path` is dotted: `data.approval.id`, `data.items.0`. */
@@ -176,6 +178,11 @@ export interface Predicate {
   readonly path: string;
   readonly equals?: unknown;
   readonly not_equals?: unknown;
+  /**
+   * Rev 21: the value at `path` is absent, or is this JSON value. For an optional member that a deployment which
+   * predates it omits, and that must be exactly this one where it is present (a policy's name).
+   */
+  readonly equals_when_present?: unknown;
   /** The value at `path` is the same JSON value as this one: equal canonical forms (RFC 8785), so member order does not matter. */
   readonly equals_canonical?: unknown;
   readonly exists?: boolean;
@@ -410,6 +417,11 @@ export interface ControlStep {
     /** Rev 12: marks a webhook `disabled`, as 72 hours of failed deliveries would. */
     readonly disable_webhook?: string;
     /**
+     * Rev 21: revokes the service principal with this id until the scenario ends: its token is refused, and its
+     * approvals stay its owner's. Only the mock offers it: a scenario that uses it is skipped elsewhere.
+     */
+    readonly revoke_service_principal?: string;
+    /**
      * Rev 12: answers the deliveries the mock has queued for a webhook, oldest first, each signed. The engine checks
      * each against `WebhookDelivery`. The mock never sends them anywhere. `url` is the URL the deployment returned as
      * `data.url` when the webhook was registered: a run given `Target.webhookSink` reads that sink path instead of
@@ -565,6 +577,8 @@ export const OPTIONAL_FIXTURES = [
   'admin_role',
   'connection_server_url',
   'oauth_return_to',
+  'revoked_owned_approval_id',
+  'approver_owned_approval_id',
 ] as const;
 export type OptionalFixture = (typeof OPTIONAL_FIXTURES)[number];
 
@@ -623,6 +637,19 @@ export interface Target {
      * on an origin it admits for browser modules. Without it the authorize scenarios are skipped as unconfigured.
      */
     readonly oauth_return_to?: string;
+    /**
+     * Rev 21 (`nc-conform --revoked-owned-approval-id`): the id of a pending approval opened by a service principal
+     * that the `service_owner` user created and the operator has since revoked. Bound as
+     * `${revoked_owned_approval_id}`; without it the scenario that lists it is skipped as unconfigured.
+     */
+    readonly revoked_owned_approval_id?: string;
+    /**
+     * Rev 21 (`nc-conform --approver-owned-approval-id`): the id of a pending approval opened by a service principal
+     * that the `approver` user created, of a tool the approver could otherwise approve. Bound as
+     * `${approver_owned_approval_id}`; without it the scenario that shows the owner counts as the requester is
+     * skipped as unconfigured.
+     */
+    readonly approver_owned_approval_id?: string;
   };
   /**
    * The deployment implements no `on_deny` on its policies (`nc-conform --no-on-deny`). The scenario that expects

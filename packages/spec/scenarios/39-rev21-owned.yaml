@@ -1,0 +1,379 @@
+# Contract revision 21: owned approvals (`created_by=owned` and owner visibility, under the feature
+# approvals.created_by_owned; see Who is named on an approval). `service_owner` is a user of the organisation who is
+# never eligible to approve (as `member` is), and `owned_service` a service principal that user created, so
+# `service_owner` is its owner; `other_service` is a service
+# principal `service_owner` did not create. Each scenario registers its own organisation-owned tool, so that its
+# identities meet no other scenario's, and reads a list for the ids it saved rather than for its length, since an
+# owner's earlier approvals may be on it.
+- id: rev21-owned-lists-own-and-owned-service-approvals
+  title: created_by=owned lists the caller's own approvals and those of the service principal it created, and not another service principal's
+  tags: [both]
+  needs: [service_owner, owned_service, other_service]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the owner opens one itself
+      as: service_owner
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21o:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { own_id: data.id }
+    - name: the service principal it created opens one
+      as: owned_service
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21o:${uniq}', arguments: { n: 2 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { owned_id: data.id }
+    - name: a service principal it did not create opens one
+      as: other_service
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21o:${uniq}', arguments: { n: 3 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { other_id: data.id }
+    - name: owned lists its own and its service principal's, and not the other's
+      as: service_owner
+      request: { method: GET, path: '/v1/approvals?created_by=owned' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_where: { key: id, equals: '${own_id}' } }
+          - { path: data, contains_where: { key: id, equals: '${owned_id}' } }
+          - { path: data, lacks_where: { key: id, equals: '${other_id}' } }
+    - name: me stays the caller's own
+      as: service_owner
+      request: { method: GET, path: '/v1/approvals?created_by=me' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_where: { key: id, equals: '${own_id}' } }
+          - { path: data, lacks_where: { key: id, equals: '${owned_id}' } }
+- id: rev21-owned-includes-revoked-service-principals
+  title: The owner of a revoked service principal still lists its open approvals with created_by=owned
+  tags: [both]
+  needs: [service_owner, owned_service]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21p:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the service principal opens one
+      as: owned_service
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21p:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { owned_id: data.id }
+    - name: its id, from the approval it opened
+      as: owned_service
+      request: { method: GET, path: '/v1/approvals/${owned_id}' }
+      expect: { status: 200 }
+      save: { owned_principal: data.requester.id }
+    - name: the service principal is revoked
+      control: { revoke_service_principal: '${owned_principal}' }
+    - name: its token is refused now
+      as: owned_service
+      request: { method: GET, path: /v1/approvals }
+      expect: { status: 401 }
+    - name: its owner still lists its pending approval
+      as: service_owner
+      request: { method: GET, path: '/v1/approvals?created_by=owned&state=pending' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_where: { key: id, equals: '${owned_id}' } }
+- id: rev21-owned-includes-a-revoked-principals-approval
+  title: The owner lists, with created_by=owned, the pending approval of a service principal it created that the operator has revoked
+  tags: [both]
+  needs: [service_owner]
+  fixtures: [revoked_owned_approval_id]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  steps:
+    - name: the revoked principal's pending approval is on the owner's owned list
+      as: service_owner
+      request: { method: GET, path: '/v1/approvals?created_by=owned&state=pending' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_where: { key: id, equals: '${revoked_owned_approval_id}' } }
+- id: rev21-owned-refused-for-a-service-principal
+  title: created_by=owned is a user principal's to ask; a service principal gets 400 invalid_request on the list and on the stream
+  tags: [both, negative]
+  needs: [owned_service]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  steps:
+    - name: a service principal that has an owner
+      as: owned_service
+      request: { method: GET, path: '/v1/approvals?created_by=owned' }
+      expect: { status: 400, problem: invalid_request }
+    - name: and on the stream
+      as: owned_service
+      request: { method: GET, path: '/v1/approvals/stream?created_by=owned' }
+      expect: { status: 400, problem: invalid_request }
+    - name: and a service principal that has none
+      as: creator
+      request: { method: GET, path: '/v1/approvals?created_by=owned' }
+      expect: { status: 400, problem: invalid_request }
+- id: rev21-owner-reads-as-creator-but-not-continuation
+  title: The owner of a service principal reads its approval as the creator (waiting_on with names, the arguments, on_deny) but never its continuation, and another user reads none of them
+  tags: [both]
+  needs: [service_owner, owned_service, member, approver]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  serves_on_deny: true
+  fixtures: [on_deny_tool_ref]
+  steps:
+    - name: the service principal asks for a tool whose matching policy is ask and states on_deny
+      as: owned_service
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: '${on_deny_tool_ref}', arguments: { q: 'r21q-${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { od_id: data.approval.id }
+    - name: an approver reads it, so the deployment knows of someone eligible
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${od_id}' }
+      expect: { status: 200 }
+    - name: the owner reads waiting_on in the user-creator shape, and on_deny, and no continuation
+      as: service_owner
+      request: { method: GET, path: '/v1/approvals/${od_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.waiting_on.count, exists: true }
+          - { path: data.waiting_on.principals, exists: true }
+          - { path: data.waiting_on.principals.5, exists: false }
+          - { path: data.on_deny, in: [resume, halt] }
+          - { path: data.continuation_kind, equals: langgraph }
+          - { path: data.continuation, exists: false }
+    - name: the service principal reads the count only, on_deny and its continuation
+      as: owned_service
+      request: { method: GET, path: '/v1/approvals/${od_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.waiting_on.count, exists: true }
+          - { path: data.waiting_on.principals, exists: false }
+          - { path: data.on_deny, in: [resume, halt] }
+          - { path: data.continuation.kind, equals: langgraph }
+    - name: another user reads none of the creator's members
+      as: member
+      request: { method: GET, path: '/v1/approvals/${od_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.waiting_on, exists: false }
+          - { path: data.on_deny, exists: false }
+          - { path: data.continuation, exists: false }
+    # The arguments: the owner is shown them as the creator is. `service_owner` is a user who is never eligible to
+    # approve (as `member` is), so this step holds only through ownership.
+    - name: a tool that shows its arguments to approvers
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21q:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          show_arguments_to_approvers: true
+      expect: { status: 201 }
+    - name: the service principal opens an approval of it with arguments
+      as: owned_service
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21q:${uniq}', arguments: { amount: 7 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { args_id: data.id }
+    - name: the owner reads the arguments
+      as: service_owner
+      request: { method: GET, path: '/v1/approvals/${args_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals: { amount: 7 } }
+          - { path: data.arguments_state, equals: shown }
+          - { path: data.continuation, exists: false }
+    - name: another user does not
+      as: member
+      request: { method: GET, path: '/v1/approvals/${args_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, exists: false }
+          - { path: data.arguments_state, equals: withheld }
+- id: rev21-owner-cannot-approve-their-service-principals-approval
+  title: The owner of a service principal counts as its requester, so it cannot approve that principal's approval (403 not_eligible, as the creator) and is not among the principals its waiting_on names
+  tags: [both, negative]
+  needs: [approver]
+  fixtures: [approver_owned_approval_id]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21s:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the approver opens an approval of its own, to learn its id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21s:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { own_id: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${own_id}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the approver, owner of the principal that opened the fixture approval, reads it as its creator and is not waited on
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_owned_approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+          - { path: data.waiting_on.count, exists: true }
+          - { path: data.waiting_on.principals, lacks_where: { key: id, equals: '${approver_id}' } }
+      save: { digest: data.action_digest }
+    - name: its approve is refused as the creator's would be
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approver_owned_approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: the approver's own approval is withdrawn
+      as: approver
+      request: { method: POST, path: '/v1/approvals/${own_id}/withdraw' }
+      expect: { status: 200 }
+- id: rev21-owned-stream-matches-list
+  title: The stream with created_by=owned delivers the events of the caller's own approvals and those of the service principal it created, as the list gives them, and not another's
+  tags: [both]
+  needs: [service_owner, owned_service, other_service]
+  requires: approvals
+  features: [approvals.created_by_owned]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r21r:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: service_owner
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21r:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { own_id: data.id }
+    - as: owned_service
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21r:${uniq}', arguments: { n: 2 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { owned_id: data.id }
+    - as: other_service
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r21r:${uniq}', arguments: { n: 3 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { other_id: data.id }
+    - name: each creator withdraws its own while the owner's stream is open
+      stream_events:
+        as: service_owner
+        path: '/v1/approvals/stream?created_by=owned'
+        during:
+          - as: other_service
+            request: { method: POST, path: '/v1/approvals/${other_id}/withdraw' }
+            expect: { status: 200 }
+          - as: service_owner
+            request: { method: POST, path: '/v1/approvals/${own_id}/withdraw' }
+            expect: { status: 200 }
+          - as: owned_service
+            request: { method: POST, path: '/v1/approvals/${owned_id}/withdraw' }
+            expect: { status: 200 }
+        expect:
+          delivers:
+            - id: '${own_id}'
+              body:
+                - { path: state, equals: withdrawn }
+            - id: '${owned_id}'
+              body:
+                - { path: state, equals: withdrawn }
+          lacks: ['${other_id}']
+    - name: the list gives the same two, and not the other
+      as: service_owner
+      request: { method: GET, path: '/v1/approvals?created_by=owned&state=withdrawn' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_where: { key: id, equals: '${own_id}' } }
+          - { path: data, contains_where: { key: id, equals: '${owned_id}' } }
+          - { path: data, lacks_where: { key: id, equals: '${other_id}' } }

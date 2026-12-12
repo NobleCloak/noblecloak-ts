@@ -49,6 +49,8 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
       'other-service-token': { type: 'string' },
       'approver-surface-token': { type: 'string' },
       'approver-token-without-resolve-scope': { type: 'string' },
+      'service-owner-token': { type: 'string' },
+      'owned-service-token': { type: 'string' },
       face: { type: 'string' },
       deployment: { type: 'string', default: 'hosted' },
       'proxied-tool': { type: 'string', default: 'mcp:tracker:create_issue' },
@@ -63,6 +65,8 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
       'admin-role': { type: 'string' },
       'connection-server-url': { type: 'string' },
       'oauth-return-to': { type: 'string' },
+      'revoked-owned-approval-id': { type: 'string' },
+      'approver-owned-approval-id': { type: 'string' },
       'no-on-deny': { type: 'boolean', default: false },
       'clock-control': { type: 'string' },
       'mock-control': { type: 'string' },
@@ -118,6 +122,11 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
     tokens.approver_surface_token = values['approver-surface-token'];
   if (values['approver-token-without-resolve-scope'] !== undefined)
     tokens.approver_token_without_resolve_scope = values['approver-token-without-resolve-scope'];
+  // Rev 21: a user, and a service principal that user created (its owner reads its approvals as their creator).
+  if (values['service-owner-token'] !== undefined)
+    tokens.service_owner = values['service-owner-token'];
+  if (values['owned-service-token'] !== undefined)
+    tokens.owned_service = values['owned-service-token'];
 
   // The document is the contract a server is held to: an undeclared field fails unless the caller says otherwise.
   const rejectUndeclared = values['reject-undeclared'] || !values['allow-undeclared'];
@@ -157,6 +166,12 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
         ...(values['oauth-return-to'] === undefined
           ? {}
           : { oauth_return_to: values['oauth-return-to'] }),
+        ...(values['revoked-owned-approval-id'] === undefined
+          ? {}
+          : { revoked_owned_approval_id: values['revoked-owned-approval-id'] }),
+        ...(values['approver-owned-approval-id'] === undefined
+          ? {}
+          : { approver_owned_approval_id: values['approver-owned-approval-id'] }),
       },
       ...(values['no-on-deny'] ? { noOnDeny: true as const } : {}),
       ...(rejectUndeclared ? { rejectUndeclared: true } : {}),

@@ -340,6 +340,8 @@ export const MATRIX: readonly Flip[] = [
       'negative-batch-above-100-is-invalid-request',
       'rev17-unknown-continuation-kind-is-refused',
       'rev17-claude-agent-sdk-is-pull-only',
+      // Rev 21: a body's tags out of the format are accepted.
+      'rev21-invalid-tags-are-refused',
     ],
   },
   { flip: 'withdraw_by_anyone', deployment: 'hosted', fails: ['terminal-withdraw-requester-only'] },
@@ -400,13 +402,20 @@ export const MATRIX: readonly Flip[] = [
       'continuation-withheld-from-other-readers',
       'continuation-withheld-from-another-user-of-the-organisation',
       'continuation-on-the-stream-is-the-creators-alone',
+      // Rev 21: the owner of a service principal reads its approval's continuation too.
+      'rev21-owner-reads-as-creator-but-not-continuation',
     ],
   },
   {
     // `created_by` is ignored altogether: no filter, and any value is accepted.
     flip: 'created_by_filter_ignored',
     deployment: 'hosted',
-    fails: ['approvals-created-by-me', 'negative-created-by-takes-only-me'],
+    fails: [
+      'approvals-created-by-me',
+      'negative-created-by-takes-only-me',
+      // Rev 21: a service principal's created_by=owned is not refused.
+      'rev21-owned-refused-for-a-service-principal',
+    ],
   },
   {
     // A service principal gets the organisation's view of approvals, not its own.
@@ -1417,6 +1426,134 @@ export const MATRIX: readonly Flip[] = [
     flip: 'batch_conflict_not_prescanned',
     deployment: 'hosted',
     fails: ['rev20-in-batch-conflict-names-no-approval'],
+  },
+  {
+    // Rev 21: a join adds none of its caller tags.
+    flip: 'tags_dropped_on_join',
+    deployment: 'hosted',
+    fails: ['rev21-join-adds-caller-tags-once'],
+  },
+  {
+    // Rev 21: the tag parameter is ignored, its value included, so the list answers every approval and a malformed
+    // filter is not refused.
+    flip: 'tag_filter_ignored',
+    deployment: 'hosted',
+    fails: [
+      'rev21-tag-filter-any-of-and-with-state',
+      'rev21-tag-filter-no-match-is-empty',
+      'rev21-invalid-tags-are-refused',
+    ],
+  },
+  {
+    // Rev 21: the caller's tags are merged before the policy's, so over the cap a policy tag is dropped.
+    flip: 'policy_tags_after_caller',
+    deployment: 'hosted',
+    fails: [
+      'rev21-policy-and-rule-tags-merge-before-caller',
+      'rev21-join-over-cap-keeps-policy-tags',
+    ],
+  },
+  {
+    // Rev 21: a row of the list carries no tags (the single read and the stream still do).
+    flip: 'tags_absent_on_row',
+    deployment: 'hosted',
+    fails: ['rev21-caller-tags-on-every-representation'],
+  },
+  {
+    // Rev 21: a call refused for a continuation conflict has its tags merged first.
+    flip: 'tags_merged_on_conflict',
+    deployment: 'hosted',
+    fails: ['rev21-conflict-merges-no-tags'],
+  },
+  {
+    // Rev 21: the caller's tags are part of the identity, so the same call with other tags opens another approval.
+    flip: 'tags_in_identity',
+    deployment: 'hosted',
+    fails: ['rev21-tags-are-not-identity'],
+  },
+  {
+    flip: 'policy_tags_unordered',
+    deployment: 'hosted',
+    fails: ['rev21-two-policies-merge-in-requirement-order'],
+  },
+  {
+    // Rev 21: a policy that carries only tags is composed as a rule-bearing one, so its approval asks for the
+    // administrators alone and the approver who resolves the same policy without tags is refused.
+    flip: 'policy_tags_change_eligibility',
+    deployment: 'hosted',
+    fails: ['rev21-policy-tags-never-change-who-may-resolve'],
+  },
+  {
+    flip: 'join_event_unchanged',
+    deployment: 'hosted',
+    fails: ['rev21-join-adds-caller-tags-once'],
+  },
+  {
+    // Rev 21: created_by=owned keeps only the caller's own approvals, as me does, on the list and the stream.
+    flip: 'owned_ignores_service_principals',
+    deployment: 'hosted',
+    fails: [
+      'rev21-owned-lists-own-and-owned-service-approvals',
+      'rev21-owned-includes-revoked-service-principals',
+      'rev21-owned-includes-a-revoked-principals-approval',
+      'rev21-owned-stream-matches-list',
+    ],
+  },
+  {
+    // Rev 21: the owner of a service principal reads its approvals as any other reader does.
+    flip: 'owner_not_treated_as_creator',
+    deployment: 'hosted',
+    fails: ['rev21-owner-reads-as-creator-but-not-continuation'],
+  },
+  {
+    // Rev 21: the owner reads waiting_on and on_deny as the creator, but not the arguments.
+    flip: 'owner_not_creator_for_arguments',
+    deployment: 'hosted',
+    fails: ['rev21-owner-reads-as-creator-but-not-continuation'],
+  },
+  {
+    // Rev 21: the owner is not counted as the requester, so it approves its own service principal's approval and
+    // waiting_on names it.
+    flip: 'owner_not_requester_for_self_approval',
+    deployment: 'hosted',
+    fails: ['rev21-owner-cannot-approve-their-service-principals-approval'],
+  },
+  {
+    // Rev 21: an email goes to every reader that is not a user, so a service reader is shown the user it names and the
+    // service principal named as requester has one.
+    flip: 'email_to_non_user_reader',
+    deployment: 'hosted',
+    fails: ['rev21-email-only-to-same-org-user-readers', 'rev21-service-principal-never-has-email'],
+  },
+  {
+    // Rev 21: the policy is named by its id.
+    flip: 'policy_name_is_id',
+    deployment: 'hosted',
+    fails: ['rev21-policy-ref-carries-its-name'],
+  },
+  {
+    // Rev 21: a tool the catalog has no display name for is named by its reference.
+    flip: 'tool_display_name_is_ref',
+    deployment: 'hosted',
+    fails: ['rev21-tool-display-name-from-the-catalog'],
+  },
+  {
+    // Rev 21: an email goes to a user reader of the organisation for a named service principal too.
+    flip: 'email_for_named_service_principal',
+    deployment: 'hosted',
+    fails: ['rev21-service-principal-never-has-email'],
+  },
+  {
+    // Rev 21: the signed Resumption names its policy.
+    flip: 'name_on_resumption',
+    deployment: 'hosted',
+    fails: ['rev21-resumption-and-record-keep-bare-policy-refs'],
+  },
+  {
+    // Rev 21: a record keeps the name its body carried (and is named where it carried none).
+    flip: 'policy_name_on_record',
+    deployment: 'hosted',
+    fails: ['rev21-resumption-and-record-keep-bare-policy-refs'],
   },
 ];
 
