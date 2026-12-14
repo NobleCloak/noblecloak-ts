@@ -52,7 +52,7 @@
     "@rocksolidknowledge/authzen-client": "1.0.0",
     "ajv": "8.20.0",
     "ajv-formats": "3.0.1",
-    "hono": "4.13.23",
+    "hono": "5.0.1",
     "yaml": "2.9.1"
   },
   "devDependencies": {
