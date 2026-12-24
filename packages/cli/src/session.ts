@@ -27,6 +27,8 @@ export interface SignInTarget {
   readonly resource: string;
   readonly scope: string | undefined;
   readonly requiredScope: string | undefined;
+  /** What the refusal for a missing `requiredScope` says it means. Default: the admin API is not enabled. */
+  readonly unofferedMeans?: string;
 }
 
 /** The sign-in of the `sp` commands: the admin API's audience and its `service_principals:manage` scope. */
@@ -36,6 +38,17 @@ export const adminTarget = (config: Config): SignInTarget => ({
   requiredScope: ADMIN_SCOPE,
 });
 
+/** The scope that opens the edge-issuer routes on the admin API. */
+export const EDGE_ISSUER_SCOPE = 'edge_issuers:manage';
+
+/** The sign-in of the `edge-issuer` commands: the admin API's audience, asking for that scope only. */
+export const edgeIssuerTarget = (config: Config): SignInTarget => ({
+  resource: config.adminAudience,
+  scope: EDGE_ISSUER_SCOPE,
+  requiredScope: EDGE_ISSUER_SCOPE,
+  unofferedMeans: 'it does not support noblecloak edge-issuer',
+});
+
 /**
  * Reads the authorization server metadata and checks that it names the configured issuer and offers what
  * the sign-in needs.
@@ -43,8 +56,9 @@ export const adminTarget = (config: Config): SignInTarget => ({
 async function discover(
   config: Pick<Config, 'authUrl'>,
   io: Io,
-  requiredScope: string | undefined
+  target: Pick<SignInTarget, 'requiredScope' | 'unofferedMeans'>
 ): Promise<Endpoints> {
+  const { requiredScope, unofferedMeans = 'its admin API is not enabled' } = target;
   const url = `${config.authUrl}/.well-known/oauth-authorization-server`;
   let response: Response;
   // Built outside the try: a fault here is not a network failure.
@@ -89,7 +103,7 @@ async function discover(
   if (requiredScope !== undefined && Array.isArray(scopes) && !scopes.includes(requiredScope)) {
     throw new CliError(
       EXIT.failed,
-      `The deployment does not offer the ${requiredScope} scope: its admin API is not enabled.`
+      `The deployment does not offer the ${requiredScope} scope: ${unofferedMeans}.`
     );
   }
   assertSecureUrl(authorization, 'The authorization endpoint');
@@ -116,10 +130,10 @@ function replyPage(res: ServerResponse, status: number, html: string): void {
 }
 
 /**
- * How the listener answers the browser. `page`: a NobleCloak page served from the loopback (the `sp` and
- * `starter` sign-in). `redirect`: the loopback never renders HTML. A good callback is held open until the
- * caller calls `release`, which redirects the tab to a hosted page (or answers plain text when there is no
- * page to go to); an error from the authorization server redirects at once to `errorLocation(code)`.
+ * How the listener answers the browser. `page`: a NobleCloak page served from the loopback (the `sp`,
+ * `edge-issuer` and `starter` sign-in). `redirect`: the loopback never renders HTML. A good callback is held
+ * open until the caller calls `release`, which redirects the tab to a hosted page (or answers plain text when
+ * there is no page to go to); an error from the authorization server redirects at once to `errorLocation(code)`.
  */
 type CallbackMode =
   | { readonly kind: 'page' }
@@ -418,7 +432,7 @@ async function interactiveSignIn(
   target: SignInTarget,
   open: boolean
 ): Promise<Session> {
-  const endpoints = await discover(config, io, target.requiredScope);
+  const endpoints = await discover(config, io, target);
   const verifier = base64url(randomBytes(48));
   const challenge = base64url(createHash('sha256').update(verifier).digest());
   const state = base64url(randomBytes(24));
@@ -578,7 +592,7 @@ export async function signInHeld(
   target: SignInTarget,
   options: LoginSignInOptions
 ): Promise<HeldSignIn> {
-  const endpoints = await discover(config, io, target.requiredScope);
+  const endpoints = await discover(config, io, target);
   const verifier = base64url(randomBytes(48));
   const challenge = base64url(createHash('sha256').update(verifier).digest());
   const state = base64url(randomBytes(24));
@@ -669,7 +683,7 @@ export async function refreshLogin(
   refreshToken: string,
   resource: string
 ): Promise<RefreshOutcome> {
-  const endpoints = await discover(config, io, undefined);
+  const endpoints = await discover(config, io, { requiredScope: undefined });
   let response: Response;
   const signal = requestSignal(io);
   try {
@@ -730,7 +744,7 @@ export async function endLogin(
 ): Promise<boolean> {
   let endpoints: Endpoints;
   try {
-    endpoints = await discover(config, io, undefined);
+    endpoints = await discover(config, io, { requiredScope: undefined });
   } catch {
     io.stderr('warning: could not reach the server to end the sign-in there.\n');
     return false;

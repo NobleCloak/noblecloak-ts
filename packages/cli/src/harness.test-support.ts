@@ -28,7 +28,7 @@ export interface HarnessOptions {
   printedUrlOnly?: boolean;
   openUrlThrows?: boolean;
   /**
-   * Make every service-principal route unreachable (the sign-in still works): the request goes to a closed
+   * Make every admin API route unreachable (the sign-in still works): the request goes to a closed
    * loopback port, so fetch fails the way it does in production when the connection is refused.
    */
   apiUnreachable?: boolean;

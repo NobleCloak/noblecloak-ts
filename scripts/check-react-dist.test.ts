@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   checkDeclarations,
@@ -176,6 +176,9 @@ function goodBuild(): void {
   write('README.md', '# R');
   installTheme();
 }
+
+// One checkDist run starts esbuild once per probe: seconds on a busy machine, past vitest's 5 s default.
+vi.setConfig({ testTimeout: 30_000 });
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'check-react-dist-'));
