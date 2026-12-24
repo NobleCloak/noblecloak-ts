@@ -26,6 +26,7 @@ import { pointer, quote, show } from '../pointer.js';
 import type { PolicySubject, PolicyWrite, ReportEntry, ToolInvocationConfig } from '../types.js';
 import {
   APPROVAL_MODES,
+  approvalViewProblems,
   approvalsNeededProblems,
   approversProblems,
   excludeProblems,
@@ -84,6 +85,7 @@ const KNOWN_NOBLECLOAK = new Set<string>([
   ANNOTATION.exclude,
   ANNOTATION.approvalsNeeded,
   ANNOTATION.tags,
+  ANNOTATION.approvalView,
   ANNOTATION.rules,
   ANNOTATION.encoding,
   ANNOTATION.baseline,
@@ -290,10 +292,8 @@ function readMode(
     const outcomeIs = `the tightest outcome of @noblecloak_mode and @noblecloak_rules is ${outcome}`;
     const approval = APPROVAL_MODES.includes(outcome);
     if (effect === 'permit') {
-      if (advice === undefined)
-        return outcome === 'always_allow'
-          ? { mode, outcome }
-          : conflict(`the body permits the call and ${outcomeIs}`);
+      // A policy with rules can always ask, so its outcome is never `always_allow`, which a bare permit says.
+      if (advice === undefined) return conflict(`the body permits the call and ${outcomeIs}`);
       if (!approval)
         return conflict(
           `@advice escalate is on a statement whose ${outcomeIs.replace(/^the /, '')}`
@@ -303,7 +303,6 @@ function readMode(
       return { mode, outcome, encoding: 'advice' };
     }
     if (advice !== undefined) return conflict('@advice is on a forbid, where no engine reads it');
-    if (outcome === 'always_allow') return conflict(`the body forbids the call and ${outcomeIs}`);
     return approval ? { mode, outcome, encoding: 'fail_closed' } : { mode, outcome };
   }
   if (effect === 'permit') {
@@ -502,6 +501,13 @@ export function decodeStatement(
     (value) => tagsProblems(value, ''),
     problems
   ) as ToolInvocationConfig['tags'];
+  const approvalView = readMember(
+    annotations.get(ANNOTATION.approvalView),
+    at(ANNOTATION.approvalView),
+    '@noblecloak_approval_view',
+    (value) => approvalViewProblems(value, ''),
+    problems
+  ) as ToolInvocationConfig['approval_view'];
   const onDenyText = annotations.get(ANNOTATION.onDeny);
   const onDeny = onDenyText === 'resume' || onDenyText === 'halt' ? onDenyText : undefined;
   if (onDenyText !== undefined && onDeny === undefined)
@@ -585,6 +591,7 @@ export function decodeStatement(
     ...(exclude === undefined ? {} : { exclude }),
     ...(approvalsNeeded === undefined ? {} : { approvals_needed: approvalsNeeded }),
     ...(tags === undefined ? {} : { tags }),
+    ...(approvalView === undefined ? {} : { approval_view: approvalView }),
   };
   const name = annotations.get(ANNOTATION.name);
   const description = annotations.get(ANNOTATION.description);

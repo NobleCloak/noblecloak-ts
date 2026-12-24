@@ -67,6 +67,7 @@ export const DEFAULT_LABELS = {
   rowNoBatchReadable: 'Open this request to read its call before approving.',
   rowNoBatchWithheld: 'Open this request to decide it.',
   rowNoBatchUnknown: 'Open this request to read it before approving.',
+  rowNoBatchUnmatched: 'Requester not matched to a member. Open this request before approving.',
   batchApproveSelected: 'Approve selected ({count})',
   batchPrompt:
     'Approve {count} requests as listed, without opening them? Each is approved only if it is still the one you see here.',
@@ -177,6 +178,22 @@ export const DEFAULT_LABELS = {
 
   // The call
   callFullHeading: 'The full call, as returned for this request',
+  callViewHeading: 'The call, as this request is allowed to show it',
+  viewMasked: 'Masked fields',
+  viewWithheld: '{count} fields withheld',
+  viewWithheldOne: '1 field withheld',
+  viewOthersWithheld: 'Fields the policy does not name are withheld.',
+  viewOthersRedacted: 'Fields the policy does not name show as [redacted].',
+  viewByOpener:
+    'The system that opened this request hid these values before this service received them.',
+  viewUnreadable:
+    'Some values of this call may be hidden or masked, and the details of what was hidden could not be read.',
+  requesterUnmatched:
+    'This requester could not be matched to a member. Check that you are not approving your own request.',
+  proposalViewsHeading: 'What approvers will see',
+  proposalViewShowsMore: 'Approvers of {tool} calls will see more of their arguments than today.',
+  proposalViewShowsNoMore:
+    'Changes what approvers of {tool} calls see, and shows nothing more than today.',
   callFullToggle: 'Show the full call',
   callDigestOnlyLoaded:
     'The arguments of this call are not shown to you. You are approving the call identified by this digest.',

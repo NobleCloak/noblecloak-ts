@@ -288,6 +288,83 @@ info:
     an approval is treated as its creator for this rule and for `arguments_state` (see Who is named on an
     approval).
 
+    **Argument views (rev 22, the feature `approvals.argument_views`).** A policy may say, field by field,
+    what its approvals show of the arguments: `ToolInvocationConfig.approval_view`. A field is shown,
+    masked or withheld. The deployment applies the view before it answers. No response, delivery or event
+    ever carries a withheld value, or the original of a masked one, whoever reads it, so a client never
+    filters. `Approval.arguments` is then the arguments after the view, and `Approval.arguments_view` says
+    what was hidden. Who may read `arguments`, on which operation and in which states does not change; the
+    tool's `show_arguments_to_approvers` is no longer a condition of it.
+    *Composition.* The policies that contributed a requirement to the step-up each give a view, and the
+    tightest level wins for each field: `withhold`, then `mask`, then `show`; and `withhold`, `redact`,
+    `show` for `default`. A field entry that hides, and another view's `default` that covers the same field,
+    compose the same way, `redact` counting as a mask. Two different masks on one field withhold it. A policy with
+    no view gives `default: show` when the tool's `show_arguments_to_approvers` is on, else
+    `default: withhold`. When no contributing policy has a view there is no view, and the setting alone
+    decides, as in rev 21.
+    *When it is taken.* The view is the one in force when the approval was opened. A later change to a
+    policy or to the tool never shows more of an open approval; turning `show_arguments_to_approvers` off
+    still clears the arguments of an approval that has no view. A joined approval takes the tighter of
+    its view and the call's. Where one of the two has a view, a policy's or an opener's, the other without
+    one counts as the tool's setting, as when views compose, so neither order of the calls shows more.
+    *What always hides.* A field the tool's input schema marks `writeOnly: true` or `format: password` is
+    withheld whatever a policy says. Where no path can name such a field (it is declared under
+    `additionalProperties`, `patternProperties` or another keyword for members or elements the schema
+    does not name, or deeper in a recursive schema), the value that encloses it is withheld; at the root
+    that is every argument. A reference the deployment cannot follow
+    is treated as declaring such a field. A field whose name a path cannot write is withheld with the
+    nearest enclosing value one can, which for a top-level member is every argument. Where every
+    argument is withheld this way, `withheld` lists nothing for it and `arguments_view.default` is
+    `withhold`, whatever the views say, so that a reader is told something is hidden.
+    A mask that cannot be applied (the pattern does not match, the value
+    is not of a kind the mask takes) gives `[redacted]`, never the value. A value of another kind than a
+    masked or withheld path goes through (anything but an object where the path has `.key`, anything but an
+    array where it has `[N]` or `[*]`) is hidden whole, since the part the view hides cannot be found in
+    it; `null` holds nothing and is not.
+    *The digest.* The digest of the arguments as sent covers the hidden fields, so whoever reads it beside
+    the shown fields could find a short hidden value by trying them all. On an approval whose view hides
+    anything, `Approval.action_digest` is therefore, for every reader but its creator (and the owner, where
+    `approvals.created_by_owned` is listed), a stand-in: in the same format, computed with a key the
+    deployment keeps, the same on every read of that approval, and different from that of any other
+    approval. `expected_action_digest` is compared with the value the caller would be given on a read, and
+    nothing else: anyone but the creator who sends the digest of the arguments gets the same 409
+    `approval_conflict` as for a wrong value, so that resolving is no way to test a guess. An approval the
+    opener masked follows the same rule, whatever digest the opener chose. The digest of the arguments is
+    given only to the caller that opened the approval (its decision, its reads, the Resumption and the
+    consume result) and in a delivery to an endpoint the organisation registered. A record carries none.
+    *Facts.* A fact bound to a withheld field is never shown with its value; one bound to a masked field is
+    shown masked.
+
+    **A view the opener applies (rev 22, the feature `approvals.opener_view`).** A caller that evaluates
+    policy itself and may not send the arguments, such as a proxy inside a customer's network, opens the
+    approval with `action.arg_digest` and an `opener` (`OpenerStatement`) on `POST /v1/decisions`, on an
+    element of its batch or on `POST /v1/approvals`. `opener.view` is the arguments after the opener
+    applied the view, and approvers read it as `Approval.arguments` with `arguments_view.applied_by`
+    `opener`. The deployment stores what it was sent and cannot check it against the call. `arg_digest`
+    is then opaque: the deployment compares it for equality and never recomputes it, so the opener may use
+    a keyed digest in the same format. It should: a plain digest of a short value can be guessed.
+    *Policy.* Without the arguments the deployment has no facts, and a rule that needs one cannot be
+    evaluated. `opener.evaluated` names the policies whose result asked, each with the rule that decided
+    (`rule`), or the rule that stopped the walk because a condition of it could not be evaluated
+    (`stopped_at`). The requirements of those policies are taken from what it names: evaluated as if that
+    rule had matched, or for `stopped_at` as `ToolInvocationConfig` says of a walk that stopped there, with
+    that rule's own `approvers` and count when it asks and has them, else the organisation's administrators
+    and a count of 1, and never the policy's `approvers`. The deployment is not told which facts the opener
+    lacked, so `missing_facts` does not name them. The deployment still evaluates every policy that matches
+    the call: a `deny` it can reach without a fact denies, and a policy that asks and is not named
+    contributes its own requirement. A call with `opener` is never answered `allow`. An approver entry with
+    a `when` is in force only where `evaluated` says so (`approvers`), since one taken as holding would let
+    more people approve. A version named that is not the policy's published one is 409 `policy_changed`,
+    whose `policy_id` names the policy; nothing is opened, and the opener refreshes its policy and decides
+    again. A policy named twice, one that does not exist, is not a `tool_invocation` policy or does not
+    match the call, a `rule` the version lacks or whose `then` does not ask, a `stopped_at` the version
+    lacks, a `stopped_at` beside `rule`, and neither of the two for a policy whose `mode` is `always_allow`
+    (which then cannot have asked), is 400 `invalid_request` with `member`. Neither of the two for a policy
+    whose `mode` is `deny` or `not_granted` says that its mode decided: the call is denied.
+    *Who.* The deployment's own rule says which callers may send `opener`; any other is 403 `forbidden`.
+    `opener` beside `action.arguments` is 400 `invalid_request`. A deployment that does not list the
+    feature refuses the member with 400 `invalid_request`, as its closed schemas do.
+
     **Who registers tools.** A deployment may allow only some principals to register or change tools, for
     example only an organisation's administrators. Any other principal is answered 403 `forbidden`,
     whatever the body. An **administrator** is a user whom the deployment recognises as an administrator
@@ -512,6 +589,9 @@ info:
     policy_conflict:
       status: 409
       title: Another published policy already governs one of this policy's (tool, subject) pairs; policy_id names it
+    policy_changed:
+      status: 409
+      title: A policy the opener evaluated is no longer published at the version it named (rev 22); policy_id names it
     principal_bound:
       status: 409
       title: The service principal is already bound to another agent (rev 13); agent_id names that agent
@@ -4171,18 +4251,21 @@ components:
         correlation of the stored continuation), because the identity is scoped to the principal, or to the run `actor.run_id` selects, never to a session, so the
         approval may have been opened by another session of the same principal. The server never reads the correlation.
         A deployment that does not list the feature never sets the member, and the conflict is a refusal, as before rev 20.
+        Rev 22: or a policy named in `opener.evaluated` is no longer published at that version (`policy_changed`, with `policy_id`), which refuses a batch whole.
       x-noblecloak-problem-types:
         - continuation_conflict
+        - policy_changed
       content:
         application/problem+json:
           schema:
             $ref: "#/components/schemas/Problem"
     ConflictCreateApproval:
       description: |
-        The open obligation already has a different continuation (`continuation_conflict`; rev 20, with `approval_id` under the feature `continuations.conflict_approval_id`, as for `ConflictContinuation`), or an identical call was rejected within the window of the duplicate-requests policy (`rejected_duplicate`, with `rejected_approval_id`).
+        The open obligation already has a different continuation (`continuation_conflict`; rev 20, with `approval_id` under the feature `continuations.conflict_approval_id`, as for `ConflictContinuation`), or an identical call was rejected within the window of the duplicate-requests policy (`rejected_duplicate`, with `rejected_approval_id`), or (rev 22) a policy named in `opener.evaluated` is no longer published at that version (`policy_changed`, with `policy_id`).
       x-noblecloak-problem-types:
         - continuation_conflict
         - rejected_duplicate
+        - policy_changed
       content:
         application/problem+json:
           schema:
@@ -4430,7 +4513,7 @@ components:
           type: string
           minLength: 1
           description: |
-            Only on `policy_conflict`: the published policy that already governs one of the (tool, subject) pairs of the policy being published.
+            On `policy_conflict`: the published policy that already governs one of the (tool, subject) pairs of the policy being published. Rev 22, on `policy_changed`: the policy whose published version is not the one the opener named.
         rejected_approval_id:
           type: string
           minLength: 1
@@ -4456,7 +4539,7 @@ components:
           minLength: 1
           pattern: ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\])*$
           description: |
-            Only on `unsupported_policy_form` (rev 13) and on `proposal_refused` (rev 14, where it is present when the refusal has a part of the body to name), and (rev 16) on an `invalid_request` that refuses a fact binding or a condition, for example `facts.amount.path` or `config.rules[0].when[1].fact`: the member of the request body the deployment cannot enforce, as a dotted and bracketed path into the body as sent, for example `subjects[0].type`, `config.mode`, `subject`, on `POST /v1/policies/simulate` `policies[2].subjects[0].type`, or on `proposal_refused` `action.arguments.policies[1].policy.targets.tools[0]`. Keys are the member names as sent; an index is a decimal integer; the first segment is a top-level member of the request body. `detail` stays human prose. A client reads `member`, and falls back to `detail` when a rev 12 deployment omits it.
+            Only on `unsupported_policy_form` (rev 13) and on `proposal_refused` (rev 14, where it is present when the refusal has a part of the body to name), and (rev 16) on an `invalid_request` that refuses a fact binding, a condition or (rev 22) an argument view or an `opener`, for example `facts.amount.path`, `config.rules[0].when[1].fact` or `config.approval_view.fields[0].path`: the member of the request body the deployment cannot enforce, as a dotted and bracketed path into the body as sent, for example `subjects[0].type`, `config.mode`, `subject`, on `POST /v1/policies/simulate` `policies[2].subjects[0].type`, or on `proposal_refused` `action.arguments.policies[1].policy.targets.tools[0]`. Keys are the member names as sent; an index is a decimal integer; the first segment is a top-level member of the request body. `detail` stays human prose. A client reads `member`, and falls back to `detail` when a rev 12 deployment omits it.
         code:
           type: string
           pattern: ^[a-z][a-z0-9_]{0,63}$
@@ -4781,6 +4864,10 @@ components:
           $ref: "#/components/schemas/ApprovalTags"
           description: |
             Rev 21, on a deployment that lists `approvals.tags`: the caller's tags for the approval a `step_up` opens or joins, merged after the policy tags. Used only when the result is `step_up`: an `allow` or a `deny` stores nothing. Not part of the call identity or the digest. A deployment that does not list the feature answers the member 400 `invalid_request` (see Approval tags).
+        opener:
+          $ref: "#/components/schemas/OpenerStatement"
+          description: |
+            Rev 22, on a deployment that lists `approvals.opener_view`, and only beside `action.arg_digest`: what a caller that evaluated policy itself and keeps the arguments says about the call (see A view the opener applies). A deployment that does not list the feature answers the member 400 `invalid_request`.
     DecisionBatchRequest:
       type: object
       required:
@@ -4904,6 +4991,239 @@ components:
           $ref: "#/components/schemas/ApprovalTags"
           description: |
             Rev 21, on a deployment that lists `approvals.tags`: the caller's tags for the approval this opens or joins, merged after the policy tags. Not part of the call identity or the digest. A deployment that does not list the feature answers the member 400 `invalid_request` (see Approval tags).
+        opener:
+          $ref: "#/components/schemas/OpenerStatement"
+          description: |
+            Rev 22, on a deployment that lists `approvals.opener_view`, and only beside `action.arg_digest`: what a caller that evaluated policy itself and keeps the arguments says about the call (see A view the opener applies). A deployment that does not list the feature answers the member 400 `invalid_request`.
+    OpenerStatement:
+      type: object
+      description: |
+        Rev 22: what the opener of an approval says about a call whose arguments it keeps to itself. The deployment records it as the opener's statement (see A view the opener applies).
+      required:
+        - view
+        - evaluated
+      additionalProperties: false
+      properties:
+        view:
+          type: object
+          required:
+            - arguments
+            - default
+            - withheld
+            - masked
+          additionalProperties: false
+          properties:
+            arguments:
+              type: object
+              additionalProperties: true
+              description: |
+                The arguments after the view: shown values, masked values as strings, withheld fields absent. Bounded as `limits.approval_arguments_max_bytes` says.
+            default:
+              $ref: "#/components/schemas/ArgumentViewDefault"
+            withheld:
+              $ref: "#/components/schemas/WithheldFields"
+              maxItems: 256
+            masked:
+              $ref: "#/components/schemas/MaskedFields"
+              maxItems: 256
+        evaluated:
+          type: array
+          maxItems: 64
+          description: |
+            The policies whose result asked, at the versions evaluated. Empty when no policy asked and the opener's default did.
+          items:
+            type: object
+            required:
+              - policy
+            additionalProperties: false
+            properties:
+              policy:
+                $ref: "#/components/schemas/PolicyRef"
+              rule:
+                type: integer
+                minimum: 0
+                maximum: 31
+                description: |
+                  The index, in the policy's `rules`, of the rule that decided. Absent when no rule matched and `mode` decided, and when a condition that could not be evaluated stopped the walk, which `stopped_at` says.
+              stopped_at:
+                type: integer
+                minimum: 0
+                maximum: 31
+                description: |
+                  The index, in the policy's `rules`, of the rule a condition of which could not be evaluated, so that it stopped the walk and the policy asked (see `ToolInvocationConfig`). An opener always sends it when that happened: without it and without `rule` the policy is taken to have asked by its `mode`. Never beside `rule`.
+              approvers:
+                type: array
+                maxItems: 32
+                uniqueItems: true
+                items:
+                  type: integer
+                  minimum: 0
+                  maximum: 31
+                description: |
+                  The indexes of the approver entries in force, in the list that applies: the `approvers` of the rule `rule` names when it has them, else the policy's; with `stopped_at`, that rule's when its `then` is `ask` and it has them, else an empty list, never the policy's. Absent: the entries that carry no `when`. None in force: the organisation's administrators, as for `ApprovalRequirement.approvers`.
+    ArgumentViewDefault:
+      type: string
+      enum:
+        - withhold
+        - redact
+        - show
+      description: |
+        Rev 22: what happens to a field no entry covers. `withhold`: it is absent. `redact`: each top-level member of the arguments keeps its name and has the value `[redacted]`; nothing below the top level is named, since a nested name can itself be data. `show`: its value is shown.
+    ArgumentPath:
+      type: string
+      maxLength: 512
+      pattern: ^(\.[A-Za-z_][A-Za-z0-9_-]*|\[[0-9]+\]|\[\*\])+$
+      description: |
+        Rev 22: a field of the arguments, in the syntax of `FactBinding.path`, where `[*]` is every element of an array. It covers everything below it; the longest path that covers a value decides within one view.
+    ArgumentMaskName:
+      type: string
+      x-noblecloak-known-values:
+        - card_last4
+        - ssn_redact
+        - last4
+        - email_domain
+        - phone_last2
+        - redact
+        - pii_text
+      description: |
+        Rev 22: a mask the deployment has built in; `Capabilities.argument_views.masks` lists those it has. `card_last4` and `last4` keep the last four digits or characters, `ssn_redact` hides all of a social security number and keeps its shape, `email_domain` keeps the domain, `phone_last2` the last two digits, `redact` gives `[redacted]`. `pii_text` replaces card numbers, social security numbers, email addresses and phone numbers found in free text; it is a filter and not a guarantee. A card number that stands beside other digits, such as its security code or expiry date, is hidden whole and not to its last four.
+    ArgumentMask:
+      description: |
+        Rev 22: how a masked field is shown: a built-in mask, or a pattern.
+      oneOf:
+        - type: object
+          required:
+            - builtin
+          additionalProperties: false
+          properties:
+            builtin:
+              $ref: "#/components/schemas/ArgumentMaskName"
+        - type: object
+          required:
+            - pattern
+            - replace
+          additionalProperties: false
+          properties:
+            pattern:
+              type: string
+              minLength: 1
+              maxLength: 256
+              description: |
+                An RE2 regular expression, matched against the string form of the value. One that is not valid RE2 is 400 `invalid_request`.
+            replace:
+              type: string
+              maxLength: 256
+              description: |
+                What replaces each match, literal text and `$1` to `$9`, each a group the pattern has. Every non-overlapping match is replaced, from left to right; text outside the matches is shown as it is.
+    ApprovalView:
+      type: object
+      description: |
+        Rev 22: what the approvals of a policy show of the arguments, field by field (see Argument views). A write that names a mask the deployment lacks, a path twice, or a field the tool's input schema marks secret at a level other than `withhold` is 400 `invalid_request` with `member`.
+      additionalProperties: false
+      properties:
+        default:
+          $ref: "#/components/schemas/ArgumentViewDefault"
+          description: |
+            Absent means `withhold`.
+        fields:
+          type: array
+          maxItems: 64
+          items:
+            type: object
+            required:
+              - path
+              - level
+            additionalProperties: false
+            properties:
+              path:
+                $ref: "#/components/schemas/ArgumentPath"
+              level:
+                type: string
+                enum:
+                  - show
+                  - mask
+                  - withhold
+              mask:
+                $ref: "#/components/schemas/ArgumentMask"
+              description:
+                type: string
+                minLength: 1
+                maxLength: 200
+                description: |
+                  Plain text shown beside a masked or withheld field, for example `Card the refund goes back to`.
+            if:
+              properties:
+                level:
+                  const: mask
+            then:
+              required:
+                - mask
+            else:
+              not:
+                required:
+                  - mask
+    WithheldFields:
+      type: array
+      description: |
+        Rev 22: the fields withheld by name, from the policy or the tool's input schema and never from the call: a field is listed whether or not the call had it. On an approval it lists every such field of the views that compose, with no bound of its own; an opener sends at most 256.
+      items:
+        type: object
+        required:
+          - path
+        additionalProperties: false
+        properties:
+          path:
+            $ref: "#/components/schemas/ArgumentPath"
+          description:
+            type: string
+            minLength: 1
+            maxLength: 200
+    MaskedFields:
+      type: array
+      description: |
+        Rev 22: the fields shown through a mask. Members hidden by `default: redact` are not listed. Bounded as `WithheldFields` is.
+      items:
+        type: object
+        required:
+          - path
+          - mask
+        additionalProperties: false
+        properties:
+          path:
+            $ref: "#/components/schemas/ArgumentPath"
+          mask:
+            type: string
+            minLength: 1
+            description: |
+              The name of the built-in mask, or `pattern`. The pattern itself is not given.
+          description:
+            type: string
+            minLength: 1
+            maxLength: 200
+    ArgumentsView:
+      type: object
+      description: |
+        Rev 22: how `arguments` was made from the arguments of the call (see Argument views).
+      required:
+        - default
+        - withheld
+        - masked
+        - applied_by
+      additionalProperties: false
+      properties:
+        default:
+          $ref: "#/components/schemas/ArgumentViewDefault"
+        withheld:
+          $ref: "#/components/schemas/WithheldFields"
+        masked:
+          $ref: "#/components/schemas/MaskedFields"
+        applied_by:
+          type: string
+          enum:
+            - deployment
+            - opener
+          description: |
+            `deployment`: this deployment holds the arguments and applied the view. `opener`: whoever opened the approval applied it, and this deployment never had the rest.
     ApprovalTags:
       type: array
       maxItems: 8
@@ -4966,7 +5286,29 @@ components:
           type: object
           additionalProperties: true
           description: |
-            The arguments as the caller sent them (their digest is `action_digest`). Present only on `GET /v1/approvals/{id}`, and only when the tool has `show_arguments_to_approvers` on at the time of the read, the approval is not final and the reader is the principal that created it or one eligible to approve it; absent everywhere else, and then the digest is all a reader sees (see Who sees the arguments of an approval).
+            The arguments as the caller sent them (their digest is `action_digest`). Present only on `GET /v1/approvals/{id}`, and only when the tool has `show_arguments_to_approvers` on at the time of the read, the approval is not final and the reader is the principal that created it or one eligible to approve it; absent everywhere else, and then the digest is all a reader sees (see Who sees the arguments of an approval). Rev 22: where the approval has a view, these are the arguments after it, and the tool's setting is no condition (see Argument views).
+        arguments_view:
+          $ref: "#/components/schemas/ArgumentsView"
+          description: |
+            Rev 22: what the view hid. Present exactly when `arguments` is present and a view was applied, on a deployment that lists `approvals.argument_views` or `approvals.opener_view`; absent when the arguments are whole.
+        requester_match:
+          type: string
+          enum:
+            - member
+            - email
+            - none
+          description: |
+            Rev 22: for a requester that is a person known to the deployment only through the caller that opened the approval, whether they are also a member. `member`: they are, by a link the deployment holds. `email`: a member has the same email address, and that member may not resolve this approval. `none`: no member was found, so an approver should check that they are not approving their own request. Absent for every other requester, and on a deployment that has no such people. It grants nothing.
+        act_as_self:
+          type: object
+          description: |
+            Rev 22: whether an approver may run the held call as themselves in place of approving it. Absent: the deployment does not say, as in rev 21. A client never offers it where `available` is `false`.
+          required:
+            - available
+          additionalProperties: false
+          properties:
+            available:
+              type: boolean
         arguments_state:
           type: string
           enum:
@@ -5207,6 +5549,33 @@ components:
         - loosening
       additionalProperties: false
       properties:
+        views:
+          type: array
+          description: |
+            Rev 22, where `Capabilities.proposals.members` lists `approval_view`: one entry for each proposed policy that carries `approval_view`, in proposal order. Absent when none does.
+          items:
+            type: object
+            required:
+              - tool_ref
+              - view
+              - shows_more
+            additionalProperties: false
+            properties:
+              tool_ref:
+                type: string
+                minLength: 1
+              subject:
+                $ref: "#/components/schemas/PolicySubject"
+                description: |
+                  The subject of a `role` row, `{ type: role, id: <key> }`. Absent on the entry of a `baseline`.
+              view:
+                $ref: "#/components/schemas/ApprovalView"
+                description: |
+                  The proposed `approval_view`.
+              shows_more:
+                type: boolean
+                description: |
+                  `true` when an approver of that tool's calls could see a value, whole or masked, that the tool's setting and the policies in force hide today. A client says so plainly. The view is compared with what applies today to every call the row governs. A policy in force counts only when every caller the row governs holds it (its subject is the organisation, the role `everyone` or the row's own subject) and it allows no call (neither its `mode` nor the `then` of a rule is `always_allow`); one with no view counts as the tool's setting, as when views compose. When no policy counts, the comparison is with the tool's setting. A deployment that cannot tell answers `true`.
         simulations:
           type: array
           description: |
@@ -5405,7 +5774,7 @@ components:
       type: object
       description: |
         The arguments of `tool:noblecloak:propose-policy-set` (rev 14): an agent's tools, its binding to a service principal and the policies that govern it, proposed together and applied together (see Deployment-applied proposals). Rev 18: also policies for roles of the organisation and tool grants for the agent's service principal; without `agent`, policies of the organisation alone. The schema is closed. The whole `action.arguments` fits `limits.approval_arguments_max_bytes` where the deployment advertises one; the two caps of 50 keep a typical proposal well inside the 32 KiB that a deployment commonly sets, and an agent that needs more is proposed in several sets.
-        **Rules beyond the schema.** A `baseline` is a `tool_invocation` policy with exactly one subject, `{ type: role, id: everyone }`, and `targets.tools` a list of exactly one `tool_ref`. A `tightening` is a `tool_invocation` policy with exactly one subject, `{ type: agent, id: <agent.id> }`, and `targets.tools` a list of exactly one `tool_ref`. A `role` row (rev 18) is a `tool_invocation` policy with exactly one subject, `{ type: role, id: <key> }`, where the key is a bare role key of the organisation as `PolicySubject` describes it, not empty and with no whitespace before or after it, and never `everyone`, nor a key ending in `:everyone` or `/everyone`, each compared case-insensitively after Unicode NFKC normalisation (a policy of `everyone` is a `baseline`), and `targets.tools` a list of exactly one `tool_ref`. Rev 18: without `agent`, the proposal has no `tightening` (`member` `action.arguments.policies[<i>].role`) and no `tool_grants` (`member` `action.arguments.tool_grants`). `tool_grants` is present only when `agent.principal_id` is (`member` `action.arguments.tool_grants`), and none of its references is in the namespace `tool:noblecloak:` or is a `tool_ref` of this proposal's own `tools` (`member` `action.arguments.tool_grants[<i>]`): a grant names a tool the organisation already owns or one the deployment itself provides to it (see Tool grants). A deployment that does not list `role` in `Capabilities.proposals.row_kinds` refuses a `role` row (`member` `action.arguments.policies[<i>].role`), and one that does not list `tool_grants` in `Capabilities.proposals.members` refuses the member (`member` `action.arguments.tool_grants`). No two entries of `tools` have the same `tool_ref`. No two entries of `policies` have the same target tool and subject. No policy targets a reference in the namespace `tool:noblecloak:`. A proposed policy's `config` carries `mode` only: any other member (`approver_groups`, `expires_after`, `on_deny`, or any other) and any `origin` is not proposed. The approver does see the arguments, but what the checks at open (loosening and tightening) and the preview compare is the mode alone, so a change to the routing, the expiry or `on_deny` would get no check and no preview line. A proposal that breaks one of these is refused with `code` `shape` and, where it has a part to name, that part as `member` (for example `action.arguments.policies[1].policy.config.approver_groups`).
+        **Rules beyond the schema.** A `baseline` is a `tool_invocation` policy with exactly one subject, `{ type: role, id: everyone }`, and `targets.tools` a list of exactly one `tool_ref`. A `tightening` is a `tool_invocation` policy with exactly one subject, `{ type: agent, id: <agent.id> }`, and `targets.tools` a list of exactly one `tool_ref`. A `role` row (rev 18) is a `tool_invocation` policy with exactly one subject, `{ type: role, id: <key> }`, where the key is a bare role key of the organisation as `PolicySubject` describes it, not empty and with no whitespace before or after it, and never `everyone`, nor a key ending in `:everyone` or `/everyone`, each compared case-insensitively after Unicode NFKC normalisation (a policy of `everyone` is a `baseline`), and `targets.tools` a list of exactly one `tool_ref`. Rev 18: without `agent`, the proposal has no `tightening` (`member` `action.arguments.policies[<i>].role`) and no `tool_grants` (`member` `action.arguments.tool_grants`). `tool_grants` is present only when `agent.principal_id` is (`member` `action.arguments.tool_grants`), and none of its references is in the namespace `tool:noblecloak:` or is a `tool_ref` of this proposal's own `tools` (`member` `action.arguments.tool_grants[<i>]`): a grant names a tool the organisation already owns or one the deployment itself provides to it (see Tool grants). A deployment that does not list `role` in `Capabilities.proposals.row_kinds` refuses a `role` row (`member` `action.arguments.policies[<i>].role`), and one that does not list `tool_grants` in `Capabilities.proposals.members` refuses the member (`member` `action.arguments.tool_grants`). No two entries of `tools` have the same `tool_ref`. No two entries of `policies` have the same target tool and subject. No policy targets a reference in the namespace `tool:noblecloak:`. A proposed policy's `config` carries `mode` only: any other member (`approver_groups`, `expires_after`, `on_deny`, or any other) and any `origin` is not proposed. The approver does see the arguments, but what the checks at open (loosening and tightening) and the preview compare is the mode alone, so a change to the routing, the expiry or `on_deny` would get no check and no preview line. Rev 22, one exception, where `Capabilities.proposals.members` lists `approval_view`: a `baseline` or `role` policy may carry `approval_view`, under the same refusals as a policy write (here with `code` `shape`). It changes what approvers of later calls see and no decision, so the checks at open do not compare it; whoever approves the proposal reads it in the arguments and in `ApprovalPreview.views`, which says whether it shows more. A proposal that breaks one of these is refused with `code` `shape` and, where it has a part to name, that part as `member` (for example `action.arguments.policies[1].policy.config.approver_groups`).
         **Refusals at open (422 `proposal_refused`, rev 14).** `code` is one of: `not_a_user` (the caller is not a user, a service principal or an agent; only a person proposes); `shape` (the body breaks the schema or a rule above, or `agent.principal_id` names no service principal of the organisation; `member` names the part); `unknown_agent` (`agent.id` is no agent of the organisation; `member` `action.arguments.agent.id`); `principal_bound` (`agent.principal_id` is bound to another agent; `member` `action.arguments.agent.principal_id`); `tool_ref_in_use` (a tool of the proposal collides with a tool of the organisation, or with one the deployment dispatches another way; `member` `action.arguments.tools[<i>].tool_ref`); `target_unknown` (a policy targets a tool that is neither registered nor in this proposal's `tools`; `member` `action.arguments.policies[<i>].policy.targets.tools[0]`); `baseline_exists` (a published policy of the role `everyone` already governs the tool, so a baseline would loosen or replace it without anyone choosing to: propose a tightening instead; `member` `action.arguments.policies[<i>]`); `tightening_looser` (the tightening gives the agent a looser mode than the policies in force and the proposal's baselines compose to for that tool; `member` `action.arguments.policies[<i>]`); rev 18, `target_unknown` also for a reference of `tool_grants` that is no grantable tool (see Tool grants below: a tool a principal owns is refused as unknown, whoever proposes it, so the refusal does not tell a proposer that it exists), or one that is withdrawn (`member` `action.arguments.tool_grants[<i>]`); rev 18, `not_entitled` (the organisation is not entitled to policies with a role subject, the entitlement `policies.role_subjects` of `Capabilities.entitlements`; `member` names the first `role` row, `action.arguments.policies[<i>]`, and `detail` names the entitlement). No check compares a `role` row with the baseline: a role may be given a looser mode than `everyone` or a tighter one, and the preview lists, in `ineffective`, a `role` row that a tighter policy of `everyone` shadows. When several apply, which one is reported is the deployment's choice. Opening applies nothing and stores nothing but the approval and its preview.
         **A tightening for an agent that already has a policy for the tool.** No check at open refuses a tightening because a published `tool_invocation` policy of the same agent already governs its tool, by name or by `all`. Such a proposal may open when no other check refuses it, but approving it never applies it: it is refused with `proposal_refused:policy_conflict` (or another code, when a check run again refuses it first), because at most one published policy governs a (tool, subject) pair. Such a tightening is made by changing that policy, or by retiring it before the proposal is approved.
         **Entitlement at approval (rev 18).** Approving checks the entitlement again: a proposal with a `role` row that is approved when the organisation is no longer entitled to policies with a role subject applies nothing, and the approval resolves `rejected` with the reason `proposal_refused:not_entitled`.
@@ -5987,7 +6356,7 @@ components:
 
         Evaluation of one policy for one call (rev 16). The facts of the call are read from its `action.arguments` through the fact bindings of the tool (`Tool.facts`); a call that sends only `arg_digest` has no facts. Walk `rules` in order:
 
-        - A condition is true, false or unevaluable. It is unevaluable when the fact it names has no value: the tool declares no such fact, the call carries no arguments, the binding's path selects nothing, or the value there does not have the binding's type. `exists` is never unevaluable: a fact with no value does not exist.
+        - A condition is true, false or unevaluable. It is unevaluable when the fact it names has no value: the tool declares no such fact, the call carries no arguments, the binding's path selects nothing, or the value there does not have the binding's type. `exists` is never unevaluable: a fact with no value does not exist. Rev 22, one exception: an ambiguous fact, whose arguments hold something at its path that is not what it takes, or more than one value under `[*]` (see `FactBinding`). Every condition on it, `exists` included, is unevaluable.
         - A rule with a false condition is skipped, whatever its other conditions.
         - Otherwise a rule with an unevaluable condition stops the walk: the policy's result is `ask`, and the facts with no value are its `missing_facts`. The requirement it contributes takes that rule's `approvers` when the rule's `then` is `ask` and it has them, and otherwise has no approver entries (the organisation's administrators): never the policy's `approvers`, since the facts that would have chosen them are missing.
         - Otherwise every condition is true and the rule matches: its `then` is the policy's result, and the walk stops (the first matching rule wins).
@@ -6055,6 +6424,10 @@ components:
           $ref: "#/components/schemas/ApprovalTags"
           description: |
             Rev 21: tags this policy contributes to an approval when its result asks and it contributed a requirement to the step-up that opened it, before the tags of the rule of it that decided and before the caller's; across policies, in the order of `Approval.requirements` and, within a requirement, of its `policies` (see Approval tags). Legal with every mode, and does nothing on a policy none of whose outcomes asks. Display routing only: never part of the call identity, and never a change to who may resolve. Served under the feature `approvals.tags`, and listed in `policy_forms` as `tags`; a deployment that does not list it refuses the member, here and on a rule, with 422 `unsupported_policy_form` naming it (see Approval tags).
+        approval_view:
+          $ref: "#/components/schemas/ApprovalView"
+          description: |
+            Rev 22: what an approval this policy contributes a requirement to shows of the arguments (see Argument views). Legal with every mode, and does nothing on a policy none of whose outcomes asks. Served under the feature `approvals.argument_views`.
       if:
         properties:
           mode:
@@ -6079,7 +6452,7 @@ components:
     FactBinding:
       type: object
       description: |
-        Rev 16: how one fact of a call is read from the call's arguments. The value at `path` must have the JSON type `type` names: `number` a JSON number, `string` a string, `boolean` true or false, `count` an array, whose length is the fact's value. Nothing is coerced (`"42"` is not a number). A path that selects nothing, or a value of another type, leaves the fact with no value, and a condition that needs it is unevaluable (see `ToolInvocationConfig`). Facts are read by the deployment from the arguments of the call it decides; a client never asserts a fact.
+        Rev 16: how one fact of a call is read from the call's arguments. The value at `path` must have the JSON type `type` names: `number` a JSON number, `string` a string, `boolean` true or false, `count` an array, whose length is the fact's value. Nothing is coerced (`"42"` is not a number). A path that selects nothing leaves the fact with no value, and a condition that needs it is unevaluable (see `ToolInvocationConfig`). Rev 22: a value that is there, not `null`, and is of another type, or on the way is not what the path goes through (anything but an object at `.key`, anything but an array at `[N]` or `[*]`), makes the fact ambiguous and is never read as absent: every condition on it is unevaluable, `exists` included. A deployment of rev 21 or earlier reads such a fact as one with no value, so `exists` on it is false there; one that lists `tools.facts_wildcard` follows rev 22. Facts are read by the deployment from the arguments of the call it decides; a client never asserts a fact.
       required:
         - path
         - type
@@ -6088,9 +6461,9 @@ components:
         path:
           type: string
           maxLength: 512
-          pattern: ^(\.[A-Za-z_][A-Za-z0-9_-]*|\[[0-9]+\])+$
+          pattern: ^(\.[A-Za-z_][A-Za-z0-9_-]*|\[[0-9]+\]|\[\*\])+$
           description: |
-            Where the value is, from the root of the arguments: one or more segments, each `.key` (a member; `key` starts with a letter or `_` and holds letters, digits, `_` and `-`) or `[N]` (the element at the non-negative index `N` of an array). For example `.amount`, `.target.env`, `.lines[0].price`. A wildcard (`[*]`) or a recursive descent (`..key`) selects a set, not one value, and is refused with 400 `invalid_request` naming the binding in `member`.
+            Where the value is, from the root of the arguments: one or more segments, each `.key` (a member; `key` starts with a letter or `_` and holds letters, digits, `_` and `-`) or `[N]` (the element at the non-negative index `N` of an array). For example `.amount`, `.target.env`, `.lines[0].price`. A recursive descent (`..key`) is refused with 400 `invalid_request` naming the binding in `member`. Rev 22: `[*]` is every element of an array, on a deployment that lists `tools.facts_wildcard`; any other refuses it the same way. A path with `[*]` selects a set: a `count` is the number of values selected, and a fact of any other type has a value only when exactly one is selected. A path with `[*]` that selects nothing (an empty array, or no element with the member) leaves a fact of every type with no value, a `count` included: it is not 0, so a condition on it is unevaluable, and `exists` is false. (A `count` whose path has no `[*]` is 0 on an empty array.) When more than one is selected such a fact is ambiguous: every condition on it is unevaluable, `exists` included, so its policy asks and is never decided as if the field were absent.
         type:
           type: string
           enum:
@@ -6113,7 +6486,7 @@ components:
     PolicyCondition:
       type: object
       description: |
-        Rev 16: one test of a fact of the call. `eq`, `ne`: `value` is a JSON scalar, compared for equality with the fact's value (a value of another JSON type is not equal). `in`, `not_in`: `value` is a list of 1 to 100 scalars, and the test is whether the fact's value equals one of them. `gt`, `gte`, `lt`, `lte`: `value` is a number, and the fact must be a `number` or a `count`. `exists`: no `value`; true when the fact has a value. A condition whose fact has no value is unevaluable, except under `exists`, where it is false.
+        Rev 16: one test of a fact of the call. `eq`, `ne`: `value` is a JSON scalar, compared for equality with the fact's value (a value of another JSON type is not equal). `in`, `not_in`: `value` is a list of 1 to 100 scalars, and the test is whether the fact's value equals one of them. `gt`, `gte`, `lt`, `lte`: `value` is a number, and the fact must be a `number` or a `count`. `exists`: no `value`; true when the fact has a value. A condition whose fact has no value is unevaluable, except under `exists`, where it is false. Rev 22: on an ambiguous fact (see `FactBinding.path`) `exists` is unevaluable too.
       required:
         - fact
         - op
@@ -6728,6 +7101,20 @@ components:
             $ref: "#/components/schemas/FactName"
           description: |
             Rev 16: only on a `step_up`, as on `Decision`: the facts whose absence stopped the walk of a contributing policy.
+        approver_arguments:
+          type: object
+          description: |
+            Rev 22: only on a `step_up` of an action that carries `arguments`, where a view applies and the deployment lists `approvals.argument_views`: what an approver would see.
+          required:
+            - arguments
+            - arguments_view
+          additionalProperties: false
+          properties:
+            arguments:
+              type: object
+              additionalProperties: true
+            arguments_view:
+              $ref: "#/components/schemas/ArgumentsView"
         considered:
           $ref: "#/components/schemas/ConsideredPolicies"
     PolicyImportReport:
@@ -7531,7 +7918,7 @@ components:
           items:
             type: string
           description: |
-            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. Rev 21: `approvals.created_by_owned` says the deployment takes `created_by=owned` on the list and the stream (the caller's own approvals and those of the service principals it created, revoked or expired ones included; a user principal only) and treats the user who created a service principal as the creator of that principal's approvals for `waiting_on`, the arguments rule and `on_deny`, never for `continuation` (see Who is named on an approval), and counts that user as the requester for every self-approval rule (see Who may resolve). A deployment that does not list it answers `created_by=owned` 400 `invalid_request` and treats only the creating principal as the creator and the requester. An edge deployment omits the hosted-only features and the families that are hosted-only.
+            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. Rev 21: `approvals.created_by_owned` says the deployment takes `created_by=owned` on the list and the stream (the caller's own approvals and those of the service principals it created, revoked or expired ones included; a user principal only) and treats the user who created a service principal as the creator of that principal's approvals for `waiting_on`, the arguments rule and `on_deny`, never for `continuation` (see Who is named on an approval), and counts that user as the requester for every self-approval rule (see Who may resolve). A deployment that does not list it answers `created_by=owned` 400 `invalid_request` and treats only the creating principal as the creator and the requester. Rev 22: `approvals.argument_views` says the deployment enforces `ToolInvocationConfig.approval_view`, lists `approval_view` in `policy_forms`, sets `Approval.arguments_view` and sets `approver_arguments` on a simulation (see Argument views); a deployment that does not list it refuses `approval_view` with 422 `unsupported_policy_form`. `approvals.opener_view` says it takes `opener` when an approval is opened (see A view the opener applies). `tools.facts_wildcard` says it takes `[*]` in `FactBinding.path`. An edge deployment omits the hosted-only features and the families that are hosted-only.
         authzen_configuration:
           type: string
           format: uri
@@ -7679,6 +8066,21 @@ components:
                     minLength: 1
                   description: |
                     The members of `ApprovalRoutingConfig` this deployment implements, for example `org_admin_break_glass`.
+        argument_views:
+          type: object
+          description: |
+            Rev 22: present where `approvals.argument_views` is listed.
+          required:
+            - masks
+          additionalProperties: false
+          properties:
+            masks:
+              type: array
+              uniqueItems: true
+              items:
+                $ref: "#/components/schemas/ArgumentMaskName"
+              description: |
+                The built-in masks a policy may name here.
         deployment_applied:
           type: array
           description: |
@@ -7727,8 +8129,9 @@ components:
                 type: string
                 x-noblecloak-known-values:
                   - tool_grants
+                  - approval_view
               description: |
-                The optional members of `PolicySetProposal` beyond those of rev 14 that this deployment accepts, possibly none. Open-ended: a client treats a member it does not know as one it does not send. Known values: tool_grants.
+                The optional members of `PolicySetProposal` beyond those of rev 14 that this deployment accepts, possibly none. Open-ended: a client treats a member it does not know as one it does not send. Known values: tool_grants | approval_view (rev 22: on a proposed policy's `config`).
         self_approval_from_approver_surface:
           type: boolean
           description: |

@@ -195,6 +195,7 @@ function build(
 
   const call = callElements(card, url);
   body.push(...call.elements);
+  for (const line of card.notes ?? []) body.push(block(md(line, TEAMS_LIMITS.historyLineChars)));
 
   const history = historyLines(card, TEAMS_LIMITS.historyEntries);
   if (history.length > 0) {

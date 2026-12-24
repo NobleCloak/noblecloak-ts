@@ -5,6 +5,7 @@
 import { describe, expect, it } from 'vitest';
 
 import {
+  AMBIGUOUS,
   approversInForce,
   conditionTruth,
   namedUsersOnly,
@@ -42,28 +43,51 @@ describe('readFact', () => {
     expect(readFact(args, bindings.dashed)).toEqual({ value: 'x' });
   });
 
-  it('gives no value for a missing path, a value of another type, no arguments, or a path outside the subset', () => {
+  it('gives no value for a missing path, null, no arguments, or a path outside the subset', () => {
     expect(readFact({}, bindings.amount)).toBeUndefined();
-    expect(readFact({ amount: '42' }, bindings.amount)).toBeUndefined();
     expect(readFact({ amount: null }, bindings.amount)).toBeUndefined();
-    expect(readFact({ amount: Number.NaN }, bindings.amount)).toBeUndefined();
-    expect(readFact({ to: 'a' }, bindings.recipients)).toBeUndefined();
-    expect(readFact({ flags: 'no' }, bindings.urgent)).toBeUndefined();
-    expect(readFact({ lines: { 0: { price: 1 } } }, bindings.first)).toBeUndefined();
     expect(readFact({ lines: [] }, bindings.first)).toBeUndefined();
-    expect(readFact([1], { path: '.amount', type: 'number' })).toBeUndefined();
     expect(readFact(undefined, bindings.amount)).toBeUndefined();
-    expect(readFact({ lines: [{ price: 1 }] }, { path: '.lines[*].price', type: 'number' })).toBe(
-      undefined
-    );
     expect(readFact({ amount: 1 }, { path: '..amount', type: 'number' })).toBeUndefined();
     // A member inherited from the prototype is not a member of the arguments.
     expect(readFact({}, { path: '.constructor', type: 'string' })).toBeUndefined();
   });
 
-  it('reads every binding of a tool at once, leaving out the facts with no value', () => {
+  it('is ambiguous for a value that is there and is of another type or not what the path goes through (rev 22)', () => {
+    const other = { value: AMBIGUOUS };
+    expect(readFact({ amount: '42' }, bindings.amount)).toEqual(other);
+    expect(readFact({ amount: Number.NaN }, bindings.amount)).toEqual(other);
+    expect(readFact({ to: 'a' }, bindings.recipients)).toEqual(other);
+    expect(readFact({ flags: 'no' }, bindings.urgent)).toEqual(other);
+    expect(readFact({ lines: { 0: { price: 1 } } }, bindings.first)).toEqual(other);
+    expect(readFact([1], { path: '.amount', type: 'number' })).toEqual(other);
+  });
+
+  it('counts what `[*]` selects, and gives any other type a value only for exactly one (rev 22)', () => {
+    const price = { path: '.lines[*].price', type: 'number' } as const;
+    const count = { path: '.lines[*].price', type: 'count' } as const;
+    expect(readFact({ lines: [{ price: 1 }, {}] }, price)).toEqual({ value: 1 });
+    expect(readFact({ lines: [{ price: 1 }, { price: 'x' }] }, price)).toEqual({
+      value: AMBIGUOUS,
+    });
+    expect(readFact({ lines: [{ price: 1 }, { price: 2 }, {}] }, count)).toEqual({ value: 2 });
+    expect(readFact({ lines: [] }, price)).toBeUndefined();
+    expect(readFact({ lines: [] }, count)).toBeUndefined();
+    expect(readFact({ lines: 'none' }, count)).toEqual({ value: AMBIGUOUS });
+  });
+
+  it('makes every condition on an ambiguous fact unevaluable, `exists` included (rev 22)', () => {
+    const facts = new Map([['price', AMBIGUOUS]] as const);
+    for (const op of ['exists', 'eq', 'ne', 'gt'] as const)
+      expect(conditionTruth({ fact: 'price', op, value: 1 }, facts), op).toBe('unevaluable');
+  });
+
+  it('reads every binding of a tool at once, leaving out the facts with no value, not one of another type', () => {
     const facts = readFacts({ amount: 5, currency: 7 }, bindings);
-    expect([...facts.entries()]).toEqual([['amount', 5]]);
+    expect([...facts.entries()]).toEqual([
+      ['amount', 5],
+      ['currency', AMBIGUOUS],
+    ]);
     expect(readFacts(undefined, bindings).size).toBe(0);
     expect(readFacts({ amount: 5 }, undefined).size).toBe(0);
   });

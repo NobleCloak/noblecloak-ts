@@ -119,7 +119,7 @@ describe('updateToolFacts on the default service', () => {
   it('maps a 400 that names a fact to its member, so the editor can mark the row', async () => {
     const { store, tool } = await withTool();
     const refused = await store.updateToolFacts(tool.id, {
-      amount: { path: '.items[*].price', type: 'number' },
+      amount: { path: '..price', type: 'number' },
     });
     if (refused.ok) throw new Error('expected a refusal');
     expect(refused.error).toMatchObject({ kind: 'invalid_request', status: 400 });

@@ -17,7 +17,16 @@ const CONFIG_MEMBERS = [
   'exclude',
   'approvals_needed',
   'tags',
+  'approval_view',
 ];
+/** Contract rev 22: the bounds of `approval_view`. */
+const MAX_VIEW_FIELDS = 64;
+const MAX_VIEW_PATH = 512;
+const MAX_MASK_TEXT = 256;
+const MAX_VIEW_DESCRIPTION = 200;
+const VIEW_PATH = /^(\.[A-Za-z_][A-Za-z0-9_-]*|\[[0-9]+\]|\[\*\])+$/;
+const VIEW_DEFAULTS = ['withhold', 'redact', 'show'];
+const VIEW_LEVELS = ['show', 'mask', 'withhold'];
 const MAX_RULES = 32;
 /** Contract rev 19: `approvals_needed` is an integer from 1 to this. */
 const MAX_APPROVALS_NEEDED = 10;
@@ -240,6 +249,96 @@ function configProblems(policy: PolicyWrite): Problem[] {
   if (members.approvals_needed !== undefined)
     problems.push(...approvalsNeededProblems(members.approvals_needed, '/config/approvals_needed'));
   if (members.tags !== undefined) problems.push(...tagsProblems(members.tags, '/config/tags'));
+  if (members.approval_view !== undefined)
+    problems.push(...approvalViewProblems(members.approval_view, '/config/approval_view'));
+  return problems;
+}
+
+/** Whether `value` is a mask: `{ builtin }` or `{ pattern, replace }`, within the bounds. */
+function isMask(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null) return false;
+  const mask = value as Record<string, unknown>;
+  const keys = Object.keys(mask).sort().join(',');
+  if (keys === 'builtin') return typeof mask.builtin === 'string';
+  if (keys !== 'pattern,replace') return false;
+  const { pattern, replace } = mask;
+  return (
+    typeof pattern === 'string' &&
+    pattern.length > 0 &&
+    codePoints(pattern) <= MAX_MASK_TEXT &&
+    typeof replace === 'string' &&
+    codePoints(replace) <= MAX_MASK_TEXT
+  );
+}
+
+/**
+ * Rev 22: the shape of `approval_view`. Whether a built-in exists, a pattern is RE2 and a field is secret in a tool's
+ * input schema is the deployment's to check when the policy is written.
+ */
+export function approvalViewProblems(view: unknown, path: string): Problem[] {
+  if (typeof view !== 'object' || view === null || Array.isArray(view))
+    return [{ path, reason: 'approval_view is { default?, fields? }' }];
+  const members = view as Record<string, unknown>;
+  const problems: Problem[] = Object.keys(members)
+    .filter((key) => key !== 'default' && key !== 'fields')
+    .map((key) => ({
+      path: `${path}${pointer(key)}`,
+      reason: 'approval_view is { default?, fields? }',
+    }));
+  if (members.default !== undefined && !VIEW_DEFAULTS.includes(members.default as string))
+    problems.push({ path: `${path}/default`, reason: 'default is withhold, redact or show' });
+  const { fields } = members;
+  if (fields === undefined) return problems;
+  if (!Array.isArray(fields) || fields.length > MAX_VIEW_FIELDS) {
+    problems.push({
+      path: `${path}/fields`,
+      reason: `fields is an array of at most ${String(MAX_VIEW_FIELDS)} entries`,
+    });
+    return problems;
+  }
+  const named = new Set<unknown>();
+  (fields as unknown[]).forEach((entry, index) => {
+    const at = `${path}/fields${pointer(index)}`;
+    if (typeof entry !== 'object' || entry === null) {
+      problems.push({ path: at, reason: 'a field is { path, level, mask?, description? }' });
+      return;
+    }
+    const field = entry as Record<string, unknown>;
+    for (const key of Object.keys(field))
+      if (!['path', 'level', 'mask', 'description'].includes(key))
+        problems.push({
+          path: `${at}${pointer(key)}`,
+          reason: 'a field is { path, level, mask?, description? }',
+        });
+    const fieldPath = field.path;
+    if (
+      typeof fieldPath !== 'string' ||
+      fieldPath.length > MAX_VIEW_PATH ||
+      !VIEW_PATH.test(fieldPath)
+    )
+      problems.push({ path: `${at}/path`, reason: 'path is segments of .key, [N] or [*]' });
+    else if (named.has(fieldPath))
+      problems.push({ path: `${at}/path`, reason: 'a path is named once' });
+    named.add(fieldPath);
+    if (!VIEW_LEVELS.includes(field.level as string))
+      problems.push({ path: `${at}/level`, reason: 'level is show, mask or withhold' });
+    else if (field.level === 'mask' ? !isMask(field.mask) : field.mask !== undefined)
+      problems.push({
+        path: `${at}/mask`,
+        reason: 'mask is { builtin } or { pattern, replace }, with level mask and only there',
+      });
+    const { description } = field;
+    if (
+      description !== undefined &&
+      (typeof description !== 'string' ||
+        description.length === 0 ||
+        codePoints(description) > MAX_VIEW_DESCRIPTION)
+    )
+      problems.push({
+        path: `${at}/description`,
+        reason: `description is 1 to ${String(MAX_VIEW_DESCRIPTION)} characters`,
+      });
+  });
   return problems;
 }
 

@@ -18,6 +18,7 @@ import { clipText, formatAge } from './format.js';
 import type { Translate } from './labels.js';
 import { ProposalSection } from './proposal.js';
 import { RawApproval } from './raw-approval.js';
+import { ViewNotes, hasArgumentsView } from './view-notes.js';
 import { escapeInvisible } from './format-json.js';
 import { principalName, requestTitle, requestVia } from './request-title.js';
 import { Safe } from './safe.js';
@@ -238,6 +239,7 @@ export function ApprovalCard({
             args={args}
             argumentsSource={source}
             argumentsState={read.approval.arguments_state}
+            viewed={hasArgumentsView(read.approval)}
             phase={phase}
             t={t}
             expanded={expanded}
@@ -251,6 +253,7 @@ export function ApprovalCard({
             }}
             expandLabel={deciding ? 'cardReadFullToApprove' : 'callShowAll'}
           />
+          <ViewNotes approval={read.approval} t={t} />
           {showActions ? (
             <Actions
               controller={controller}

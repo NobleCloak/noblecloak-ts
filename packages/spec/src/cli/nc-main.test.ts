@@ -114,6 +114,8 @@ describe('nc-conform against a running mock', () => {
         '--approver-token-without-resolve-scope': t.approver_token_without_resolve_scope,
         '--service-owner-token': t.service_owner,
         '--owned-service-token': t.owned_service,
+        // Rev 22: the mock takes `opener` from a service principal; the creator's is one.
+        '--opener-token': t.creator,
         '--clock-control': `${mock.baseUrl}/__mock/advance`,
         '--mock-control': `${mock.baseUrl}/__mock/control`,
         '--reserved-tool-ref': MOCK_FIXTURES.reserved_tool_ref,

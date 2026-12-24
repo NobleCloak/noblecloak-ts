@@ -1,0 +1,2052 @@
+# Contract revision 22: argument views (approvals.argument_views), a view the opener applies (approvals.opener_view)
+# and `[*]` in fact paths (tools.facts_wildcard). Every scenario registers its own organisation-owned tool, so that its
+# policies meet no other policy's (tool, subject) pair. An opener is the principal `--opener-token` names, and it is
+# the creator of the approvals it opens. A policy is authored by the administrator, so the scenarios that write one are
+# hosted only.
+- id: rev22-view-masks-and-withholds
+  title: A policy's view decides what every reader of an approval sees of the arguments, a simulation shows the same, and no response carries a withheld value or the original of a masked one
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22a:${uniq}'
+          transport: external
+          input_schema:
+            type: object
+            properties:
+              pin: { type: string, writeOnly: true }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: show the amount, mask the card, withhold the key, everything else withheld
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22a:${uniq}'] }
+          config:
+            mode: ask
+            approval_view:
+              fields:
+                - { path: .amount, level: show }
+                - { path: .card, level: mask, mask: { builtin: card_last4 }, description: Card }
+                - { path: .api_key, level: withhold, description: API key }
+                - path: .ids
+                  level: mask
+                  mask: { pattern: '[0-9]{3}-[0-9]{2}-([0-9]{4})', replace: '#$1' }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a simulation shows what an approver would see, every match of a pattern replaced
+      as: creator_user
+      request:
+        method: POST
+        path: '/v1/policies/${policy_id}/simulate'
+        body:
+          action:
+            tool_ref: 'ext:r22a:${uniq}'
+            arguments:
+              amount: 40
+              card: '4242424242424242'
+              api_key: sk_live_1
+              pin: '9999'
+              note: hello
+              ids: mine 123-45-6789, hers 987-65-4321
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - {
+              path: data.approver_arguments.arguments,
+              equals: { amount: 40, card: '•••• 4242', ids: 'mine #6789, hers #4321' },
+            }
+          - { path: data.approver_arguments.arguments_view.applied_by, equals: deployment }
+    - name: the call steps up
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r22a:${uniq}'
+            arguments:
+              { amount: 40, card: '4242424242424242', api_key: sk_live_1, pin: '9999', note: hello }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+      save: { approval_id: data.approval.id }
+    - name: an approver reads the view and what was hidden, and no hidden value
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { amount: 40, card: '•••• 4242' } }
+          - { path: data.arguments_view.default, equals: withhold }
+          - { path: data.arguments_view.applied_by, equals: deployment }
+          - {
+              path: data.arguments_view.withheld,
+              contains_members: { path: .api_key, description: API key },
+            }
+          - { path: data.arguments_view.withheld, contains_members: { path: .pin } }
+          - {
+              path: data.arguments_view.masked,
+              contains_members: { path: .card, mask: card_last4 },
+            }
+    - name: the creator reads the same view
+      as: creator_user
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { amount: 40, card: '•••• 4242' } }
+- id: rev22-view-redact-default-names-top-level-only
+  title: Under default redact an uncovered top-level member keeps its name with [redacted], and nothing below the top level is named
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22b:${uniq}'] }
+          config:
+            mode: ask
+            approval_view:
+              default: redact
+              fields: [{ path: .customer.email, level: show }]
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:r22b:${uniq}'
+            arguments:
+              secret: { inner: 1 }
+              customer: { email: a@b.example, tier: gold }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - {
+              path: data.arguments,
+              equals: { secret: '[redacted]', customer: { email: a@b.example } },
+            }
+          - { path: data.arguments_view.default, equals: redact }
+- id: rev22-view-hides-a-value-of-another-shape
+  title: A value a hidden path cannot go through, because it is not the object or array the path expects, is hidden whole
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22k:${uniq}'
+          transport: external
+          input_schema:
+            type: object
+            properties:
+              auth:
+                type: object
+                properties:
+                  password: { type: string, writeOnly: true }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22k:${uniq}'] }
+          config:
+            mode: ask
+            approval_view:
+              default: show
+              fields:
+                - { path: .a.secret, level: withhold }
+                - { path: .card.number, level: withhold }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: an array where an object is expected, and a string where one is, in the view and in the input schema
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:r22k:${uniq}'
+            arguments:
+              a: [{ secret: S }]
+              card: '4111111111111111'
+              auth: [{ password: hunter2 }]
+              kept: 1
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { kept: 1 } }
+          - { path: data.arguments_view.withheld, contains_members: { path: .auth.password } }
+- id: rev22-view-refusals-at-write
+  title: A view the contract refuses is 400 invalid_request naming its member
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22c:${uniq}'
+          transport: external
+          input_schema:
+            type: object
+            properties:
+              password: { type: string, format: password }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: an unknown built-in
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config:
+            {
+              mode: ask,
+              approval_view: { fields: [{ path: .a, level: mask, mask: { builtin: nope } }] },
+            }
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].mask.builtin' }]
+    - name: a pattern that is not RE2
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config:
+            {
+              mode: ask,
+              approval_view:
+                { fields: [{ path: .a, level: mask, mask: { pattern: 'a(?=b)', replace: x } }] },
+            }
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].mask.pattern' }]
+    - name: a pattern over 256 characters
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config:
+            mode: ask
+            approval_view:
+              fields:
+                - path: .a
+                  level: mask
+                  mask:
+                    pattern: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+                    replace: x
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].mask.pattern' }]
+    - name: a group the pattern lacks
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config:
+            {
+              mode: ask,
+              approval_view:
+                { fields: [{ path: .a, level: mask, mask: { pattern: '(a)', replace: '$2' } }] },
+            }
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].mask.replace' }]
+    - name: a bad path
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config: { mode: ask, approval_view: { fields: [{ path: '..a', level: show }] } }
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].path' }]
+    - name: a path twice
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config:
+            {
+              mode: ask,
+              approval_view: { fields: [{ path: .a, level: show }, { path: .a, level: withhold }] },
+            }
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[1].path' }]
+    - name: mask level with no mask
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config: { mode: ask, approval_view: { fields: [{ path: .a, level: mask }] } }
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].mask' }]
+    - name: a mask at another level
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config:
+            {
+              mode: ask,
+              approval_view: { fields: [{ path: .a, level: show, mask: { builtin: redact } }] },
+            }
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].mask' }]
+    - name: too many fields
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config:
+            mode: ask
+            approval_view:
+              fields:
+                [
+                  { path: .f0, level: show },
+                  { path: .f1, level: show },
+                  { path: .f2, level: show },
+                  { path: .f3, level: show },
+                  { path: .f4, level: show },
+                  { path: .f5, level: show },
+                  { path: .f6, level: show },
+                  { path: .f7, level: show },
+                  { path: .f8, level: show },
+                  { path: .f9, level: show },
+                  { path: .f10, level: show },
+                  { path: .f11, level: show },
+                  { path: .f12, level: show },
+                  { path: .f13, level: show },
+                  { path: .f14, level: show },
+                  { path: .f15, level: show },
+                  { path: .f16, level: show },
+                  { path: .f17, level: show },
+                  { path: .f18, level: show },
+                  { path: .f19, level: show },
+                  { path: .f20, level: show },
+                  { path: .f21, level: show },
+                  { path: .f22, level: show },
+                  { path: .f23, level: show },
+                  { path: .f24, level: show },
+                  { path: .f25, level: show },
+                  { path: .f26, level: show },
+                  { path: .f27, level: show },
+                  { path: .f28, level: show },
+                  { path: .f29, level: show },
+                  { path: .f30, level: show },
+                  { path: .f31, level: show },
+                  { path: .f32, level: show },
+                  { path: .f33, level: show },
+                  { path: .f34, level: show },
+                  { path: .f35, level: show },
+                  { path: .f36, level: show },
+                  { path: .f37, level: show },
+                  { path: .f38, level: show },
+                  { path: .f39, level: show },
+                  { path: .f40, level: show },
+                  { path: .f41, level: show },
+                  { path: .f42, level: show },
+                  { path: .f43, level: show },
+                  { path: .f44, level: show },
+                  { path: .f45, level: show },
+                  { path: .f46, level: show },
+                  { path: .f47, level: show },
+                  { path: .f48, level: show },
+                  { path: .f49, level: show },
+                  { path: .f50, level: show },
+                  { path: .f51, level: show },
+                  { path: .f52, level: show },
+                  { path: .f53, level: show },
+                  { path: .f54, level: show },
+                  { path: .f55, level: show },
+                  { path: .f56, level: show },
+                  { path: .f57, level: show },
+                  { path: .f58, level: show },
+                  { path: .f59, level: show },
+                  { path: .f60, level: show },
+                  { path: .f61, level: show },
+                  { path: .f62, level: show },
+                  { path: .f63, level: show },
+                  { path: .f64, level: show },
+                ]
+      expect:
+        status: 400
+        body: [{ path: member, equals: config.approval_view.fields }]
+    - name: a description over 200 characters
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config:
+            mode: ask
+            approval_view:
+              fields:
+                - path: .a
+                  level: withhold
+                  description: 'ddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].description' }]
+    - name: a secret field of the tool's input schema set to show
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22c:${uniq}'] }
+          config: { mode: ask, approval_view: { fields: [{ path: .password, level: show }] } }
+      expect:
+        status: 400
+        body: [{ path: member, equals: 'config.approval_view.fields[0].level' }]
+- id: rev22-view-digest-stand-in
+  title: On an approval whose view hides something an approver reads a stand-in digest and the creator the real one, and resolving takes only the value the caller would read
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22d:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22d:${uniq}'] }
+          config: { mode: ask, approval_view: { fields: [{ path: .a, level: show }] } }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: the call steps up, with a value the view hides
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22d:${uniq}', arguments: { a: 1, hidden: 'x' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200 }
+      save: { approval_id: data.approval.id, real: data.action_digest }
+    - name: the creator reads the digest of the arguments
+      as: creator_user
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.action_digest, equals: '${real}' }]
+    - name: an approver reads a stand-in, the same on every read
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.action_digest, not_equals: '${real}' }
+          - { path: data.action_digest, matches: '^[0-9a-f]{64}$' }
+      save: { stand_in: data.action_digest }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.action_digest, equals: '${stand_in}' }]
+    - name: resolving with the digest of the arguments is the conflict of any wrong value
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/approve'
+        body: { expected_action_digest: '${real}' }
+      expect:
+        status: 409
+        body: [{ path: type, matches: approval_conflict }]
+    - name: resolving with the stand-in succeeds
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/approve'
+        body: { expected_action_digest: '${stand_in}' }
+      expect:
+        status: 200
+        body: [{ path: data.action_digest, equals: '${stand_in}' }]
+- id: rev22-view-outlives-the-tool-setting
+  title: Turning show_arguments_to_approvers off does not clear the arguments of an approval that has a view
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22e:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          show_arguments_to_approvers: true
+      expect: { status: 201 }
+      save: { tool_id: data.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22e:${uniq}'] }
+          config: { mode: ask, approval_view: { fields: [{ path: .a, level: show }] } }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22e:${uniq}', arguments: { a: 1, b: 2 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { show_arguments_to_approvers: false }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { a: 1 } }
+          - { path: data.arguments_state, equals: shown }
+- id: rev22-join-takes-the-tighter-view
+  title: A call that joins an open approval under a tighter view leaves it showing no more than either
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: [organization, role]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22f:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r22f:${uniq}'] }
+          config: { mode: ask, approval_view: { default: show } }
+      expect: { status: 201 }
+      save: { loose: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${loose}/publish' }
+      expect: { status: 200 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22f:${uniq}', arguments: { a: 1, b: 2 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: a second policy withholds b
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22f:${uniq}'] }
+          config:
+            { mode: ask, approval_view: { default: show, fields: [{ path: .b, level: withhold }] } }
+      expect: { status: 201 }
+      save: { tight: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${tight}/publish' }
+      expect: { status: 200 }
+    - name: the same call joins
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22f:${uniq}', arguments: { a: 1, b: 2 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body: [{ path: data.id, equals: '${approval_id}' }]
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { a: 1 } }
+          - { path: data.arguments_view.withheld, contains_members: { path: .b } }
+- id: rev22-proposal-preview-says-when-a-view-shows-more
+  title: A proposed view is listed in the preview, with shows_more true where an approver could see what is hidden today
+  tags: [hosted, negative]
+  only: hosted
+  requires: [approvals, policies]
+  features: [approvals.argument_views, policies.retire]
+  advertises: [deployment_applied]
+  serves_proposal_member: approval_view
+  arguments_bytes: 4096
+  needs: [admin, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22g:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              policies:
+                - role: baseline
+                  rationale: Approvers see the amount.
+                  assessment:
+                    {
+                      side_effect_level: write,
+                      blast_radius: one_record,
+                      reversible: true,
+                      external_party: false,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: role, id: everyone }]
+                    targets: { tools: ['ext:r22g:${uniq}'] }
+                    config:
+                      { mode: ask, approval_view: { fields: [{ path: .amount, level: show }] } }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.views, length: 1 }
+          - { path: data.preview.views.0.tool_ref, equals: 'ext:r22g:${uniq}' }
+          - {
+              path: data.preview.views.0.view,
+              equals: { fields: [{ path: .amount, level: show }] },
+            }
+          - { path: data.preview.views.0.shows_more, equals: true }
+- id: rev22-proposal-preview-counts-only-policies-every-caller-holds
+  title: A policy of one role that shows the arguments does not make a proposed baseline that shows them to everyone's approvers count as nothing more than today
+  tags: [hosted, negative]
+  only: hosted
+  requires: [approvals, policies]
+  features: [approvals.argument_views, policies.retire]
+  advertises: [deployment_applied]
+  serves_proposal_member: approval_view
+  serves_policy_subject_type: role
+  arguments_bytes: 4096
+  needs: [admin, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22s:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: finance }]
+          targets: { tools: ['ext:r22s:${uniq}'] }
+          config: { mode: ask, approval_view: { default: show } }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              policies:
+                - role: baseline
+                  rationale: Approvers see the call.
+                  assessment:
+                    {
+                      side_effect_level: write,
+                      blast_radius: one_record,
+                      reversible: true,
+                      external_party: false,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: role, id: everyone }]
+                    targets: { tools: ['ext:r22s:${uniq}'] }
+                    config: { mode: ask, approval_view: { default: show } }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.views, length: 1 }
+          - { path: data.preview.views.0.shows_more, equals: true }
+- id: rev22-opener-view-keeps-the-rules-approvers
+  title: An opener sends its view and the policy and rule that asked; approvers read the view, and the approval asks for that rule's approvers only when the opener names it
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.opener_view, policies.rules, approvals.requirements, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin, opener]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22h:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22h:${uniq}'] }
+          config:
+            mode: always_allow
+            # Without facts the walk stops at the first rule, so only an opener that names the second keeps its approvers.
+            rules:
+              - when: [{ fact: amount, op: lte, value: 10 }]
+                then: always_allow
+              - when: [{ fact: amount, op: gt, value: 1000 }]
+                then: ask
+                approvers: [{ role: finance }]
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect:
+        status: 200
+      save: { version: data.version }
+    - name: the opener names the rule that asked
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r22h:${uniq}'
+            arg_digest: '1111111111111111111111111111111111111111111111111111111111111111'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view:
+              arguments: { amount: 5000, card: '•••• 4242' }
+              default: withhold
+              withheld: []
+              masked: [{ path: .card, mask: card_last4 }]
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' }, rule: 1 }]
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - {
+              path: data.action_digest,
+              equals: '1111111111111111111111111111111111111111111111111111111111111111',
+            }
+      save: { approval_id: data.approval.id }
+    - name: the approver reads the view the opener applied, a stand-in digest, and the rule's approvers
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { amount: 5000, card: '•••• 4242' } }
+          - { path: data.arguments_view.applied_by, equals: opener }
+          - {
+              path: data.action_digest,
+              not_equals: '1111111111111111111111111111111111111111111111111111111111111111',
+            }
+          - { path: data.requirements.0.approvers, equals: [{ role: finance }] }
+    - name: the opener reads the digest it sent
+      as: opener
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          [
+            {
+              path: data.action_digest,
+              equals: '1111111111111111111111111111111111111111111111111111111111111111',
+            },
+          ]
+    - name: the same call naming no policy does not ask for that rule's approvers
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r22h:${uniq}'
+            arg_digest: '2222222222222222222222222222222222222222222222222222222222222222'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect:
+        status: 200
+        body: [{ path: data.decision, equals: step_up }]
+      save: { bare_id: data.approval.id }
+    - as: opener
+      request: { method: GET, path: '/v1/approvals/${bare_id}' }
+      expect:
+        status: 200
+        body:
+          - {
+              path: data.requirements,
+              lacks_where: { key: approvers, equals: [{ role: finance }] },
+            }
+    - name: POST /v1/approvals takes the opener the same way
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:r22h:${uniq}'
+            arg_digest: '6666666666666666666666666666666666666666666666666666666666666666'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view:
+              arguments: { amount: 7000 }
+              default: withhold
+              withheld: []
+              masked: []
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' }, rule: 1 }]
+      expect: { status: 201 }
+      save: { opened_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${opened_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { amount: 7000 } }
+          - { path: data.arguments_view.applied_by, equals: opener }
+          - { path: data.requirements.0.approvers, equals: [{ role: finance }] }
+    - name: a policy whose mode allows cannot have asked by it, so naming neither rule nor stopped_at is refused
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r22h:${uniq}'
+            arg_digest: '7777777777777777777777777777777777777777777777777777777777777777'
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' } }]
+      expect: { status: 400, body: [{ path: member, equals: 'opener.evaluated[0].policy' }] }
+- id: rev22-opener-stopped-walk-keeps-the-policys-approvers-out
+  title: Where a fact the opener had no value for stopped a policy's walk, the approval asks for the stopping rule's approvers or the administrators, never the policy's, as for a call with arguments
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.opener_view, policies.rules, approvals.requirements, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin, opener]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22t:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts:
+            amount: { path: .amount, type: number }
+            n: { path: .n, type: number }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22t:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ role: support }]
+            rules:
+              - when: [{ fact: amount, op: lte, value: 10 }]
+                then: always_allow
+              - when: [{ fact: n, op: gt, value: 1000 }]
+                then: ask
+                approvers: [{ role: finance }]
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+      save: { version: data.version }
+    - name: a call with arguments that lack n stops at the second rule
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22t:${uniq}', arguments: { amount: 50 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.missing_facts, equals: [n] }
+      save: { direct_id: data.approval.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${direct_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.requirements.0.approvers, equals: [{ role: finance }] }]
+    - name: an opener that says so is asked for the same approvers
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r22t:${uniq}'
+            arg_digest: '9999999999999999999999999999999999999999999999999999999999999999'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: { amount: 50 }, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' }, stopped_at: 1 }]
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { stopped_id: data.approval.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${stopped_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.requirements.0.approvers, equals: [{ role: finance }] }]
+    - name: a walk stopped at a rule with no approvers of its own asks for the administrators
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r22t:${uniq}'
+            arg_digest: 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' }, stopped_at: 0 }]
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { administrators_id: data.approval.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${administrators_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.requirements.0.approvers, equals: [] }]
+    - name: stopped_at beside rule is refused
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r22t:${uniq}'
+            arg_digest: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated:
+              - { policy: { id: '${policy_id}', version: '${version}' }, rule: 1, stopped_at: 1 }
+      expect: { status: 400, body: [{ path: member, equals: 'opener.evaluated[0].stopped_at' }] }
+- id: rev22-opener-refusals
+  title: Opening with an opener is refused without evaluated, beside arguments, by a caller not allowed to, for a policy or rule that does not fit, and for a version that has moved on
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.opener_view, policies.rules, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin, opener, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22i:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { n: { path: .n, type: number } }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22i:${uniq}'] }
+          config:
+            { mode: ask, rules: [{ when: [{ fact: n, op: gt, value: 1 }], then: always_allow }] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+      save: { version: data.version }
+    - name: a second tool, with a policy that governs only it
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22il:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22il:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { elsewhere_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${elsewhere_id}/publish' }
+      expect: { status: 200 }
+      save: { elsewhere_version: data.version }
+    - name: a policy that does not govern the call
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+            }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${elsewhere_id}', version: '${elsewhere_version}' } }]
+      expect: { status: 400, body: [{ path: member, equals: 'opener.evaluated[0].policy' }] }
+    - name: a rule that does not ask
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+            }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' }, rule: 0 }]
+      expect: { status: 400, body: [{ path: member, equals: 'opener.evaluated[0].rule' }] }
+    - name: a walk stopped at a rule the version lacks
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+            }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' }, stopped_at: 1 }]
+      expect: { status: 400, body: [{ path: member, equals: 'opener.evaluated[0].stopped_at' }] }
+    - name: a policy named twice
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+            }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated:
+              - policy: { id: '${policy_id}', version: '${version}' }
+              - policy: { id: '${policy_id}', version: '${version}' }
+      expect: { status: 400, body: [{ path: member, equals: 'opener.evaluated[1].policy' }] }
+    - name: an element of a batch with opener beside arguments
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions/batch
+        body:
+          requests:
+            - action:
+                {
+                  tool_ref: 'ext:r22i:${uniq}',
+                  arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+                }
+              opener:
+                view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+                evaluated: []
+            - action: { tool_ref: 'ext:r22i:${uniq}', arguments: { a: 1 } }
+              opener:
+                view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+                evaluated: []
+      expect: { status: 400, body: [{ path: member, equals: 'requests[1].opener' }] }
+    - name: POST /v1/approvals refuses a caller that may not send an opener
+      as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '7777777777777777777777777777777777777777777777777777777777777777',
+            }
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            { view: { arguments: {}, default: withhold, withheld: [], masked: [] }, evaluated: [] }
+      expect: { status: 403, body: [{ path: type, matches: forbidden }] }
+    - name: POST /v1/approvals refuses opener beside arguments
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22i:${uniq}', arguments: { a: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            { view: { arguments: {}, default: withhold, withheld: [], masked: [] }, evaluated: [] }
+      expect: { status: 400, body: [{ path: type, matches: invalid_request }] }
+    - name: POST /v1/approvals refuses a version that is not the published one
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '7777777777777777777777777777777777777777777777777777777777777777',
+            }
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: 99 } }]
+      expect:
+        status: 409
+        body:
+          - { path: type, matches: policy_changed }
+          - { path: policy_id, equals: '${policy_id}' }
+    - name: evaluated is required
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+            }
+          opener: { view: { arguments: {}, default: withhold, withheld: [], masked: [] } }
+      expect: { status: 400, body: [{ path: type, matches: invalid_request }] }
+    - name: beside arguments
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22i:${uniq}', arguments: { a: 1 } }
+          opener:
+            { view: { arguments: {}, default: withhold, withheld: [], masked: [] }, evaluated: [] }
+      expect: { status: 400, body: [{ path: type, matches: invalid_request }] }
+    - name: a caller the deployment does not allow
+      as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+            }
+          opener:
+            { view: { arguments: {}, default: withhold, withheld: [], masked: [] }, evaluated: [] }
+      expect: { status: 403, body: [{ path: type, matches: forbidden }] }
+    - name: a policy that does not exist
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+            }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: pol_nowhere, version: 1 } }]
+      expect: { status: 400, body: [{ path: member, equals: 'opener.evaluated[0].policy' }] }
+    - name: a rule the version lacks
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22i:${uniq}',
+              arg_digest: '3333333333333333333333333333333333333333333333333333333333333333',
+            }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' }, rule: 3 }]
+      expect: { status: 400, body: [{ path: member, equals: 'opener.evaluated[0].rule' }] }
+    - name: a version that is not the published one refuses a batch whole
+      as: opener
+      request:
+        method: POST
+        path: /v1/decisions/batch
+        body:
+          requests:
+            - action:
+                {
+                  tool_ref: 'ext:r22i:${uniq}',
+                  arg_digest: '4444444444444444444444444444444444444444444444444444444444444444',
+                }
+              opener:
+                view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+                evaluated: [{ policy: { id: '${policy_id}', version: '${version}' } }]
+            - action:
+                {
+                  tool_ref: 'ext:r22i:${uniq}',
+                  arg_digest: '5555555555555555555555555555555555555555555555555555555555555555',
+                }
+              opener:
+                view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+                evaluated: [{ policy: { id: '${policy_id}', version: 99 } }]
+      expect:
+        status: 409
+        body:
+          - { path: type, matches: policy_changed }
+          - { path: policy_id, equals: '${policy_id}' }
+    - name: so the first element opened nothing
+      as: opener
+      request: { method: GET, path: '/v1/approvals?state=pending' }
+      expect:
+        status: 200
+        body:
+          - {
+              path: data,
+              lacks_where:
+                {
+                  key: action_digest,
+                  equals: '4444444444444444444444444444444444444444444444444444444444444444',
+                },
+            }
+- id: rev22-wildcard-ambiguous-fact-asks-under-exists
+  title: A wildcard path that selects several values makes its fact ambiguous, so a rule that asks exists cannot be evaluated and the call asks, while a count counts them
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [tools.facts_wildcard, policies.rules, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22j:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts:
+            price: { path: '.lines[*].price', type: number }
+            prices: { path: '.lines[*].price', type: count }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22j:${uniq}'] }
+          config:
+            mode: always_allow
+            rules:
+              - when: [{ fact: prices, op: gt, value: 2 }]
+                then: deny
+              - when: [{ fact: price, op: exists }]
+                then: deny
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: three prices are counted
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22j:${uniq}',
+              arguments: { lines: [{ price: 1 }, { price: 2 }, { price: 3 }] },
+            }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: deny }] }
+    - name: two prices are ambiguous, so the call asks
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            { tool_ref: 'ext:r22j:${uniq}', arguments: { lines: [{ price: 1 }, { price: 2 }] } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.missing_facts, equals: [price] }
+    - name: one price of another type is there, so it is not read as absent and the call asks
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22j:${uniq}', arguments: { lines: [{ price: '5' }] } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.missing_facts, equals: [price] }
+    - name: an empty list selects nothing, so its count has no value and is not 0
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22j:${uniq}', arguments: { lines: [] } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.missing_facts, equals: [prices] }
+- id: rev22-value-of-another-type-is-not-absent
+  title: A value of another type than its fact is there, so a rule that denies when the fact exists is not passed over and the call asks
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [tools.facts_wildcard, policies.rules, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22t:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts:
+            amount: { path: .order.amount, type: number }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22t:${uniq}'] }
+          config:
+            mode: always_allow
+            rules:
+              - when: [{ fact: amount, op: exists }]
+                then: deny
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a number is there, so the call is denied
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22t:${uniq}', arguments: { order: { amount: 5000 } } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: deny }] }
+    - name: the same amount sent as text asks
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22t:${uniq}', arguments: { order: { amount: '5000' } } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.missing_facts, equals: [amount] }
+    - name: so does something the path cannot go through
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22t:${uniq}', arguments: { order: 'amount=5000' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body: [{ path: data.decision, equals: step_up }]
+    - name: with no amount the rule is passed over
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22t:${uniq}', arguments: { order: {} } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: allow }] }
+- id: rev22-view-policy-without-one-stands-for-the-setting
+  title: A policy with no view that asked beside one with a view gives what the tool setting says, so a tool that shows no calls still shows none
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: [organization, role]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22m:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r22m:${uniq}'] }
+          config: { mode: ask, approval_view: { default: show } }
+      expect: { status: 201 }
+      save: { viewed: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${viewed}/publish' }
+      expect: { status: 200 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22m:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { plain: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${plain}/publish' }
+      expect: { status: 200 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22m:${uniq}', arguments: { a: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: {} }
+          - { path: data.arguments_view.default, equals: withhold }
+- id: rev22-join-of-an-approval-opened-without-a-view
+  title: A call with a view that joins an approval opened under the tool setting keeps what the setting hid hidden, and withholds the secrets of the input schema
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22n:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: opened while the tool shows no calls
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22n:${uniq}', arguments: { a: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { hidden_id: data.id }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${hidden_id}' }
+      expect: { status: 200 }
+      save: { real: data.action_digest }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22o:${uniq}'
+          transport: external
+          input_schema:
+            type: object
+            properties:
+              pin: { type: string, writeOnly: true }
+          side_effect_level: write
+          owner_kind: org
+          show_arguments_to_approvers: true
+      expect: { status: 201 }
+    - name: opened while the tool shows its calls, with no view
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22o:${uniq}', arguments: { a: 1, pin: '1234' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { secret_id: data.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22n:${uniq}', 'ext:r22o:${uniq}'] }
+          config: { mode: ask, approval_view: { default: show } }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22n:${uniq}', arguments: { a: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body: [{ path: data.id, equals: '${hidden_id}' }]
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${hidden_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments.a, exists: false }
+          - { path: data.action_digest, not_equals: '${real}' }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r22o:${uniq}', arguments: { a: 1, pin: '1234' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body: [{ path: data.id, equals: '${secret_id}' }]
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${secret_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { a: 1 } }
+          - { path: data.arguments_view.withheld, contains_members: { path: .pin } }
+- id: rev22-view-secret-under-show
+  title: A secret of the input schema under a view that shows everything is withheld from the approver and the simulation, and the approval has a stand-in digest
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22p:${uniq}'
+          transport: external
+          input_schema:
+            type: object
+            properties:
+              pin: { type: string, writeOnly: true }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22p:${uniq}'] }
+          config: { mode: ask, approval_view: { default: show } }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: creator_user
+      request:
+        method: POST
+        path: '/v1/policies/${policy_id}/simulate'
+        body:
+          action: { tool_ref: 'ext:r22p:${uniq}', arguments: { a: 1, pin: '1234' } }
+      expect:
+        status: 200
+        body: [{ path: data.approver_arguments.arguments, equals_canonical: { a: 1 } }]
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r22p:${uniq}', arguments: { a: 1, pin: '1234' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200 }
+      save: { approval_id: data.approval.id, real: data.action_digest }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { a: 1 } }
+          - { path: data.action_digest, not_equals: '${real}' }
+- id: rev22-opener-composes-requirements
+  title: An opener's call asks for what the rule it names asks, with its count and only its unconditional approvers, and for what every policy it does not name asks
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features:
+    [approvals.opener_view, policies.rules, approvals.requirements, approvals.quorum, tools.facts]
+  serves_policy_subject_type: [organization, role]
+  needs: [admin, opener]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22q:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r22q:${uniq}'] }
+          config:
+            mode: always_allow
+            # Without facts the walk stops at the first rule, so only an opener that names the second keeps its approvers.
+            rules:
+              - when: [{ fact: amount, op: lte, value: 10 }]
+                then: always_allow
+              - when: [{ fact: amount, op: gt, value: 1000 }]
+                then: ask
+                approvals_needed: 2
+                approvers:
+                  - { role: finance }
+                  - { role: cfo, when: [{ fact: amount, op: gt, value: 100000 }] }
+      expect: { status: 201 }
+      save: { named_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${named_id}/publish' }
+      expect: { status: 200 }
+      save: { named_version: data.version }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r22q:${uniq}'] }
+          config: { mode: ask, approvers: [{ role: security }] }
+      expect: { status: 201 }
+      save: { other_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${other_id}/publish' }
+      expect: { status: 200 }
+    - as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            {
+              tool_ref: 'ext:r22q:${uniq}',
+              arg_digest: '8888888888888888888888888888888888888888888888888888888888888888',
+            }
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${named_id}', version: '${named_version}' }, rule: 1 }]
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { approval_id: data.approval.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 2 }
+          - {
+              path: data.requirements,
+              contains_members: { approvers: [{ role: finance }], needed: 2 },
+            }
+          - {
+              path: data.requirements,
+              contains_members: { approvers: [{ role: security }], needed: 1 },
+            }
+- id: rev22-proposal-preview-no-warning-for-what-is-shown
+  title: A proposed view that shows nothing the views in force hide has shows_more false, and a role row names its subject
+  tags: [hosted]
+  only: hosted
+  requires: [approvals, policies]
+  features: [approvals.argument_views, policies.retire]
+  advertises: [deployment_applied, proposals]
+  serves_proposal_member: approval_view
+  serves_row_kind: role
+  serves_policy_subject_type: organization
+  arguments_bytes: 4096
+  needs: [admin, entitled]
+  steps:
+    - name: the organisation of the entitled person holds policies.role_subjects
+      as: entitled
+      request: { method: GET, path: /v1/capabilities }
+      expect:
+        status: 200
+        body: [{ path: data.entitlements, contains: policies.role_subjects }]
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r22r:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the organisation's published policy already shows the amount
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r22r:${uniq}'] }
+          config: { mode: ask, approval_view: { fields: [{ path: .amount, level: show }] } }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: entitled
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              policies:
+                - role: baseline
+                  rationale: Approvers see the amount.
+                  assessment:
+                    {
+                      side_effect_level: write,
+                      blast_radius: one_record,
+                      reversible: true,
+                      external_party: false,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: role, id: everyone }]
+                    targets: { tools: ['ext:r22r:${uniq}'] }
+                    config:
+                      { mode: ask, approval_view: { fields: [{ path: .amount, level: show }] } }
+                - role: role
+                  rationale: Members see the amount.
+                  assessment:
+                    {
+                      side_effect_level: write,
+                      blast_radius: one_record,
+                      reversible: true,
+                      external_party: false,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: role, id: member }]
+                    targets: { tools: ['ext:r22r:${uniq}'] }
+                    config:
+                      { mode: ask, approval_view: { fields: [{ path: .amount, level: show }] } }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.views, length: 2 }
+          - { path: data.preview.views.0.shows_more, equals: false }
+          - { path: data.preview.views.1.subject, equals: { type: role, id: member } }
+          - { path: data.preview.views.1.shows_more, equals: false }

@@ -59,14 +59,14 @@ describe('checkFactRows', () => {
     ]);
   });
 
-  it.each(['.amount', '.target.env', '.lines[0].price', '[0]', '.a-b._c', '.a[1][2]'])(
+  it.each(['.amount', '.target.env', '.lines[0].price', '[0]', '.a-b._c', '.a[1][2]', '.items[*]'])(
     'accepts the path %j',
     (path) => {
       expect(FACT_PATH.test(path)).toBe(true);
     }
   );
 
-  it.each(['', 'amount', '.', '..key', '.items[*]', '.a[-1]', '.1a', '.a b', '.a.', '.a[]'])(
+  it.each(['', 'amount', '.', '..key', '.items[**]', '.a[-1]', '.1a', '.a b', '.a.', '.a[]'])(
     'refuses the path %j',
     (path) => {
       expect(problems([row({ path })])).toEqual(['0:path:path_invalid']);

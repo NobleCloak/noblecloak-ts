@@ -88,6 +88,8 @@ export interface CallViewProps {
   readonly phase: 'open' | 'final' | 'unreturned';
   /** The service's reason the arguments are not shown (`Approval.arguments_state`); absent from a service that predates it. */
   readonly argumentsState?: string;
+  /** A view was applied to `arguments` (`Approval.arguments_view`), so they are not the full call. */
+  readonly viewed?: boolean;
   readonly t: Translate;
   /** Called with whether the digest reached the clipboard. */
   readonly onCopyResult: (copied: boolean) => void;
@@ -112,6 +114,7 @@ export function CallView({
   digest,
   phase,
   argumentsState,
+  viewed = false,
   t,
   onCopyResult,
 }: CallViewProps) {
@@ -155,7 +158,7 @@ export function CallView({
   return (
     <section aria-labelledby={headingId}>
       <h4 id={headingId} ref={headingRef} tabIndex={-1}>
-        {t('callFullHeading')}
+        {t(viewed ? 'callViewHeading' : 'callFullHeading')}
       </h4>
       {tooLarge ? <p role="alert">{t('callTooLarge')}</p> : <pre className="nc-json">{text}</pre>}
       {inexact > 0 ? <p role="alert">{t('callInexactNumbers', { count: inexact })}</p> : null}

@@ -98,7 +98,7 @@ describe('requirements on the card model', () => {
     const withRequirements = card(twoOfWhichOneMet());
     expect(withRequirements.status.line).toBe(without.status.line);
     expect(withRequirements.actions).toEqual(without.actions);
-    expect(withRequirements.version).toBe(4);
+    expect(withRequirements.version).toBe(5);
   });
 });
 

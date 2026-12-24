@@ -9,6 +9,7 @@ import { loadCommittedDocument } from '../spec/testing.js';
 import { createMock } from './app.js';
 import type { Mock, MockOptions } from './app.js';
 import { without } from './store.js';
+import { eventsDuring } from './stream.test-support.js';
 
 const spec = loadCommittedDocument();
 type Json = Record<string, unknown>;
@@ -84,45 +85,11 @@ const make = async (options: Partial<MockOptions> = {}) => {
     expect(answer.status, JSON.stringify(answer.body)).toBe(200);
     return answer.body.data as Json[];
   };
-  /**
-   * Opens the stream at `query` as `token`, runs `act`, and returns every event delivered until the stream has been
-   * quiet for 60 ms.
-   */
-  const events = async (
+  const events = (
     query: string,
     act: () => Promise<unknown>,
     token = tokens.creator_user
-  ): Promise<Json[]> => {
-    const response = await mock.app.request(`/v1/approvals/stream${query}`, {
-      headers: { authorization: `Bearer ${token}` },
-    });
-    expect(response.status).toBe(200);
-    const reader = (response.body as ReadableStream<Uint8Array>).getReader();
-    await act();
-    const decoder = new TextDecoder();
-    let buffer = '';
-    try {
-      for (;;) {
-        const next = await Promise.race([
-          reader.read(),
-          new Promise<'quiet'>((resolve) => {
-            setTimeout(() => {
-              resolve('quiet');
-            }, 60);
-          }),
-        ]);
-        if (next === 'quiet' || next.done) break;
-        buffer += decoder.decode(next.value);
-      }
-    } finally {
-      await reader.cancel();
-    }
-    return buffer
-      .split('\n\n')
-      .map((frame) => frame.split('\n').find((l) => l.startsWith('data: ')))
-      .filter((line): line is string => line !== undefined)
-      .map((line) => JSON.parse(line.slice(6)) as Json);
-  };
+  ): Promise<Json[]> => eventsDuring(mock, token, act, query);
   return {
     mock,
     tokens,

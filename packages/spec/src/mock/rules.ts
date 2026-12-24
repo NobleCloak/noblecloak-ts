@@ -21,8 +21,16 @@ export interface FactBinding {
 /** `ToolFacts`: the bindings of a tool, by fact name. */
 export type FactBindings = Readonly<Record<string, FactBinding>>;
 
-/** The facts of a call with a value, by name; a fact with no value is absent. */
-export type Facts = ReadonlyMap<string, Scalar>;
+/**
+ * Rev 22: a fact whose path selected more than one value where its type takes one. Every condition on it, `exists`
+ * included, is unevaluable.
+ */
+export const AMBIGUOUS: unique symbol = Symbol('ambiguous');
+
+/**
+ * The facts of a call, by name: the value, or `AMBIGUOUS`; a fact with no value is absent.
+ */
+export type Facts = ReadonlyMap<string, Scalar | typeof AMBIGUOUS>;
 
 /** `PolicyCondition.op`. */
 export type Op = 'eq' | 'ne' | 'in' | 'not_in' | 'gt' | 'gte' | 'lt' | 'lte' | 'exists';
@@ -88,15 +96,15 @@ export interface WalkResult {
 /** The truth of a condition: three-valued, as `ToolInvocationConfig` states. */
 export type Truth = 'true' | 'false' | 'unevaluable';
 
-/** One segment of a binding's path: a member name, or an array index. */
-type Segment = { readonly key: string } | { readonly index: number };
+/** One segment of a path: a member name, an array index, or (rev 22) every element of an array. */
+export type Segment =
+  { readonly key: string } | { readonly index: number } | { readonly all: true };
 
-const SEGMENT = /\.([A-Za-z_][A-Za-z0-9_-]*)|\[([0-9]+)\]/y;
+const SEGMENT = /\.([A-Za-z_][A-Za-z0-9_-]*)|\[([0-9]+)\]|\[(\*)\]/y;
 
 /**
- * The segments of `path`, or undefined when it is not in the deterministic subset `FactBinding.path` allows (a
- * wildcard or a recursive descent included): the schema refuses such a binding, and a reader that meets one reads
- * nothing.
+ * The segments of `path`, or undefined when it is not in the syntax `FactBinding.path` allows (a recursive descent,
+ * say): a reader that meets one reads nothing.
  */
 export function pathSegments(path: string): readonly Segment[] | undefined {
   const out: Segment[] = [];
@@ -105,7 +113,13 @@ export function pathSegments(path: string): readonly Segment[] | undefined {
     const at = SEGMENT.lastIndex;
     const match = SEGMENT.exec(path);
     if (match?.index !== at) return undefined;
-    out.push(match[1] === undefined ? { index: Number(match[2]) } : { key: match[1] });
+    out.push(
+      match[1] !== undefined
+        ? { key: match[1] }
+        : match[2] !== undefined
+          ? { index: Number(match[2]) }
+          : { all: true }
+    );
   }
   return out.length === 0 ? undefined : out;
 }
@@ -113,42 +127,69 @@ export function pathSegments(path: string): readonly Segment[] | undefined {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
+/** The values a path selects, in order. `wrongKind` is told of a value, not null, the next segment cannot go through. */
+function select(
+  args: unknown,
+  segments: readonly Segment[],
+  wrongKind: (value: unknown) => void
+): unknown[] {
+  let here: unknown[] = [args];
+  for (const segment of segments) {
+    here = here.flatMap((value) => {
+      if (value !== null && ('key' in segment ? !isRecord(value) : !Array.isArray(value)))
+        wrongKind(value);
+      if ('key' in segment)
+        return isRecord(value) && Object.hasOwn(value, segment.key) ? [value[segment.key]] : [];
+      if (!Array.isArray(value)) return [];
+      if ('all' in segment) return value as unknown[];
+      return segment.index < value.length ? [value[segment.index] as unknown] : [];
+    });
+  }
+  return here;
+}
+
 /**
  * The value of one fact of a call: the value at the binding's path of `args`, when it has the binding's JSON type
- * (a `count` is an array's length). Undefined when there is none: no arguments, a path that selects nothing, or a
- * value of another type. Nothing is coerced.
+ * (a `count` is an array's length). Rev 22: a path with `[*]` selects a set; a `count` is then the number of values
+ * selected, and any other type has a value only when exactly one is selected, more than one being `AMBIGUOUS`.
+ * Undefined when there is none: no arguments, or a path that selects nothing or null (a `count` with `[*]` over an empty
+ * array included). Nothing is coerced: any other value that is not what the path goes through, or not of the binding's
+ * type, is `AMBIGUOUS` (rev 22), never read as absent.
  */
 export function readFact(
   args: unknown,
   binding: FactBinding
-): { readonly value: Scalar } | undefined {
+): { readonly value: Scalar | typeof AMBIGUOUS } | undefined {
   const segments = pathSegments(binding.path);
-  if (segments === undefined) return undefined;
-  let here: unknown = args;
-  for (const segment of segments) {
-    if ('key' in segment) {
-      if (!isRecord(here) || !Object.hasOwn(here, segment.key)) return undefined;
-      here = here[segment.key];
-    } else {
-      if (!Array.isArray(here) || segment.index >= here.length) return undefined;
-      here = here[segment.index];
-    }
+  if (segments === undefined || args === undefined) return undefined;
+  const wrongKinds: unknown[] = [];
+  const selected = select(args, segments, (value) => wrongKinds.push(value));
+  if (wrongKinds.length > 0) return { value: AMBIGUOUS };
+  if (selected.length === 0) return undefined;
+  if (segments.some((segment) => 'all' in segment)) {
+    if (binding.type === 'count') return { value: selected.length };
+    if (selected.length > 1) return { value: AMBIGUOUS };
   }
+  const here = selected[0];
+  const otherType = here === null ? undefined : ({ value: AMBIGUOUS } as const);
   switch (binding.type) {
     case 'number':
-      return typeof here === 'number' && Number.isFinite(here) ? { value: here } : undefined;
+      return typeof here === 'number' && Number.isFinite(here) ? { value: here } : otherType;
     case 'string':
-      return typeof here === 'string' ? { value: here } : undefined;
+      return typeof here === 'string' ? { value: here } : otherType;
     case 'boolean':
-      return typeof here === 'boolean' ? { value: here } : undefined;
+      return typeof here === 'boolean' ? { value: here } : otherType;
     case 'count':
-      return Array.isArray(here) ? { value: here.length } : undefined;
+      return Array.isArray(here) ? { value: here.length } : otherType;
   }
 }
 
 /** Every fact of a call with a value, read through `bindings`. A call with no arguments has none. */
-export function readFacts(args: unknown, bindings: FactBindings | undefined): Map<string, Scalar> {
-  const out = new Map<string, Scalar>();
+export function readFacts(
+  args: unknown,
+  bindings: FactBindings | undefined
+): Map<string, Scalar | typeof AMBIGUOUS> {
+  const out = new Map<string, Scalar | typeof AMBIGUOUS>();
   if (bindings === undefined || args === undefined) return out;
   for (const [name, binding] of Object.entries(bindings)) {
     const read = readFact(args, binding);
@@ -159,12 +200,17 @@ export function readFacts(args: unknown, bindings: FactBindings | undefined): Ma
 
 const COMPARISONS: readonly Op[] = ['gt', 'gte', 'lt', 'lte'];
 
-/** The truth of `condition` over `facts`. A fact with no value is unevaluable, except under `exists`. */
+/**
+ * The truth of `condition` over `facts`. A fact with no value is unevaluable, except under `exists`; an ambiguous one
+ * is unevaluable under `exists` too.
+ */
 export function conditionTruth(condition: Condition, facts: Facts): Truth {
   const has = facts.has(condition.fact);
+  const read = facts.get(condition.fact) ?? null;
+  if (read === AMBIGUOUS) return 'unevaluable';
   if (condition.op === 'exists') return has ? 'true' : 'false';
   if (!has) return 'unevaluable';
-  const fact = facts.get(condition.fact) ?? null;
+  const fact: Scalar = read;
   const verdict = (yes: boolean): Truth => (yes ? 'true' : 'false');
   const value = condition.value;
   switch (condition.op) {

@@ -78,7 +78,8 @@ function tabLabel(
 
 function noBatchKey(
   block: BatchBlock
-): 'rowNoBatchReadable' | 'rowNoBatchWithheld' | 'rowNoBatchUnknown' {
+): 'rowNoBatchReadable' | 'rowNoBatchWithheld' | 'rowNoBatchUnknown' | 'rowNoBatchUnmatched' {
+  if (block === 'unmatched') return 'rowNoBatchUnmatched';
   if (block === 'readable') return 'rowNoBatchReadable';
   if (block === 'withheld') return 'rowNoBatchWithheld';
   return 'rowNoBatchUnknown';

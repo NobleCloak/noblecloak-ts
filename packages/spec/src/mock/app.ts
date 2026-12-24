@@ -2,8 +2,9 @@
  * The mock server: Hono over in-memory state seeded with fixtures. It serves the document so modules
  * and adapters can build before the facade exists. It is NOT a reference
  * implementation of policy: its `decide` is a fixture lookup, `mode` on a tool row, except for a call that a
- * published policy carrying rev 16 members (`rules`, `approvers`, `exclude`) matches, which it decides by composing
- * the matching policies (see `ruledDecision`).
+ * published policy carrying rev 16 members (`rules`, `approvers`, `exclude`) or (rev 22) `approval_view` matches,
+ * which it decides by composing the matching policies (see `ruledDecision`), and (rev 22) a call with an `opener`
+ * (see `openerDecision`).
  *
  * Request bodies are validated against the document's own schemas, so a client that drifts from the
  * contract fails here the way it would against the real thing.
@@ -54,10 +55,22 @@ import type {
   ApproverRef,
   Condition,
   FactBindings,
+  Facts,
   FactType,
+  Rule,
   RuleConfig,
   WalkResult,
 } from './rules.js';
+import {
+  BUILTIN_MASKS,
+  applyViews,
+  intersectShown,
+  sameJson,
+  secretPaths,
+  showsMore,
+  viewProblem,
+} from './views.js';
+import type { ApprovalView, ArgumentsView, DefaultLevel } from './views.js';
 import { MockState, PROBLEM_BASE, linkKey, toolKey, without } from './store.js';
 import type {
   Continuation,
@@ -144,6 +157,24 @@ export interface MockOptions {
    * feature is not advertised. Absent: served.
    */
   readonly tags?: boolean;
+  /**
+   * Rev 22: whether the mock serves `approvals.argument_views`, where it serves `approvals.requirements`. `false`
+   * starts it as a rev 21 deployment: a policy `approval_view` is 422 `unsupported_policy_form`, a proposal takes no
+   * `approval_view`, no approval or simulation carries a view of a policy, and the feature is not advertised.
+   * Absent: served.
+   */
+  readonly argumentViews?: boolean;
+  /**
+   * Rev 22: whether the mock serves `approvals.opener_view`, where it serves approvals. `false` starts it as a rev 21
+   * deployment: an `opener` member is 400 `invalid_request` and the feature is not advertised. Where it is served,
+   * only a service principal may send `opener`; any other caller is 403 `forbidden`. Absent: served.
+   */
+  readonly openerView?: boolean;
+  /**
+   * Rev 22: whether the mock serves `tools.facts_wildcard`. `false` starts it as a rev 21 deployment: a fact path
+   * with `[*]` is 400 `invalid_request` and the feature is not advertised. Absent: served.
+   */
+  readonly factsWildcard?: boolean;
   /**
    * Rev 21: whether the mock serves `approvals.created_by_owned`, where it serves approvals. `false` starts it as a
    * rev 20 deployment: `created_by=owned` is 400 `invalid_request`, only the creating principal reads an approval as
@@ -608,6 +639,14 @@ const CONFLICT_APPROVAL_ID_FEATURE = 'continuations.conflict_approval_id';
 const APPROVAL_TAGS_FEATURE = 'approvals.tags';
 /** Rev 21: the feature that says `created_by=owned` is served and the owner of a service principal reads its approvals as their creator. */
 const CREATED_BY_OWNED_FEATURE = 'approvals.created_by_owned';
+/** Rev 22: the feature that says a policy's `approval_view` is applied to what an approval shows of the arguments. */
+const ARGUMENT_VIEWS_FEATURE = 'approvals.argument_views';
+/** Rev 22: the feature that says an opener may apply the view itself and name the policies that asked. */
+const OPENER_VIEW_FEATURE = 'approvals.opener_view';
+/** Rev 22: the feature that says a fact path may hold `[*]`. */
+const FACTS_WILDCARD_FEATURE = 'tools.facts_wildcard';
+/** Rev 22: the member of `ToolInvocationConfig` served only under `approvals.argument_views`. */
+const VIEW_MEMBER = 'approval_view';
 /** Rev 21: the member that carries tags, on a request body, on `ToolInvocationConfig`, on a rule and on an approval. */
 const TAGS_MEMBER = 'tags';
 /** Rev 21: the format of one tag (`ApprovalTags.items.pattern`). */
@@ -638,8 +677,8 @@ function tagsProblem(value: unknown, at: string): string | undefined {
  * The `tool_invocation` forms the mock enforces (rev 11, `Capabilities.policy_forms`): every mode but the
  * provisional `not_granted`, which it refuses with 422 (see `policyWriteRefused`), every subject type, a target
  * of every tool, and the config members: rev 11's three, `rules` (rev 16) and, where it serves approvals, `approvers`
- * and `exclude` (rev 16) with the `approval_routing` kind, `approvals_needed` (rev 19) and `tags` (rev 21) (see
- * `policyForms`).
+ * and `exclude` (rev 16) with the `approval_routing` kind, `approvals_needed` (rev 19), `tags` (rev 21) and
+ * `approval_view` (rev 22) (see `policyForms`).
  */
 const POLICY_FORMS = {
   tool_invocation: {
@@ -655,6 +694,7 @@ const POLICY_FORMS = {
       'exclude',
       'approvals_needed',
       'tags',
+      'approval_view',
     ],
   },
   approval_routing: { config_members: ['org_admin_break_glass'] },
@@ -718,6 +758,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const tagsServed = (): boolean => served.has('approvals') && options.tags !== false;
   /** Rev 21: `approvals.created_by_owned` is served where approvals are, unless `MockOptions.owned` is `false`. */
   const ownedServed = (): boolean => served.has('approvals') && options.owned !== false;
+  /** Rev 22: `approvals.argument_views` is served where requirements are, unless `MockOptions.argumentViews` is `false`. */
+  const viewsServed = (): boolean => requirementsServed() && options.argumentViews !== false;
+  /** Rev 22: `approvals.opener_view` is served where approvals are, unless `MockOptions.openerView` is `false`. */
+  const openerServed = (): boolean => served.has('approvals') && options.openerView !== false;
+  /** Rev 22: `tools.facts_wildcard` is served unless `MockOptions.factsWildcard` is `false`. */
+  const wildcardServed = (): boolean => options.factsWildcard !== false;
   /** Rev 21: the names of an approval are served unless `MockOptions.names` is `false` (a rev 20 deployment omits them). */
   const namesServed = (): boolean => options.names !== false;
   /** Rev 21: the user who created each service principal (see `MockOptions.servicePrincipalCreators`). */
@@ -787,7 +833,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         (member) =>
           (requirementsServed() || !REQUIREMENT_MEMBERS.includes(member)) &&
           (quorumServed() || member !== QUORUM_MEMBER) &&
-          (policyTagsServed() || member !== TAGS_MEMBER)
+          (policyTagsServed() || member !== TAGS_MEMBER) &&
+          (viewsServed() || member !== VIEW_MEMBER)
       ),
       ...(options.restrictPolicyTargets === true ? { targets_all: false } : {}),
     };
@@ -1738,17 +1785,19 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
 
   /**
    * 400 `invalid_request` for arguments larger than the bound this deployment advertises, for a tool that
-   * keeps them for its approvers. The defect keeps them whatever their size.
+   * keeps them for its approvers, or (rev 22) a call kept for a view (`kept`). The defect keeps them whatever their
+   * size.
    */
   const argumentsTooLarge = (
     c: Ctx,
     tool: ToolRow,
-    args: Obj | undefined
+    args: Obj | undefined,
+    kept = false
   ): Response | undefined => {
     const bound = options.approvalArgumentsMaxBytes;
     if (bound === undefined || args === undefined || broken('arguments_bound_not_enforced'))
       return undefined;
-    if (!tool.show_arguments_to_approvers) return undefined;
+    if (!tool.show_arguments_to_approvers && !kept) return undefined;
     const bytes = new TextEncoder().encode(jcs(args as unknown as JsonValue)).length;
     if (bytes <= bound) return undefined;
     return problem(
@@ -1865,6 +1914,268 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return (wanted ?? []).filter((r) => !held.has(requirementKey(r)));
   };
 
+  // ---- argument views (rev 22) ----------------------------------------------------------------
+  /** What an opener sent: the arguments after its view, and what it hid. */
+  interface Opener {
+    readonly arguments: Obj;
+    readonly view: ArgumentsView;
+  }
+
+  const openerOf = (body: Obj): Opener | undefined => {
+    if (!isObj(body.opener) || !isObj(body.opener.view)) return undefined;
+    const { arguments: args, ...view } = body.opener.view as unknown as ArgumentsView & {
+      arguments: Obj;
+    };
+    return { arguments: args, view: { ...view, applied_by: 'opener' } };
+  };
+
+  /** The view a tool's setting stands for: everything, or nothing. */
+  const settingView = (tool: ToolRow): ApprovalView => ({
+    default: tool.show_arguments_to_approvers ? 'show' : 'withhold',
+  });
+
+  /**
+   * The views of the policies that contributed to a step-up, when one of them has a view: each its `approval_view`,
+   * and for one with none what the tool's setting says. Undefined when none has one: the setting alone decides.
+   */
+  const viewsOf = (
+    contributing: readonly { config: Obj }[],
+    tool: ToolRow
+  ): ApprovalView[] | undefined =>
+    viewsServed() && contributing.some((e) => e.config[VIEW_MEMBER] !== undefined)
+      ? contributing.map(
+          (e) => (e.config[VIEW_MEMBER] as ApprovalView | undefined) ?? settingView(tool)
+        )
+      : undefined;
+
+  const DEFAULTS: readonly DefaultLevel[] = ['withhold', 'redact', 'show'];
+
+  /** Two accounts of what was hidden, as one: the tighter default, and every path either withholds or masks. */
+  const mergeViews = (a: ArgumentsView, b: ArgumentsView): ArgumentsView => {
+    const once = <T extends { path: string }>(rows: readonly T[]): T[] => [
+      ...new Map(rows.map((row) => [row.path, row])).values(),
+    ];
+    const withheld = once([...a.withheld, ...b.withheld]);
+    return {
+      default: DEFAULTS.indexOf(a.default) <= DEFAULTS.indexOf(b.default) ? a.default : b.default,
+      withheld,
+      masked: once([...a.masked, ...b.masked]).filter(
+        (m) => !withheld.some((w) => w.path === m.path)
+      ),
+      applied_by: 'opener',
+    };
+  };
+
+  /** What an approval shows of its arguments, and what was hidden where a view applies. */
+  const shownArguments = (o: Obligation): { arguments: Obj; arguments_view?: ArgumentsView } => {
+    const args = o.arguments ?? {};
+    if (broken('view_not_applied')) return { arguments: args };
+    if (o.views === undefined)
+      return {
+        arguments: args,
+        ...(o.openerView === undefined ? {} : { arguments_view: o.openerView }),
+      };
+    const applied = applyViews(o.views, o.secrets ?? [], args);
+    return {
+      arguments: applied.arguments,
+      arguments_view:
+        o.openerView === undefined
+          ? applied.arguments_view
+          : mergeViews(o.openerView, applied.arguments_view),
+    };
+  };
+
+  /**
+   * A join takes the tighter of the approval's view and the call's (rev 22), and reports whether that changed
+   * anything a reader is given, whatever order the members of a view come in. Where the approval or the call has a
+   * view, an opener's included, one with none is the tool's setting. An opener's call leaves only what both show.
+   */
+  const joinView = (
+    o: Obligation,
+    call: { tool: ToolRow; views?: ApprovalView[]; opener?: Opener }
+  ): boolean => {
+    const given = (): unknown => [
+      hasView(o),
+      hidesArguments(o),
+      o.arguments === undefined ? null : shownArguments(o),
+    ];
+    const before = given();
+    if (call.opener !== undefined) {
+      const had = o.arguments === undefined ? undefined : shownArguments(o);
+      o.arguments =
+        had === undefined ? o.arguments : intersectShown(had.arguments, call.opener.arguments);
+      o.openerView =
+        had?.arguments_view === undefined
+          ? call.opener.view
+          : mergeViews(had.arguments_view, call.opener.view);
+      delete o.views;
+      delete o.secrets;
+    } else if (call.views !== undefined || hasView(o)) {
+      const held = o.views ?? (o.openerView === undefined ? [settingView(call.tool)] : []);
+      const joined = [...held, ...(call.views ?? [settingView(call.tool)])];
+      o.views = [...new Map(joined.map((v) => [JSON.stringify(v), v])).values()];
+      o.secrets = o.secrets ?? secretPaths(call.tool.input_schema);
+    }
+    return !sameJson(given(), before);
+  };
+
+  /** Whether an approval's view hides anything, whatever its arguments are. An opener's view counts as one that does. */
+  const hidesArguments = (o: Obligation): boolean =>
+    o.openerView !== undefined ||
+    (o.secrets?.length ?? 0) > 0 ||
+    (o.views ?? []).some(
+      (v) =>
+        (v.default ?? 'withhold') !== 'show' || (v.fields ?? []).some((f) => f.level !== 'show')
+    );
+
+  /** The stand-in digest of each approval that needs one: random, so no guess at a hidden value can be tested. */
+  const standIns = new Map<string, string>();
+  /**
+   * `action_digest` as `reader` is given it (rev 22): the digest of the arguments, or on an approval whose view hides
+   * anything, for every reader but its creator (and owner), a stand-in.
+   */
+  const digestFor = (o: Obligation, reader: Principal): string => {
+    if (
+      !hidesArguments(o) ||
+      readsArgumentsAsCreator(o, reader) ||
+      broken('view_digest_not_stand_in')
+    )
+      return o.argDigest;
+    let standIn = standIns.get(o.id);
+    if (standIn === undefined) {
+      standIn = Array.from(crypto.getRandomValues(new Uint8Array(32)), (b) =>
+        b.toString(16).padStart(2, '0')
+      ).join('');
+      standIns.set(o.id, standIn);
+    }
+    return standIn;
+  };
+
+  /**
+   * Rev 22: the refusals of an `opener` member that need no policy, at `at` (`''` or `requests[0].`): a deployment
+   * that does not serve the feature, `arguments` beside it, and a caller that may not send one. The defects let
+   * `arguments` through, or anyone send it.
+   */
+  const openerRefused = (c: Ctx, body: Obj, at = ''): Response | undefined => {
+    if (body.opener === undefined) return undefined;
+    const member = `${at}opener`;
+    if (!openerServed())
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        `${member}: this deployment does not take an opener's view (approvals.opener_view is not listed).`,
+        { member }
+      );
+    if (
+      isObj(body.action) &&
+      body.action.arguments !== undefined &&
+      !broken('opener_beside_arguments_accepted')
+    )
+      return problem(c, 400, 'invalid_request', `${member} is not sent beside action.arguments.`, {
+        member,
+      });
+    if (principalOf(c).kind !== 'service' && !broken('opener_open_to_anyone'))
+      return problem(c, 403, 'forbidden', 'This caller may not send an opener statement.');
+    return undefined;
+  };
+
+  /** One element of `opener.evaluated`. */
+  interface Evaluated {
+    readonly policy: { readonly id: string; readonly version: number };
+    readonly rule?: number;
+    readonly stopped_at?: number;
+    readonly approvers?: readonly number[];
+  }
+  const evaluatedOf = (body: Obj): readonly Evaluated[] =>
+    isObj(body.opener) && Array.isArray(body.opener.evaluated)
+      ? (body.opener.evaluated as Evaluated[])
+      : [];
+
+  /**
+   * The approver list `item` says applies in `config`, with the count that goes with it where that is not the
+   * policy's own: the named rule's when it has one, else the policy's; where the walk stopped, the stopping rule's
+   * when it asks and has one, else none and a count of 1, never the policy's (as `walkRules` gives for a call with
+   * arguments).
+   */
+  const openerApprovers = (
+    config: Obj,
+    item: Evaluated
+  ): { readonly list: readonly Approver[]; readonly needed?: number } => {
+    const rules = (config.rules as Rule[] | undefined) ?? [];
+    const stopped = item.stopped_at === undefined ? undefined : rules[item.stopped_at];
+    const rule = item.rule === undefined ? undefined : rules[item.rule];
+    const own = stopped?.then === 'ask' ? stopped : rule;
+    if (own?.approvers !== undefined)
+      return { list: own.approvers, needed: own.approvals_needed ?? 1 };
+    if (stopped !== undefined) return { list: [], needed: 1 };
+    return { list: (config.approvers as readonly Approver[] | undefined) ?? [] };
+  };
+
+  /**
+   * Rev 22: the refusals of `opener.evaluated` against the policies in force. 400 naming the member: a policy named
+   * twice, one that does not exist, is no `tool_invocation` policy or does not match the call; a `rule` its version
+   * lacks or that does not ask; a `stopped_at` its version lacks or beside `rule`; neither of the two where the mode
+   * is `always_allow`; an approver index past the list that applies. A version that is not the published one is 409
+   * `policy_changed`.
+   */
+  const evaluatedRefused = (c: Ctx, body: Obj, at = ''): Response | undefined => {
+    const items = evaluatedOf(body);
+    if (items.length === 0) return undefined;
+    const action = (body.action ?? {}) as Obj;
+    const tool = callableToolOf(c, String(action.tool_ref));
+    if (tool === undefined) return undefined;
+    const p = principalOf(c);
+    const holder = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
+    const named = new Set<string>();
+    for (const [i, item] of items.entries()) {
+      const where = `${at}opener.evaluated[${String(i)}]`;
+      const bad = (member: string, why: string): Response =>
+        problem(c, 400, 'invalid_request', `${member}: ${why}`, { member });
+      if (named.has(item.policy.id)) return bad(`${where}.policy`, 'the policy is named twice.');
+      named.add(item.policy.id);
+      const row = state.policies.get(item.policy.id);
+      if (row?.org !== p.org) return bad(`${where}.policy`, 'there is no such policy.');
+      const published = inForce(item.policy.id);
+      const version = published ?? (state.policyVersions.get(item.policy.id) ?? []).at(-1);
+      if (
+        version?.kind !== 'tool_invocation' ||
+        !targetsCover(version.targets, tool.tool_ref) ||
+        !version.subjects.some((subject) => holder(subject))
+      )
+        return bad(`${where}.policy`, 'it does not govern this call.');
+      if (published?.version !== item.policy.version && !broken('opener_version_unchecked'))
+        return problem(
+          c,
+          409,
+          'policy_changed',
+          'A policy the opener evaluated is no longer published at the version it named.',
+          { policy_id: item.policy.id }
+        );
+      const rules = Array.isArray(version.config.rules) ? (version.config.rules as Rule[]) : [];
+      const rule = item.rule === undefined ? undefined : rules[item.rule];
+      if (item.rule !== undefined && rule?.then !== 'ask')
+        return bad(`${where}.rule`, 'the version has no rule there that asks.');
+      if (item.stopped_at !== undefined && item.rule !== undefined)
+        return bad(`${where}.stopped_at`, 'it is not sent beside rule.');
+      if (item.stopped_at !== undefined && rules[item.stopped_at] === undefined)
+        return bad(`${where}.stopped_at`, 'the version has no rule there.');
+      if (
+        item.rule === undefined &&
+        item.stopped_at === undefined &&
+        version.config.mode === 'always_allow'
+      )
+        return bad(
+          `${where}.policy`,
+          'its mode allows, so rule or stopped_at must say why it asked.'
+        );
+      const { list } = openerApprovers(version.config, item);
+      if ((item.approvers ?? []).some((index) => index >= list.length))
+        return bad(`${where}.approvers`, 'the list that applies has no entry there.');
+    }
+    return undefined;
+  };
+
   /**
    * Opens an obligation, or returns the open one. A Response is a refusal; `rejectedDuplicate` is the
    * rejected-duplicate rule's refusal, which a decision answers `deny` and `POST /v1/approvals` 409.
@@ -1891,6 +2202,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       policyTags?: readonly string[];
       /** Rev 21: the caller's tags, already validated. */
       callerTags?: readonly string[];
+      /** Rev 22: the views of the contributing policies, when one of them has one (see `viewsOf`). */
+      views?: ApprovalView[];
+      /** Rev 22: what an opener sent in place of the arguments. */
+      opener?: Opener;
     }
   ):
     | { obligation: Obligation; created: boolean }
@@ -1899,7 +2214,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const p = principalOf(c);
     const surface = surfaceMayNotOpen(c);
     if (surface !== undefined) return surface;
-    const tooLarge = argumentsTooLarge(c, args.tool, args.arguments);
+    const tooLarge = argumentsTooLarge(
+      c,
+      args.tool,
+      args.opener?.arguments ?? args.arguments,
+      args.views !== undefined || args.opener !== undefined
+    );
     if (tooLarge !== undefined) return tooLarge;
     const callerTags = args.callerTags ?? [];
     // Rev 21: tags are never part of the identity. The defect files the call under its caller tags too, so the same
@@ -1962,8 +2282,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           (existing as Obligation & { explicit?: boolean }).explicit = true;
         }
       }
-      // One `approval.updated` for whatever the join changed: requirements gained, tags added.
+      // One `approval.updated` for whatever the join changed: requirements gained, tags added, the view tightened.
       if (!broken('tags_merged_on_conflict') && joinTags(existing)) changed = true;
+      if (!broken('join_view_not_tightened') && joinView(existing, args)) changed = true;
       // The defect `join_event_unchanged` emits `approval.updated` for a join that changed nothing.
       if (changed || broken('join_event_unchanged')) notify(existing);
       return { obligation: existing, created: false };
@@ -1988,11 +2309,20 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       toolRef: args.tool.tool_ref,
       kind: 'tool_invocation',
       argDigest: args.digest,
-      // Kept only for a tool whose approvers are shown the call, and only from this opening request.
+      // Kept only for a tool whose approvers are shown the call or (rev 22) a call a view applies to, and only from
+      // this opening request. An opener's view is what is kept of its call.
       arguments:
-        args.tool.show_arguments_to_approvers || broken('arguments_without_opt_in')
-          ? args.arguments
-          : undefined,
+        args.opener !== undefined
+          ? args.opener.arguments
+          : args.tool.show_arguments_to_approvers ||
+              args.views !== undefined ||
+              broken('arguments_without_opt_in')
+            ? args.arguments
+            : undefined,
+      ...(args.opener === undefined ? {} : { openerView: args.opener.view }),
+      ...(args.views === undefined
+        ? {}
+        : { views: args.views, secrets: secretPaths(args.tool.input_schema) }),
       state: 'pending',
       resolution: undefined,
       continuation: args.continuation ?? { kind: 'mcp_held', delivery: 'held' },
@@ -2049,12 +2379,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       };
     }
     // Rev 16: a call a rule-bearing policy matches is decided by composing the policies that match it.
-    const ruled = ruledDecision(c, body, tool);
+    const ruled = composedDecision(c, body, tool);
     const policy =
       ruled === undefined
         ? policyMember(asNamed(tool), broken('null_policy_on_default'))
         : { policy: { ...ruled.policy, side_effect_level: tool.side_effect_level } };
-    const mode: string = ruled?.mode ?? tool.mode;
+    const mode: string = modeOf(body, ruled, tool);
+    const opener = openerOf(body);
     // Rev 16: a step-up names the facts whose absence made a contributing policy ask.
     const missing =
       ruled?.missing_facts === undefined ? {} : { missing_facts: ruled.missing_facts };
@@ -2108,7 +2439,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
             policy: ruled.policy,
             ...(ruled.requirements === undefined ? {} : { requirements: ruled.requirements }),
             ...(ruled.tags === undefined ? {} : { policyTags: ruled.tags }),
+            ...(ruled.views === undefined ? {} : { views: ruled.views }),
           }),
+      ...(opener === undefined ? {} : { opener }),
       // Rev 21: a call the fixture decides still carries the tags of the policies that match it.
       ...(ruled === undefined && fixtureTags !== undefined ? { policyTags: fixtureTags } : {}),
       // Rev 21: the caller's tags, checked when the request was read (see `bodyTagsRefused`); used only here, on a
@@ -2161,8 +2494,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   };
 
   app.post('/v1/decisions', async (c) => {
-    const parsed = await validatedBody(c, (body) => bodyTagsRefused(c, body));
+    const parsed = await validatedBody(
+      c,
+      (body) => bodyTagsRefused(c, body) ?? openerRefused(c, body)
+    );
     if ('response' in parsed) return parsed.response;
+    const refusedEvaluation = evaluatedRefused(c, parsed.body);
+    if (refusedEvaluation !== undefined) return refusedEvaluation;
     const decision = await decide(c, parsed.body);
     return decision instanceof Response ? decision : ok(c, decision);
   });
@@ -2210,7 +2548,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       const actor = isObj(item.actor) ? item.actor : {};
       const scope = resolveScope(c, actor.run_id);
       if (scope instanceof Response) continue;
-      const mode = ruledDecision(c, item, tool)?.mode ?? tool.mode;
+      const mode = modeOf(item, composedDecision(c, item, tool), tool);
       if (mode === 'deny' || mode === 'not_granted' || mode === 'always_allow') continue;
       // An element `decide` refuses on its own, before it would open anything, is left to it: the batch then gets
       // the refusal a single decision gets (the continuation guard, the approver surface, the arguments bound).
@@ -2258,7 +2596,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       Array.isArray(body.requests)
         ? (body.requests as unknown[])
             .map((item, i) =>
-              isObj(item) ? bodyTagsRefused(c, item, `requests[${String(i)}].`) : undefined
+              isObj(item)
+                ? (bodyTagsRefused(c, item, `requests[${String(i)}].`) ??
+                  openerRefused(c, item, `requests[${String(i)}].`))
+                : undefined
             )
             .find((refusal) => refusal !== undefined)
         : undefined
@@ -2266,6 +2607,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if ('response' in parsed) return parsed.response;
     const refusal = batchTooLarge(c, (parsed.body.requests as Obj[]).length, limits.decisions);
     if (refusal !== undefined) return refusal;
+    // Rev 22: a policy an opener evaluated that has moved on refuses the batch whole, before anything is decided.
+    for (const [i, item] of (parsed.body.requests as Obj[]).entries()) {
+      const refused = evaluatedRefused(c, item, `requests[${String(i)}].`);
+      if (refused !== undefined) return refused;
+    }
     // Rev 20: a conflict between elements, or with an obligation already stored, refuses the batch whole before any
     // element is decided: nothing is stored. A conflict between elements names no approval; one with a stored
     // obligation names it. The defect decides in order instead: earlier elements are stored, a later one conflicts
@@ -2378,6 +2724,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const policyOfApproval = (o: Obligation): Obligation['policy'] =>
     o.policy ?? (broken('policy_synthesised_on_default_approval') ? DEFAULT_POLICY : undefined);
 
+  /** Whether a view applies to the arguments of `o` (rev 22). */
+  const hasView = (o: Obligation): boolean => o.views !== undefined || o.openerView !== undefined;
+
   /**
    * Whether `reader` is shown the arguments of `o`: only on the single read, only while the tool shows its
    * arguments to approvers (read now), and only to the approval's creator (rev 21: or its owner) or a principal
@@ -2386,6 +2735,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const mayShowArguments = (o: Obligation, reader: Principal, singleRead: boolean): boolean => {
     const tool = toolOfApproval(o);
     const optedIn =
+      // Rev 22: where a view applies, the tool's setting is no condition.
+      hasView(o) ||
       tool?.show_arguments_to_approvers === true ||
       broken('arguments_without_opt_in') ||
       broken('arguments_kept_when_setting_off');
@@ -2455,7 +2806,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       return 'final';
     }
     const tool = toolOfApproval(o);
-    const setOn = tool?.show_arguments_to_approvers === true;
+    const setOn = tool?.show_arguments_to_approvers === true || hasView(o);
     if (broken('ineligible_reader_learns_tool_setting') && !setOn) return 'not_enabled';
     // Rev 21: the owner of a service principal's approval is told what its creator is told.
     const creator = readsArgumentsAsCreator(o, reader);
@@ -2548,7 +2899,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       state: o.state,
       tool_ref: o.toolRef,
       obligation_kind: o.kind,
-      action_digest: o.argDigest,
+      action_digest: digestFor(o, reader),
       scope_id: o.scopeId,
       side_effect_level: o.sideEffect,
       continuation_kind: o.continuation.kind,
@@ -2592,7 +2943,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     )
       out.blocked_on = blocked;
     if (o.arguments !== undefined && mayShowArguments(o, reader, singleRead))
-      out.arguments = o.arguments;
+      Object.assign(out, shownArguments(o));
     // Rev 14: what approving would change, on the single read of a pending approval, to a reader who may approve
     // it. The defect shows it to every reader who sees the approval.
     if (
@@ -2814,7 +3165,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
             'identity_not_accepted',
             'An approval id is an identity assertion and is not accepted from a body.'
           )
-        : bodyTagsRefused(c, body)
+        : (bodyTagsRefused(c, body) ?? openerRefused(c, body))
     );
     if ('response' in parsed) return parsed.response;
     const body = parsed.body;
@@ -2839,7 +3190,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (scope instanceof Response) return scope;
     // Rev 16: the requirements a step-up of the same call would carry, from the policies that match it, so that an
     // approval opened here is routed as one a decision opens. A proposal is no tool a policy governs.
-    const ruled = proposed === undefined ? ruledDecision(c, body, tool) : undefined;
+    const refusedEvaluation = evaluatedRefused(c, body);
+    if (refusedEvaluation !== undefined) return refusedEvaluation;
+    const ruled = proposed === undefined ? composedDecision(c, body, tool) : undefined;
+    const opener = openerOf(body);
     const policyTags =
       proposed !== undefined
         ? undefined
@@ -2858,6 +3212,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(ruled?.requirements === undefined
         ? {}
         : { policy: ruled.policy, requirements: ruled.requirements }),
+      ...(ruled?.views === undefined ? {} : { views: ruled.views }),
+      ...(opener === undefined ? {} : { opener }),
       // Rev 21: the policy tags a step-up of the same call would carry, then the caller's.
       ...(policyTags === undefined ? {} : { policyTags }),
       callerTags: callerTagsOf(body),
@@ -3191,7 +3547,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         'not_eligible',
         'The principal that created an obligation, a service principal and a user who may not approve cannot resolve it.'
       );
-    if (digest !== o.argDigest && !broken('ignore_stale_digest')) {
+    // Rev 22: compared with the value this caller would be given on a read, and nothing else.
+    if (digest !== digestFor(o, p) && !broken('ignore_stale_digest')) {
       return problem(
         c,
         409,
@@ -3906,6 +4263,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           `${at}config.rules`
         );
     }
+    // Rev 22: a view where the mock does not apply one, as a member `policy_forms` does not list.
+    if (config[VIEW_MEMBER] !== undefined && !viewsServed())
+      return unsupportedForm(
+        c,
+        `${at}config.${VIEW_MEMBER}`,
+        'this deployment does not apply argument views.'
+      );
     if (quorumServed()) {
       // Rev 19: a count no list of named users can meet is refused when it is written; any other list only when an
       // approval opens (as `eligible_count`), since roles and conditions change who is on it.
@@ -4043,6 +4407,27 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       );
     return kind === 'tool_invocation' ? ruleMembersRefused(c, body, config, at) : undefined;
   };
+  /**
+   * Rev 22: the refusal of the `approval_view` of one written policy, naming its member, before the body is checked
+   * against its schema (whose refusals name none): against the input schema of each tool the policy names. The defect
+   * checks nothing here.
+   */
+  const viewRefused = (c: Ctx, body: unknown, at = ''): Response | undefined => {
+    if (!viewsServed() || broken('view_write_unchecked') || !isObj(body)) return undefined;
+    if (body.kind !== 'tool_invocation' || !isObj(body.config)) return undefined;
+    const org = principalOf(c).org;
+    const refs = targetRefs(body.targets);
+    const schemas = [...state.tools.values()]
+      .filter((t) => t.org === org && refs.includes(t.tool_ref))
+      .map((t) => t.input_schema);
+    for (const schema of schemas.length === 0 ? [{}] : schemas) {
+      const found = viewProblem(body.config[VIEW_MEMBER], schema);
+      if (found === undefined) continue;
+      const member = `${at}config.${VIEW_MEMBER}.${found.member}`;
+      return problem(c, 400, 'invalid_request', `${member}: ${found.why}`, { member });
+    }
+    return undefined;
+  };
   /** The members of a version a write sets. */
   const writtenVersion = (c: Ctx, body: Obj, version: number, name: string): PolicyVersion => {
     const p = principalOf(c);
@@ -4147,7 +4532,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         'forbidden',
         'Only an administrator of the organisation authors policies.'
       );
-    const parsed = await validatedBody(c);
+    const parsed = await validatedBody(c, (body) => viewRefused(c, body));
     if ('response' in parsed) return parsed.response;
     const refused = policyWriteRefused(c, parsed.body);
     if (refused !== undefined) return refused;
@@ -4205,7 +4590,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   app.post('/v1/policies/simulate', async (c) => {
     // L4: the administrator check for a `subject` runs before the body is validated, so a caller who may not
     // simulate as a subject learns nothing of the body's shape (403, never 400 or 422).
-    const parsed = await validatedBody(c, (body) => subjectForbidden(c, body.subject));
+    const parsed = await validatedBody(
+      c,
+      (body) =>
+        subjectForbidden(c, body.subject) ??
+        (Array.isArray(body.policies)
+          ? (body.policies as unknown[])
+              .map((policy, at) => viewRefused(c, policy, `policies[${String(at)}].`))
+              .find((refusal) => refusal !== undefined)
+          : undefined)
+    );
     if ('response' in parsed) return parsed.response;
     const bodies = parsed.body.policies as Obj[];
     for (const [at, proposal] of bodies.entries()) {
@@ -4353,7 +4747,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         'forbidden',
         'Only an administrator of the organisation authors policies.'
       );
-    const parsed = await validatedBody(c);
+    const parsed = await validatedBody(c, (body) => viewRefused(c, body));
     if ('response' in parsed) return parsed.response;
     const refused = policyWriteRefused(c, parsed.body);
     if (refused !== undefined) return refused;
@@ -4515,7 +4909,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const mode = String(config.mode);
     if (!rulesServed() || broken('rules_ignored')) return { result: mode };
     const ruleConfig = config as unknown as RuleConfig;
-    const known = facts as ReadonlyMap<string, string | number | boolean | null>;
+    // The defect reads an ambiguous fact as one with no value, so that `exists` on it is false.
+    const known = broken('ambiguous_fact_read_as_absent')
+      ? new Map([...(facts as Facts)].filter(([, value]) => typeof value !== 'symbol'))
+      : (facts as Facts);
     if (!broken('missing_fact_falls_to_mode')) return walkRules(ruleConfig, known);
     for (const [index, rule] of (ruleConfig.rules ?? []).entries()) {
       const one = walkRules({ mode, rules: [rule] }, known);
@@ -4536,6 +4933,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     QUORUM_MEMBER,
     // `tags` is not here (rev 21): a policy's tags never change who may resolve, so a policy that carries only tags
     // leaves the decision to the fixture (see `fixturePolicyTags`, which still lands them on the approval).
+  ];
+
+  /** `RULE_BEARING`, with `approval_view` where views are served and, under its defect, `tags`. */
+  const ruleBearingMembers = (): readonly string[] => [
+    ...RULE_BEARING,
+    ...(viewsServed() ? [VIEW_MEMBER] : []),
+    ...(broken('policy_tags_change_eligibility') ? [TAGS_MEMBER] : []),
   ];
 
   /** The published `tool_invocation` policies of the caller's organisation that cover `tool` for a subject the caller holds. */
@@ -4609,7 +5013,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    */
   const requirementsOf = (
     contributing: readonly { id: string; version: PolicyVersion; walk: WalkResult }[],
-    facts: ReadonlyMap<string, string | number | boolean | null>
+    facts: Facts
   ): Requirement[] => {
     const out: Requirement[] = [];
     const byKey = new Map<string, Requirement>();
@@ -4655,7 +5059,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * `approvals.requirements` is served, and the facts that stopped the walk of a policy that asked
    * (`Decision.missing_facts`), when any did. Rev 19 adds `approvals_needed` and rev 21 `tags` to the members that make
    * a policy rule-bearing (`RULE_BEARING`); a composed ask carries the tags of the policies that asked, where policy
-   * tags are served.
+   * tags are served. Rev 22: `approval_view` makes a policy rule-bearing too, where views are served.
    */
   const ruledDecision = (
     c: Ctx,
@@ -4669,14 +5073,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         missing_facts?: string[];
         /** Rev 21: the tags of the policies that asked (see `policyTagsOf`), where policy tags are served. */
         tags?: string[];
+        /** Rev 22: the views of the policies that asked, when one of them has a view (see `viewsOf`). */
+        views?: ApprovalView[];
       }
     | undefined => {
     if (!rulesServed()) return undefined;
     const action = isObj(body.action) ? body.action : {};
     const matched = matchedPolicies(c, body, tool);
-    const ruleBearing = broken('policy_tags_change_eligibility')
-      ? [...RULE_BEARING, TAGS_MEMBER]
-      : RULE_BEARING;
+    const ruleBearing = ruleBearingMembers();
     if (!matched.some((m) => ruleBearing.some((member) => m.version.config[member] !== undefined)))
       return undefined;
     const facts = readFacts(isObj(action.arguments) ? action.arguments : undefined, tool.facts);
@@ -4691,16 +5095,107 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const missing = [...new Set(contributing.flatMap((e) => e.walk.missing_facts ?? []))];
     const requirements =
       asks && requirementsServed() ? requirementsOf(contributing, facts) : undefined;
+    const views = asks
+      ? viewsOf(
+          contributing.map((e) => e.version),
+          tool
+        )
+      : undefined;
     return {
       mode,
       policy: { id: deciding.id, version: deciding.version.version },
       ...(missing.length > 0 ? { missing_facts: missing } : {}),
       ...(requirements === undefined ? {} : { requirements }),
+      ...(views === undefined ? {} : { views }),
       // Policy tags are served only where requirements are (`policyTagsServed` implies `requirementsServed`).
       ...(requirements !== undefined && policyTagsServed()
         ? { tags: policyTagsOf(requirements, contributing) }
         : {}),
     };
+  };
+
+  /**
+   * Rev 22: the decision of a call an opener sends a view of, or undefined when no matching policy is one it names
+   * or a rule-bearing one (`ruleBearingMembers`), and the fixture decides. A policy the opener names asks as if its
+   * rule had matched, or as a walk that stopped at the rule it says (`openerApprovers`), with the approver entries
+   * the opener says are in force, unless the deployment reaches a `deny` of it without a fact; every other matching
+   * policy is evaluated with no facts. The defects leave out what the opener named, and read a stopped walk as one
+   * no rule matched.
+   */
+  const openerDecision = (c: Ctx, body: Obj, tool: ToolRow): ReturnType<typeof ruledDecision> => {
+    if (!rulesServed()) return undefined;
+    const named = new Map(
+      (broken('opener_evaluated_ignored') ? [] : evaluatedOf(body)).map((e) => [e.policy.id, e])
+    );
+    const matched = matchedPolicies(c, body, tool);
+    const ruleBearing = ruleBearingMembers();
+    if (
+      !matched.some(
+        (m) => named.has(m.id) || ruleBearing.some((k) => m.version.config[k] !== undefined)
+      )
+    )
+      return undefined;
+    const none: Facts = new Map();
+    const evaluated = matched.map((m) => {
+      const own = evaluatePolicy(m.version.config, none);
+      const item = named.get(m.id);
+      if (item === undefined || own.result === 'deny' || own.result === 'not_granted')
+        return { ...m, walk: own };
+      // Named with neither a rule nor a stop, its mode decided: one that denies denies.
+      const { mode } = m.version.config;
+      if (
+        item.rule === undefined &&
+        item.stopped_at === undefined &&
+        (mode === 'deny' || mode === 'not_granted')
+      )
+        return { ...m, walk: { result: mode } };
+      const { list, needed } = openerApprovers(
+        m.version.config,
+        item.stopped_at !== undefined && broken('opener_stop_read_as_mode')
+          ? { policy: item.policy }
+          : item
+      );
+      const inForceEntries = list.filter((approver, i) =>
+        item.approvers === undefined ? approver.when === undefined : item.approvers.includes(i)
+      );
+      const walk: WalkResult = {
+        result: 'ask',
+        ...(item.rule === undefined ? {} : { rule: { index: item.rule, then: 'ask' } }),
+        approvers: inForceEntries.map((a) => ('role' in a ? { role: a.role } : { user: a.user })),
+        ...(needed === undefined ? {} : { needed }),
+      };
+      return { ...m, walk };
+    });
+    const tightest = Math.min(...evaluated.map((e) => tightnessOf(e.walk.result)));
+    const contributing = evaluated.filter((e) => tightnessOf(e.walk.result) === tightest);
+    const deciding = contributing[0];
+    if (deciding === undefined) return undefined;
+    const policy = { id: deciding.id, version: deciding.version.version };
+    const result = deciding.walk.result;
+    // Nothing asked: the call still asks, on the opener's own default, with no requirement of a policy.
+    if (result === 'always_allow') return { mode: 'ask', policy };
+    if (result !== 'ask' && result !== 'escalate') return { mode: result, policy };
+    const missing = [...new Set(contributing.flatMap((e) => e.walk.missing_facts ?? []))];
+    const requirements = requirementsServed() ? requirementsOf(contributing, none) : undefined;
+    return {
+      mode: result,
+      policy,
+      ...(missing.length > 0 ? { missing_facts: missing } : {}),
+      ...(requirements === undefined ? {} : { requirements }),
+      ...(requirements !== undefined && policyTagsServed()
+        ? { tags: policyTagsOf(requirements, contributing) }
+        : {}),
+    };
+  };
+
+  /** The decision of the matching policies: an opener's call by `openerDecision`, any other by `ruledDecision`. */
+  const composedDecision = (c: Ctx, body: Obj, tool: ToolRow): ReturnType<typeof ruledDecision> =>
+    openerOf(body) === undefined ? ruledDecision(c, body, tool) : openerDecision(c, body, tool);
+
+  /** The mode a call is decided by. One with an opener is never allowed (rev 22). */
+  const modeOf = (body: Obj, composed: ReturnType<typeof ruledDecision>, tool: ToolRow): string => {
+    const mode = composed?.mode ?? tool.mode;
+    return mode === 'always_allow' && openerOf(body) !== undefined ? 'ask' : mode;
   };
 
   /**
@@ -4915,9 +5410,38 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
               side_effect_level: tool?.side_effect_level ?? 'read',
             },
           };
+    // Rev 22: what an approver would see, from the policies whose result asked.
+    const views =
+      tool === undefined || outcome.decision !== 'step_up' || !isObj(action.arguments)
+        ? undefined
+        : viewsOf(
+            contributing.flatMap((e) => {
+              const version =
+                e.proposed_index === undefined
+                  ? e.id === null
+                    ? undefined
+                    : e.id === policyId
+                      ? simulated
+                      : inForce(e.id)
+                  : proposed[e.proposed_index];
+              return version?.kind === 'tool_invocation' ? [version] : [];
+            }),
+            tool
+          );
+    const approverArguments =
+      views === undefined || broken('simulate_view_missing')
+        ? {}
+        : {
+            approver_arguments: applyViews(
+              views,
+              secretPaths(tool?.input_schema),
+              action.arguments as Obj
+            ),
+          };
     return {
       decision: outcome.decision,
       ...(outcome.reason === undefined ? {} : { reason: outcome.reason }),
+      ...approverArguments,
       ...policy,
       action_digest: digest,
       enforced: false,
@@ -4965,7 +5489,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   });
   /** Rev 18: what the mock accepts in a proposal, as `Capabilities.proposals` advertises it. */
   const proposalsServed = (): ProposalsServed =>
-    options.proposals ?? { row_kinds: ROW_KINDS, members: PROPOSAL_MEMBERS };
+    options.proposals ?? {
+      row_kinds: ROW_KINDS,
+      // Rev 22: a view is proposed only where the mock applies one.
+      members: PROPOSAL_MEMBERS.filter((member) => member !== VIEW_MEMBER || viewsServed()),
+    };
   /**
    * Rev 18: the refusal of a proposal whose `role` row the organisation is not entitled to, from `entitlements`, the
    * mock's stand-in for the organisation's (see `vetProposal` and `applyProposal`). It names the first such row.
@@ -4997,7 +5525,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * The refusals of a proposal's policies that a create would make: a `config` that does not fit
    * `ToolInvocationConfig`, and `not_granted`, which no deployment implements yet. They are `shape`.
    */
-  const policyFormRefusal = (proposal: Proposal): Refusal | undefined => {
+  const policyFormRefusal = (org: string, proposal: Proposal): Refusal | undefined => {
     const fits = index.schema('ToolInvocationConfig');
     for (const [i, { policy }] of proposal.policies.entries()) {
       const where = `policies[${String(i)}].policy.config`;
@@ -5013,8 +5541,57 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           member: proposalMember(`${where}.mode`),
           detail: 'not_granted is provisional, and this deployment does not implement it.',
         };
+      // Rev 22: a proposed view is refused as a policy write refuses it, here with `code` `shape`, against the
+      // input schema of the tool the proposal registers or of the organisation's own; a `tool_ref` may name another
+      // tool in another organisation.
+      const toolRef = targetOf(policy) ?? '';
+      const schema =
+        proposal.tools.find((t) => t.tool_ref === toolRef)?.input_schema ??
+        state.tools.get(toolKey(org, toolRef))?.input_schema;
+      const found = viewProblem((policy.config as Obj)[VIEW_MEMBER], schema);
+      if (found !== undefined)
+        return {
+          code: 'shape',
+          member: proposalMember(`${where}.${VIEW_MEMBER}.${found.member}`),
+          detail: found.why,
+        };
     }
     return undefined;
+  };
+
+  /**
+   * Rev 22: the views that already apply to every approval of a call to `toolRef` by a caller that holds `subject`:
+   * those of the published `tool_invocation` policies that every such caller holds and that allow no call, so that
+   * each contributes to every such step-up. A policy with no view stands for the tool's setting; with no such
+   * policy, the setting alone. A policy of some of those callers, or one that lets some calls through, is left out:
+   * it does not say what an approver sees of the others.
+   */
+  const viewsInForce = (
+    org: string,
+    tool: ToolRow | undefined,
+    toolRef: string,
+    subject: Obj
+  ): ApprovalView[] => {
+    const setting: ApprovalView = {
+      default: tool?.show_arguments_to_approvers === true ? 'show' : 'withhold',
+    };
+    const heldByAll = (held: Obj): boolean =>
+      held.type === 'organization' ||
+      (held.type === 'role' && held.id === EVERYONE_ROLE) ||
+      (held.type === subject.type && held.id === subject.id);
+    const allowsNone = (config: Obj): boolean =>
+      config.mode !== 'always_allow' &&
+      !((config.rules as Rule[] | undefined) ?? []).some((rule) => rule.then === 'always_allow');
+    const views = [...state.policies.values()].flatMap((row) => {
+      const version = row.org === org ? inForce(String(row.id)) : undefined;
+      return version?.kind === 'tool_invocation' &&
+        targetsCover(version.targets, toolRef) &&
+        version.subjects.some(heldByAll) &&
+        allowsNone(version.config)
+        ? [(version.config[VIEW_MEMBER] as ApprovalView | undefined) ?? setting]
+        : [];
+    });
+    return views.length === 0 ? [setting] : views;
   };
 
   /** Whether a published policy of the role `everyone` already governs `toolRef` (by name or by `all`). */
@@ -5265,8 +5842,28 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (everyone.some((other) => tightnessOfMode(other) < tightnessOfMode(mode)))
         ineffective.push({ tool_ref: ref, subject: onlySubject(policy) });
     }
+    // Rev 22: each proposed view, and whether an approver would see more than today. The defect says never.
+    const views = proposal.policies.flatMap(({ role, policy }) => {
+      const view = (policy.config as Obj)[VIEW_MEMBER] as ApprovalView | undefined;
+      if (view === undefined) return [];
+      const ref = targetOf(policy) ?? '';
+      const tool =
+        [...state.tools.values()].find((t) => t.org === org && t.tool_ref === ref) ??
+        pending.find((t) => t.tool_ref === ref);
+      return [
+        {
+          tool_ref: ref,
+          ...(role === 'role' ? { subject: onlySubject(policy) } : {}),
+          view,
+          shows_more:
+            !broken('preview_shows_more_never') &&
+            showsMore(view, viewsInForce(org, tool, ref, onlySubject(policy))),
+        },
+      ];
+    });
     return {
       simulations,
+      ...(views.length === 0 ? {} : { views }),
       loosening: broken('preview_loosening_missing') ? [] : loosening,
       ...(broken('preview_ineffective_missing') ? {} : { ineffective }),
       // Rev 18: the grants approving records, where the proposal carries any. The defect leaves them out.
@@ -5336,7 +5933,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         roleKeyRules: !broken('proposal_role_everyone_accepted'),
         served: proposalsServed(),
       }) ??
-      policyFormRefusal(proposal) ??
+      policyFormRefusal(principalOf(c).org, proposal) ??
       entitlementRefusal(proposal, entitlements) ??
       (await stateRefusal(c, proposal));
     if (refused !== undefined) return refuse(refused);
@@ -6032,12 +6629,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (!isObj(body.facts)) return undefined;
     for (const [name, binding] of Object.entries(body.facts)) {
       if (!/^[a-z][a-z0-9_]{0,62}$/.test(name) || !isObj(binding)) continue;
-      if (typeof binding.path === 'string' && pathSegments(binding.path) === undefined)
+      if (
+        typeof binding.path === 'string' &&
+        (pathSegments(binding.path) === undefined ||
+          (binding.path.includes('[*]') && !wildcardServed()))
+      )
         return problem(
           c,
           400,
           'invalid_request',
-          `facts.${name}.path: ${binding.path} is not a path of members and indexes; a wildcard or a recursive descent selects a set, not one value.`,
+          `facts.${name}.path: ${binding.path} is not a path this deployment reads: members, indexes and, under tools.facts_wildcard, [*].`,
           { member: `facts.${name}.path` }
         );
     }
@@ -6156,8 +6757,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       parsed.body.show_arguments_to_approvers === false &&
       !broken('arguments_kept_when_setting_off')
     )
+      // Rev 22: an approval with a view keeps its arguments; its view never showed them by the setting alone.
       for (const o of state.obligations.values())
-        if (o.org === row.org && o.toolRef === row.tool_ref) o.arguments = undefined;
+        if (
+          o.org === row.org &&
+          o.toolRef === row.tool_ref &&
+          (!hasView(o) || broken('view_cleared_by_tool_setting'))
+        )
+          o.arguments = undefined;
     return ok(c, toolView(row));
   });
 
@@ -6422,6 +7029,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(tagsServed() ? [APPROVAL_TAGS_FEATURE] : []),
       // Rev 21: and created_by=owned with owner visibility, wherever it serves approvals.
       ...(ownedServed() ? [CREATED_BY_OWNED_FEATURE] : []),
+      // Rev 22: argument views where it keeps requirements, an opener's view wherever it serves approvals, and `[*]`
+      // wherever it registers tools.
+      ...(viewsServed() ? [ARGUMENT_VIEWS_FEATURE] : []),
+      ...(openerServed() ? [OPENER_VIEW_FEATURE] : []),
+      ...(wildcardServed() ? [FACTS_WILDCARD_FEATURE] : []),
     ];
     return ok(c, {
       deployment: config.deployment,
@@ -6431,6 +7043,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       resolutions: advertised.has('approvals') ? [...resolutionsServed] : [],
       features,
       authzen_configuration: `${origin}/.well-known/authzen-configuration`,
+      // Rev 22: the built-in masks, where a policy's view is applied.
+      ...(viewsServed() ? { argument_views: { masks: [...BUILTIN_MASKS] } } : {}),
       // Absent means 100, the contract's own ceiling.
       ...(limits.decisions === undefined &&
       limits.records === undefined &&

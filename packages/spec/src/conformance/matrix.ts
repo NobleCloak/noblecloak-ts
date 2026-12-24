@@ -1555,6 +1555,100 @@ export const MATRIX: readonly Flip[] = [
     deployment: 'hosted',
     fails: ['rev21-resumption-and-record-keep-bare-policy-refs'],
   },
+  {
+    // Rev 22: an approval with a view shows the arguments as they were sent.
+    flip: 'view_not_applied',
+    deployment: 'hosted',
+    fails: [
+      'rev22-view-masks-and-withholds',
+      'rev22-view-redact-default-names-top-level-only',
+      'rev22-view-hides-a-value-of-another-shape',
+      'rev22-view-policy-without-one-stands-for-the-setting',
+      'rev22-view-secret-under-show',
+    ],
+  },
+  {
+    // Rev 22: every reader of an approval whose view hides something is given the digest of the arguments.
+    flip: 'view_digest_not_stand_in',
+    deployment: 'hosted',
+    fails: ['rev22-view-digest-stand-in'],
+  },
+  {
+    // Rev 22: a policy write checks nothing of its view beyond the schema.
+    flip: 'view_write_unchecked',
+    deployment: 'hosted',
+    fails: ['rev22-view-refusals-at-write'],
+  },
+  {
+    // Rev 22: turning the tool's setting off clears the arguments of an approval that has a view.
+    flip: 'view_cleared_by_tool_setting',
+    deployment: 'hosted',
+    fails: ['rev22-view-outlives-the-tool-setting'],
+  },
+  {
+    // Rev 22: a join leaves the approval's view as it was.
+    flip: 'join_view_not_tightened',
+    deployment: 'hosted',
+    fails: ['rev22-join-takes-the-tighter-view', 'rev22-join-of-an-approval-opened-without-a-view'],
+  },
+  {
+    // Rev 22: a simulation says nothing of what an approver would see.
+    flip: 'simulate_view_missing',
+    deployment: 'hosted',
+    fails: ['rev22-view-masks-and-withholds'],
+  },
+  {
+    // Rev 22: the preview of a proposed view never says it shows more.
+    flip: 'preview_shows_more_never',
+    deployment: 'hosted',
+    fails: [
+      'rev22-proposal-preview-says-when-a-view-shows-more',
+      'rev22-proposal-preview-counts-only-policies-every-caller-holds',
+    ],
+  },
+  {
+    // Rev 22: the policies an opener names are evaluated without what it says of them.
+    flip: 'opener_evaluated_ignored',
+    deployment: 'hosted',
+    fails: [
+      'rev22-opener-view-keeps-the-rules-approvers',
+      'rev22-opener-composes-requirements',
+      'rev22-opener-stopped-walk-keeps-the-policys-approvers-out',
+    ],
+  },
+  {
+    // Rev 22: a policy whose walk the opener says was stopped is asked for as if its mode had decided.
+    flip: 'opener_stop_read_as_mode',
+    deployment: 'hosted',
+    fails: ['rev22-opener-stopped-walk-keeps-the-policys-approvers-out'],
+  },
+  {
+    // Rev 22: a version an opener evaluated that is no longer published is taken.
+    flip: 'opener_version_unchecked',
+    deployment: 'hosted',
+    fails: ['rev22-opener-refusals'],
+  },
+  {
+    // Rev 22: an opener is taken beside the arguments.
+    flip: 'opener_beside_arguments_accepted',
+    deployment: 'hosted',
+    fails: ['rev22-opener-refusals'],
+  },
+  {
+    // Rev 22: any caller may send an opener.
+    flip: 'opener_open_to_anyone',
+    deployment: 'hosted',
+    fails: ['rev22-opener-refusals'],
+  },
+  {
+    // Rev 22: an ambiguous fact is read as one with no value, so `exists` on it is false and the call is allowed.
+    flip: 'ambiguous_fact_read_as_absent',
+    deployment: 'hosted',
+    fails: [
+      'rev22-wildcard-ambiguous-fact-asks-under-exists',
+      'rev22-value-of-another-type-is-not-absent',
+    ],
+  },
 ];
 
 export interface FlipResult {

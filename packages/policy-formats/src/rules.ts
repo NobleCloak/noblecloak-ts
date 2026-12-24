@@ -18,23 +18,16 @@ const RANK: Readonly<Record<Mode, number>> = {
 };
 
 interface RuleLike {
-  readonly when: readonly { readonly op: string }[];
   readonly then: 'always_allow' | 'ask' | 'deny';
 }
 
 /**
- * Whether a policy with `rules` can ask where a fact of the call has no value: some rule has a condition
- * whose op is not `exists` (`exists` is never unevaluable).
- */
-export function canAskOnMissingFact(rules: readonly RuleLike[] | undefined): boolean {
-  return (rules ?? []).some((rule) => rule.when.some((condition) => condition.op !== 'exists'));
-}
-
-/**
  * The tightest outcome of a policy with `mode` and `rules`: the strictly tightest of `mode`, every rule's
- * `then`, and `ask` when any rule has a condition whose op is not `exists` (a fact with no value stops
- * the walk with `ask`; `exists` is never unevaluable). Among equally tight outcomes the earliest wins,
- * `mode` first, so the result is `mode` itself whenever nothing is tighter. Expects valid rules.
+ * `then`, and `ask` when there is any rule, since a condition that cannot be evaluated stops the walk with
+ * `ask`. That goes for `exists` too: the tool may bind its fact to a path with `[*]` (rev 22), which an export
+ * cannot see, and an ambiguous fact makes `exists` unevaluable. Among equally tight outcomes the earliest wins,
+ * `mode` first, so the result is `mode` itself whenever nothing is tighter. Expects valid rules, each of which
+ * has a condition.
  */
 export function tightestOutcome(mode: Mode, rules: readonly RuleLike[] | undefined): Mode {
   let outcome = mode;
@@ -42,6 +35,6 @@ export function tightestOutcome(mode: Mode, rules: readonly RuleLike[] | undefin
     if (RANK[candidate] > RANK[outcome]) outcome = candidate;
   };
   for (const rule of rules ?? []) consider(rule.then);
-  if (canAskOnMissingFact(rules)) consider('ask');
+  if (rules !== undefined) consider('ask');
   return outcome;
 }

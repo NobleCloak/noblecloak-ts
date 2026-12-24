@@ -6,16 +6,17 @@
 # AGT passes one escalate reason to its resolver: when several ask or escalate policies match a call, only the first declared one reaches it, where NobleCloak requires every one.
 # Lossy: policy "pol_deploy_by_env" /config/expires_after: kept in @noblecloak_expires_after only; AGT does not enforce it
 # Lossy: policy "pol_deploy_by_env" /config/mode: escalate is exported as a permit with @advice escalate: AGT sends every escalation to its default resolver, and the routing of escalate is not carried
-# Lossy: policy "pol_deploy_by_env" /config/rules: kept in @noblecloak_rules only; AGT applies only the statement's outcome (escalate, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
+# Lossy: policy "pol_deploy_by_env" /config/rules: kept in @noblecloak_rules only; AGT applies only the statement's outcome (escalate, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
 # Lossy: policy "pol_mail_exclude" /config/approvers: kept in @noblecloak_approvers only; AGT does not enforce it
 # Lossy: policy "pol_mail_exclude" /config/exclude: kept in @noblecloak_exclude only; AGT does not enforce it
 # Lossy: policy "pol_mail_exclude" /config/mode: ask is exported as a permit with @advice escalate: AGT has one approval path, so ask and escalate are not told apart
-# Lossy: policy "pol_never_wire" /config/rules: kept in @noblecloak_rules only; AGT applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
-# Lossy: policy "pol_open_read" /config/rules: kept in @noblecloak_rules only; AGT applies only the statement's outcome (always_allow, the tightest the policy can reach), not the per-call rules
+# Lossy: policy "pol_never_wire" /config/rules: kept in @noblecloak_rules only; AGT applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
+# Lossy: policy "pol_open_read" /config/mode: ask is exported as a permit with @advice escalate: AGT has one approval path, so ask and escalate are not told apart; the statement encodes the tightest outcome of the rules, not the configured mode
+# Lossy: policy "pol_open_read" /config/rules: kept in @noblecloak_rules only; AGT applies only the statement's outcome (ask, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
 # Lossy: policy "pol_open_read" /subjects: the organization subject is an unconstrained principal: it covers every agent the manifest governs, which is the organisation exactly only when the manifest is deployed for it alone
-# Lossy: policy "pol_payments_by_amount" /config/approvers: kept in @noblecloak_approvers only; AGT applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
-# Lossy: policy "pol_payments_by_amount" /config/exclude: kept in @noblecloak_exclude only; AGT applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
-# Lossy: policy "pol_payments_by_amount" /config/rules: kept in @noblecloak_rules only; AGT applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
+# Lossy: policy "pol_payments_by_amount" /config/approvers: kept in @noblecloak_approvers only; AGT applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
+# Lossy: policy "pol_payments_by_amount" /config/exclude: kept in @noblecloak_exclude only; AGT applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
+# Lossy: policy "pol_payments_by_amount" /config/rules: kept in @noblecloak_rules only; AGT applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
 
 agent_control_specification_version: "0.4.0-alpha.1"
 metadata:
@@ -72,7 +73,8 @@ policies:
       @noblecloak_name("Reads with a declared scope stay open")
       @noblecloak_rules("[{\"then\":\"always_allow\",\"when\":[{\"fact\":\"scope\",\"op\":\"exists\"}]}]")
       @noblecloak_encoding("rules_tightest")
-      @id("noblecloak.always_allow:pol_open_read")
+      @id("noblecloak.ask:pol_open_read")
+      @advice("{\"reason\":\"noblecloak.ask:pol_open_read\",\"verdict\":\"escalate\"}")
       permit (
         principal,
         action == Action::"pre_tool_call",

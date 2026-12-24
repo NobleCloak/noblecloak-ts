@@ -12,12 +12,15 @@ A policy does not read a call's arguments directly. The **tool** declares **fact
 place in the arguments. A policy's conditions then name a fact.
 
 - A fact has a name (lower-case letters, digits and underscores, starting with a letter), a **path** from the root
-  of the arguments (`.amount`, `.target.env`, `.lines[0].price`: members and array positions, no wildcard) and a
+  of the arguments (`.amount`, `.target.env`, `.lines[0].price`: members and array positions) and a
   **type**: `number`, `string`, `boolean`, or `count` (the path names a list and the fact is its length).
-- Nothing is converted. The text `"42"` is not a number, so a fact typed `number` has no value for it.
+- From revision 22, on a deployment that lists `tools.facts_wildcard`, a path may also hold `[*]`, every element of a
+  list (`.lines[*].price`). A `count` is then how many values the path selects. A fact of another type has a value only
+  when the path selects exactly one; when it selects more, the fact is **ambiguous**.
+- Nothing is converted. The text `"42"` is not a number, so a fact typed `number` cannot take it. From revision 22 the
+  fact is then **ambiguous**; before, it had no value.
 - A tool declares at most 32 facts. Writing a tool's facts replaces the whole set.
-- A fact with no value is one whose path selects nothing, or selects a value of another type, or whose call carried no
-  arguments at all.
+- A fact with no value is one whose path selects nothing (or `null`), or whose call carried no arguments at all.
 
 Only the tool's own registration states a fact. A caller can never assert one: the deployment reads each fact from
 the arguments it is given. (`Tool.facts`, `FactBinding`; [Connections](./connections.md) shows where a tool's facts
@@ -56,7 +59,9 @@ This is deliberate, and it fails closed. If a missing value let the walk go on, 
 "over 5000: deny" by leaving the amount out, and reach a looser rule below it. Asking sends the call to a person
 instead of letting it through or refusing it unseen.
 
-`exists` is the exception: a fact with no value does not exist, so the condition is false, not unjudgeable.
+`exists` is the exception: a fact with no value does not exist, so the condition is false, not unjudgeable. On an
+ambiguous fact no condition can be judged, `exists` included, so the policy asks and `missing_facts` names the fact:
+an amount sent as the text `"5000"` is there, and a rule "an amount is present: deny" must not be passed over.
 
 When the walk stops this way, the approval is routed to the stopping rule's own approvers if that rule asks and names
 some, and otherwise to the organisation's administrators. It is never routed to the policy's own `approvers`, because

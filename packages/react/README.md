@@ -187,6 +187,13 @@ To read the request yourself (for example to act on its status), pass the hook's
   without React; `eligibleCount` on a view is present only for a whole number of at least 0.
 - `request.arguments` is present only when the service sends the call to this person
   (`approval.arguments_state`); otherwise the component shows the digest and says the call is not shown.
+- Argument views (contract rev 22): the service applies a policy's view before it answers, and the components show
+  `arguments` as sent, filtering nothing. Where the read carries `arguments_view`, the detail and the card list the
+  masked and withheld fields with the policy's descriptions and say how many are withheld; the arguments shown in
+  full are headed as what the request is allowed to show, not as the full call. Where it says `requester_match: 'none'`, both warn the approver that the requester could not be
+  matched to a member. The preview of a proposed policy set says when its view lets approvers see more
+  (`preview.views[].shows_more`). The new label keys begin `view…`, `proposalView…`, plus `callViewHeading` and
+  `requesterUnmatched`.
 - `<ApprovalRequest />` takes either `id` with the `useApprovalRequest` options, or `request` (a hook result), plus `className`, `labels` and `onSignIn`, as `<Approvals />` does. It is
   read-only: it has no Approve, Deny or Close. To decide a request, open it from `useApprovals`.
 - `useApprovalRequest` alone brings no component and no stylesheet (the build asserts it, as for `useApprovals`).
@@ -420,8 +427,9 @@ The person decides on a **fresh read of that one request**, and what the read re
   the card and any open detail are read again). **"Approve selected"** is offered only for a request that shows no arguments: its
   `arguments_state` is `not_enabled` (the tool does not show its calls to approvers) or `not_sent` (the
   agent sent only a digest), so there is nothing an approver could have been shown. Every other row has no
-  checkbox and says why in words: it has a call to read, it is withheld from you, or the service did not say
-  (an absent `arguments_state` is unknown, as from a service that predates it). Those are opened and decided
+  checkbox and says why in words: it has a call to read, it is withheld from you, the service did not say
+  (an absent `arguments_state` is unknown, as from a service that predates it), or its requester could not be
+  matched to a member (`requester_match` `none`, contract rev 22). Those are opened and decided
   one at a time, so a person never approves arguments they were not shown. The ticked requests go in one call,
   each with the digest its row had when you confirmed. A request that changed since then is not approved:
   the module does not send it if it already knows of the change, and otherwise the server refuses the old

@@ -79,6 +79,7 @@ nc-conform --base-url https://govern.example.com \
   [--dpop-bound-token ...] [--no-org-token ...] [--no-scope-token ...] [--other-service-token ...] \
   [--approver-surface-token ...] [--approver-token-without-resolve-scope ...] \
   [--service-owner-token ...] [--owned-service-token ...] [--revoked-owned-approval-id <id>] [--approver-owned-approval-id <id>] \
+  [--opener-token ...] \
   [--reserved-tool-ref <ref>] [--system-tool-ref <ref>] [--tool-ref-in-use <ref>] [--on-deny-tool-ref <ref>] [--on-deny-silent-tool-ref <ref>] [--no-on-deny] \
   [--admin-role <key>] [--connection-server-url <url>] [--oauth-return-to <url>] \
   [--clock-control <url>] [--mock-control <url>] \
@@ -124,6 +125,12 @@ and with the capability but without the token they are `unconfigured` skips, as 
 scope `GET /v1/capabilities` names in `user_resolve_scope`. The two scenarios about it
 (`user-token-without-resolve-scope-is-insufficient-scope` and `available-actions-hidden-without-resolve-scope`) run only where that member is advertised; elsewhere it is a
 capability skip, and with the member but without the token it is an `unconfigured` skip, as for `--member-token`.
+`--opener-token` (rev 22) is a caller the deployment allows to send `opener`; the scenarios of
+`approvals.opener_view` need it, and without it they are `unconfigured` skips. One of them sends `opener` as
+`--member-token` and expects 403 `forbidden`, so that user must not be allowed to. The rev 22 scenarios use the
+features `approvals.argument_views`, `approvals.opener_view` and `tools.facts_wildcard`; a deployment that lists none
+of them skips them all.
+
 `--member-token` is a user of the organisation that is neither the creator nor eligible to approve (on a
 deployment that restricts approving to some users, a user outside them): the scenarios that show such a user
 reads an approval's digest and never its arguments, and sees no available actions (rev 15), need it. Absent, those scenarios are skipped as
@@ -611,10 +618,14 @@ does not list a rev 16 feature refuses its members with 422 `unsupported_policy_
 
 **Facts on a tool (`tools.facts`).** `Tool.facts` (and `ToolWrite.facts`; `ToolPatch.facts` replaces the whole map, and
 `null` clears it) maps a fact name (`FactName`, `^[a-z][a-z0-9_]{0,62}$`, at most 32 per tool) to a `FactBinding`
-`{ path, type, description? }`. `path` is one or more `.key` / `[N]` segments read from the root of the call's arguments;
-a wildcard (`[*]`) or a recursive descent (`..key`) selects a set and is refused with 400 `invalid_request` naming the
-binding in `member` (`facts.<name>.path`). `type` is `number`, `string`, `boolean` or `count` (an array, whose length is
-the value). Nothing is coerced: a path that selects nothing, or a value of another type, leaves the fact with no value.
+`{ path, type, description? }`. `path` is one or more `.key` / `[N]` segments read from the root of the call's arguments,
+or (rev 22, where the deployment lists `tools.facts_wildcard`) `[*]`, every element of an array. A recursive descent
+(`..key`), and `[*]` where the feature is not listed, is refused with 400 `invalid_request` naming the binding in
+`member` (`facts.<name>.path`). `type` is `number`, `string`, `boolean` or `count` (an array, whose length is the value;
+under `[*]`, the number of values selected). Nothing is coerced. A path that selects nothing, or `null`, leaves the
+fact with no value; a value of another type, or one the path cannot go through, makes it ambiguous (rev 22; before, no
+value). Under `[*]` a fact that is not a `count` has a value only when exactly one value is
+selected; with more it is ambiguous. Every condition on an ambiguous fact, `exists` included, is unevaluable.
 The deployment reads facts from `action.arguments` of the call it decides; a call that sends only `arg_digest` has none.
 
 **Rules (`policies.rules`).** `ToolInvocationConfig.rules` is a list of up to 32 `PolicyRule`s, `{ when, then,
@@ -622,9 +633,9 @@ approvers? }`: `when` is 1 to 8 `PolicyCondition`s, all of which must hold; `the
 A condition is `{ fact, op, value? }`: `eq`/`ne` take a scalar, `in`/`not_in` a list of 1 to 100 scalars, `gt`, `gte`,
 `lt`, `lte` a number (and need a `number` or `count` fact), `exists` no value. One policy is evaluated by walking its
 rules in order: a rule with a false condition is skipped whatever its other conditions; otherwise a rule with an
-unevaluable condition (the fact has no value) stops the walk and the policy asks; otherwise the rule matches and its
-`then` is the result. No rule matches: `mode`. `exists` is never unevaluable. The policies that match a call still
-compose tightest-wins. A condition that names a fact one of the targeted tools does not declare, or compares a fact
+unevaluable condition (the fact has no value, or is ambiguous) stops the walk and the policy asks; otherwise the rule
+matches and its `then` is the result. No rule matches: `mode`. `exists` on a fact with no value is false, and is
+unevaluable only on an ambiguous fact (rev 22). The policies that match a call still compose tightest-wins. A condition that names a fact one of the targeted tools does not declare, or compares a fact
 that is neither a `number` nor a `count`, is 400 `invalid_request` naming the condition's `fact` in `member` when every
 target is a registered tool. In what a simulation considered, an entry gains `rule` (`{ index, then }`, the rule that
 gave its result) and `missing_facts` (the facts the rule that stopped the walk needed), and a `step_up` that such a walk
@@ -768,7 +779,7 @@ annotation and reports it lossy.
 
 ## Versioning
 
-This version implements **contract revision 21**, released as `contract-v1-rev21`; the CHANGELOG head names it. Rev 21 adds approval tags (`Approval.tags`; `tags` on `POST /v1/approvals`, on a decision, on `ToolInvocationConfig` and on `PolicyRule`; the `tag` filter on the list and the stream; feature `approvals.tags`), `created_by=owned` with owner visibility (feature `approvals.created_by_owned`), and three optional members that need no feature: `PolicyRef.name` on an approval's `policy` and its `requirements[].policies[]` (`NamedPolicyRef`; records and the Resumption keep the bare `PolicyRef`), `NamedPrincipalRef.email` and `Approval.tool_display_name`. Rev 20 adds one optional member, `Problem.approval_id` (on a 409 `continuation_conflict` with a stored obligation, the open approval whose continuation differs, for a caller that may read it), the feature `continuations.conflict_approval_id`, and the rule that a batch whose elements offer different continuations for one identity is refused whole with 409 `continuation_conflict` and no `approval_id`. The mock advertises the feature where it serves approvals (`MockOptions.conflictApprovalId: false` starts it without), and `37-rev20-conflict-approval-id.yaml` has three scenarios gated on it; two breaks (`conflict_approval_id_omitted`, `batch_conflict_not_prescanned`) fail them. Rev 19 adds the
+The document here is **contract revision 22**, not yet released; the last release is `contract-v1-rev21`, which the CHANGELOG head names. Rev 22 adds argument views (`ToolInvocationConfig.approval_view`, `Approval.arguments_view`, `SimulateResult.approver_arguments`, `ApprovalPreview.views`; feature `approvals.argument_views`), a view the opener applies (`opener` beside `action.arg_digest`; problem `policy_changed`; feature `approvals.opener_view`), `[*]` in `FactBinding.path` (feature `tools.facts_wildcard`), and the optional `Approval.requester_match` and `Approval.act_as_self`, which need no feature. The mock serves the three features (`MockOptions.argumentViews`, `openerView` and `factsWildcard` set to `false` start it without one) and neither of the two members; `41-rev22-argument-views.yaml` holds the scenarios. The mock's pattern check is a stand-in for RE2: it refuses lookarounds and backreferences, and also some patterns RE2 takes. Rev 21 adds approval tags (`Approval.tags`; `tags` on `POST /v1/approvals`, on a decision, on `ToolInvocationConfig` and on `PolicyRule`; the `tag` filter on the list and the stream; feature `approvals.tags`), `created_by=owned` with owner visibility (feature `approvals.created_by_owned`), and three optional members that need no feature: `PolicyRef.name` on an approval's `policy` and its `requirements[].policies[]` (`NamedPolicyRef`; records and the Resumption keep the bare `PolicyRef`), `NamedPrincipalRef.email` and `Approval.tool_display_name`. Rev 20 adds one optional member, `Problem.approval_id` (on a 409 `continuation_conflict` with a stored obligation, the open approval whose continuation differs, for a caller that may read it), the feature `continuations.conflict_approval_id`, and the rule that a batch whose elements offer different continuations for one identity is refused whole with 409 `continuation_conflict` and no `approval_id`. The mock advertises the feature where it serves approvals (`MockOptions.conflictApprovalId: false` starts it without), and `37-rev20-conflict-approval-id.yaml` has three scenarios gated on it; two breaks (`conflict_approval_id_omitted`, `batch_conflict_not_prescanned`) fail them. Rev 19 adds the
 optional members `ToolInvocationConfig.approvals_needed`, `PolicyRule.approvals_needed` and `ApprovalRequirement.eligible_count`,
 the feature `approvals.quorum`, and lifts "always 1" from `ApprovalRequirement.needed`: a reader that assumed 1 meets a
 larger count only from a deployment that lists the feature. Rev 18 adds a

@@ -104,6 +104,23 @@ const items = (container: HTMLElement): string[] =>
     .map((item) => item.textContent);
 
 describe('SP-R1: a policy-set proposal in the approval detail', () => {
+  it('says of each proposed view whether approvers would see more than today', () => {
+    show(
+      detailOf(ARGUMENTS, {
+        ...PREVIEW,
+        views: [
+          { tool_ref: MCP, view: {}, shows_more: true },
+          { tool_ref: EXT, view: {}, shows_more: false },
+        ],
+      })
+    );
+    const [more, same] = items(sectionOf('What approvers will see'));
+    expect(more).toContain('send_email');
+    expect(more).toContain('will see more of their arguments than today');
+    expect(same).toContain('export');
+    expect(same).toContain('shows nothing more than today');
+  });
+
   it('groups the policies by subject, with the mode in words and the row kind visible', () => {
     show(detailOf(ARGUMENTS, PREVIEW));
     const policies = sectionOf('Policies');
