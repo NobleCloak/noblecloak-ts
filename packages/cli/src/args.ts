@@ -3,7 +3,7 @@ import { CliError, EXIT } from './errors.js';
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
-/** Flags every `sp` command accepts. */
+/** Flags every `sp` and `edge-issuer` command accepts. */
 const COMMON = {
   'auth-url': { type: 'string' },
   'admin-audience': { type: 'string' },
@@ -31,6 +31,17 @@ const OPTIONS = {
     'expires-in-days': { type: 'string' },
   },
   revoke: { ...COMMON, org: { type: 'string' }, sp: { type: 'string' }, yes: { type: 'boolean' } },
+} as const;
+
+const EDGE_ISSUER_OPTIONS = {
+  list: { ...COMMON, org: { type: 'string' } },
+  add: { ...COMMON, org: { type: 'string' }, issuer: { type: 'string' } },
+  remove: {
+    ...COMMON,
+    org: { type: 'string' },
+    issuer: { type: 'string' },
+    yes: { type: 'boolean' },
+  },
 } as const;
 
 /** The flags of `noblecloak starter`. */
@@ -79,6 +90,12 @@ export function isSpCommand(value: string | undefined): value is SpCommand {
   return value !== undefined && Object.hasOwn(OPTIONS, value);
 }
 
+export type EdgeIssuerCommand = keyof typeof EDGE_ISSUER_OPTIONS;
+
+export function isEdgeIssuerCommand(value: string): value is EdgeIssuerCommand {
+  return Object.hasOwn(EDGE_ISSUER_OPTIONS, value);
+}
+
 /** The flags of one command, as `parseArgs` returns them. */
 export type ParsedFlags = Readonly<
   Record<string, string | boolean | (string | boolean)[] | undefined>
@@ -86,6 +103,19 @@ export type ParsedFlags = Readonly<
 
 export function parseCommandFlags(command: SpCommand, argv: readonly string[]): ParsedFlags {
   return parseFlags(OPTIONS[command], argv);
+}
+
+export function parseEdgeIssuerFlags(
+  command: EdgeIssuerCommand,
+  argv: readonly string[]
+): ParsedFlags {
+  // A stray argument or a mistyped flag here may hold the issuer URL, with a password in it.
+  return parseFlags(EDGE_ISSUER_OPTIONS[command], argv, { hideUrls: true });
+}
+
+/** True for text that may be a URL, which can carry a password or another secret. */
+export function mayHoldUrl(text: string): boolean {
+  return /:\/\/|@/.test(text);
 }
 
 export function parseStarterFlags(argv: readonly string[]): ParsedFlags {
@@ -104,7 +134,11 @@ export function parseLogoutFlags(argv: readonly string[]): ParsedFlags {
   return parseFlags(LOGOUT_OPTIONS, argv);
 }
 
-function parseFlags(options: ParseArgsConfig['options'], argv: readonly string[]): ParsedFlags {
+function parseFlags(
+  options: ParseArgsConfig['options'],
+  argv: readonly string[],
+  { hideUrls = false } = {}
+): ParsedFlags {
   try {
     const { values, positionals } = parseArgs({
       args: [...argv],
@@ -113,11 +147,16 @@ function parseFlags(options: ParseArgsConfig['options'], argv: readonly string[]
       strict: true,
     });
     if (positionals.length > 0) {
-      throw new CliError(EXIT.usage, `Unexpected argument "${positionals[0] ?? ''}".`);
+      const shown = hideUrls ? '' : ` "${positionals[0] ?? ''}"`;
+      throw new CliError(EXIT.usage, `Unexpected argument${shown}.`);
     }
     return values;
   } catch (error) {
     if (error instanceof CliError) throw error;
+    // Node's message repeats an unknown flag whole: `--issuerhttps://...` when the space is missing.
+    if (hideUrls && error instanceof Error && mayHoldUrl(error.message)) {
+      throw new CliError(EXIT.usage, 'Unknown option. Run noblecloak --help.');
+    }
     throw new CliError(EXIT.usage, error instanceof Error ? error.message : 'Invalid arguments.');
   }
 }

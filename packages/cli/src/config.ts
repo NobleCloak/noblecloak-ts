@@ -8,7 +8,7 @@ export const ADMIN_AUDIENCE_ENV = 'NOBLECLOAK_ADMIN_AUDIENCE';
 export interface Config {
   /** The authorization server's issuer, without a trailing slash. */
   readonly authUrl: string;
-  /** The origin of `authUrl`: the service-principal routes live here. */
+  /** The origin of `authUrl`: the admin API routes (service principals, edge issuers) live here. */
   readonly origin: string;
   readonly adminAudience: string;
 }

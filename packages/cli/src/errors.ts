@@ -7,7 +7,7 @@ export const EXIT = {
   usage: 2,
   /** Not signed in: sign-in failed, timed out or was cancelled, the server answered 401, or the user interrupted (Ctrl-C). */
   unauthenticated: 3,
-  /** The server answered 403: for `sp`, not an administrator of that organisation; for `starter`, the person or principal may not do that (not an administrator, not an eligible approver, or not granted the tool). */
+  /** The server answered 403: for `sp` and `edge-issuer`, not an administrator of that organisation; for `starter`, the person or principal may not do that (not an administrator, not an eligible approver, or not granted the tool). */
   forbidden: 4,
   /** `starter`: no service-principal credential was given. (An unreadable or invalid one is exit 2.) */
   noCredentials: 10,

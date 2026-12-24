@@ -1,14 +1,23 @@
 import {
+  isEdgeIssuerCommand,
   isSpCommand,
+  mayHoldUrl,
   parseCommandFlags,
+  parseEdgeIssuerFlags,
   parseLoginFlags,
   parseLogoutFlags,
   parseSetupFlags,
   parseStarterFlags,
   boolFlag,
+  type EdgeIssuerCommand,
   type SpCommand,
 } from './args.js';
 import { createCommand, listCommand, revokeCommand, rotateCommand } from './commands.js';
+import {
+  addIssuerCommand,
+  listIssuersCommand,
+  removeIssuerCommand,
+} from './edge-issuer-commands.js';
 import { CliError, EXIT } from './errors.js';
 import type { Io } from './io.js';
 import { loginCommand } from './login.js';
@@ -16,7 +25,8 @@ import { logoutCommand, setupCommand } from './saved-login.js';
 import { starterCommand } from './starter.js';
 import { terminalSafe } from './terminal.js';
 
-export const USAGE = `noblecloak: sign in, finish setup, manage the service principals of an organisation, and try one out
+export const USAGE = `noblecloak: sign in, finish setup, manage an organisation's service principals and sign-in issuers, and
+try a principal out
 
 Usage:
   noblecloak login     [--email <address>] [--deployment production|beta] [--no-open]
@@ -27,8 +37,11 @@ Usage:
   noblecloak sp list   --org <uuid>
   noblecloak sp rotate --credentials <path> [--revoke-previous] [--expires-in-days <n>]
   noblecloak sp revoke --org <uuid> --sp <uuid> [--yes]
-  noblecloak starter   [--credentials <path>] [--agent <id> | --skip-setup] [--wait <seconds>]
-                       [--deployment production|beta]
+  noblecloak edge-issuer list   --org <uuid>
+  noblecloak edge-issuer add    --org <uuid> --issuer <url>
+  noblecloak edge-issuer remove --org <uuid> --issuer <url> [--yes]
+  noblecloak starter  [--credentials <path>] [--agent <id> | --skip-setup] [--wait <seconds>]
+                      [--deployment production|beta]
 
 login signs you in through your browser and says what to do next. setup opens the setup wizard at the first
 unfinished step. logout ends the saved sign-in. The sign-in is saved in ~/.noblecloak/cli/auth.json
@@ -37,7 +50,11 @@ NOBLECLOAK_DEPLOYMENT); an explicit --deployment ignores the host variables; rep
 --admin-audience or --app-url (NOBLECLOAK_AUTH_URL, NOBLECLOAK_ADMIN_AUDIENCE, NOBLECLOAK_APP_URL).
 --email only tells the sign-in page which company login to use.
 
-Configuration for the sp commands (a flag wins over the environment; there are no defaults):
+edge-issuer manages the sign-in providers whose people your edge proxy may request approvals for. --issuer is
+the iss in the provider's tokens, trailing slash included, the same as the proxy's auth.issuer; it is sent
+exactly as typed.
+
+Configuration for the sp and edge-issuer commands (a flag wins over the environment; there are no defaults):
   --auth-url <url>          NOBLECLOAK_AUTH_URL        the deployment's authorization server, e.g. https://auth.example.com
   --admin-audience <value>  NOBLECLOAK_ADMIN_AUDIENCE  the audience of the admin API
 
@@ -52,7 +69,8 @@ to wait for each approval (default 600).
 
 Options for every command:
   --user-token-file <path>  read an access token from a file (mode 600) instead of signing in: an admin-audience
-                            token for sp, a govern-audience token for starter
+                            token for sp and edge-issuer (for edge-issuer, one issued with the
+                            edge_issuers:manage scope), a govern-audience token for starter
                             (a token that is not freshly issued may expire before the setup wait ends)
   --no-open                 print the sign-in URL without opening a browser
   --json                    print one JSON object on stdout
@@ -71,6 +89,12 @@ const RUN: Record<
   list: listCommand,
   rotate: rotateCommand,
   revoke: revokeCommand,
+};
+
+const RUN_EDGE_ISSUER: Record<EdgeIssuerCommand, (typeof RUN)[SpCommand]> = {
+  list: listIssuersCommand,
+  add: addIssuerCommand,
+  remove: removeIssuerCommand,
 };
 
 /** Runs the command line and returns its exit code. Writes only through `io`. */
@@ -108,6 +132,24 @@ export async function runCli(argv: readonly string[], rawIo: Io): Promise<number
         return EXIT.ok;
       }
       await starterCommand(starterFlags, io);
+      return EXIT.ok;
+    }
+    if (group === 'edge-issuer') {
+      if (command === undefined || command === '--help' || command === '-h') {
+        io.stdout(USAGE);
+        return EXIT.ok;
+      }
+      if (!isEdgeIssuerCommand(command)) {
+        // An argument that may be a URL, with a secret in it, is not repeated.
+        const named = mayHoldUrl(command) ? 'after "edge-issuer"' : `"edge-issuer ${command}"`;
+        throw new CliError(EXIT.usage, `Unknown command ${named}. Run noblecloak --help.`);
+      }
+      const issuerFlags = parseEdgeIssuerFlags(command, rest);
+      if (boolFlag(issuerFlags, 'help')) {
+        io.stdout(USAGE);
+        return EXIT.ok;
+      }
+      await RUN_EDGE_ISSUER[command](issuerFlags, io);
       return EXIT.ok;
     }
     if (group !== 'sp') {

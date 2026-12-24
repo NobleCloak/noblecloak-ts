@@ -1,10 +1,12 @@
 # @noblecloak/cli
 
 The `noblecloak` command line. An organisation administrator uses it to create, list, rotate and revoke the
-organisation's **service principals**, and to write the credential file an agent loads.
+organisation's **service principals**, to write the credential file an agent loads, and to register the
+**sign-in issuers** whose people an edge proxy may request approvals for.
 
 - **Install**, **Quickstart**, **Configuration**
-- **Commands**: `login`, `setup`, `logout`, `sp create`, `sp list`, `sp rotate`, `sp revoke`, `starter`
+- **Commands**: `login`, `setup`, `logout`, `sp create`, `sp list`, `sp rotate`, `sp revoke`, `edge-issuer list`,
+  `edge-issuer add`, `edge-issuer remove`, `starter`
 - **The saved sign-in**, **The credential file**, **Sign-in**, **Exit codes**, **Security notes**
 
 ## Install
@@ -26,8 +28,8 @@ Run it without installing: `npx @noblecloak/cli sp list --org <uuid>` (the `sp` 
 
 ## Configuration
 
-The `sp` commands have no built-in defaults (`starter` has: see below). You give them the deployment, with a flag
-or an environment variable (the flag wins):
+The `sp` and `edge-issuer` commands have no built-in defaults (`starter` has: see below). You give them the
+deployment, with a flag or an environment variable (the flag wins):
 
 | Flag                       | Variable                    | Meaning                                                                                                |
 | -------------------------- | --------------------------- | ------------------------------------------------------------------------------------------------------ |
@@ -41,8 +43,9 @@ export NOBLECLOAK_AUTH_URL=https://auth.example.com
 export NOBLECLOAK_ADMIN_AUDIENCE=<the admin audience>
 ```
 
-`--org` is always the organisation's UUID. The admin token this command holds is accepted on the four
-service-principal routes only, so the command cannot look an organisation up by name.
+`--org` is always the organisation's UUID. The admin token an `sp` command holds is accepted on the
+service-principal routes only, and an `edge-issuer` command's on the three edge-issuer routes only, so neither
+can look an organisation up by name.
 
 ## Commands
 
@@ -180,6 +183,35 @@ Shows the principal's name and client_id and asks you to confirm. Without a term
 unless you pass `--yes`. After a revoke the principal's next token request fails; an access token it already
 holds works until it expires, at most 15 minutes. The command does not delete any local file: delete the
 credential file yourself.
+
+### `noblecloak edge-issuer`
+
+```sh
+noblecloak edge-issuer list   --org <uuid> [--json]
+noblecloak edge-issuer add    --org <uuid> --issuer <url> [--json]
+noblecloak edge-issuer remove --org <uuid> --issuer <url> [--yes] [--json]
+```
+
+An edge proxy can request approvals for the people who sign in with your identity provider once your
+organisation has registered that provider's **issuer**. You must administer the organisation.
+
+**Where the value comes from:** it is the `iss` in the provider's tokens, trailing slash included, the same as
+the proxy's `auth.issuer`. It is compared exactly, so the command sends it exactly as you type it: it does not
+add or remove a slash, change the case or rewrite the URL. It must be an `https` URL in printable ASCII, at most
+1024 characters, with no username, password, query or fragment; anything else is refused (exit code 2) before
+sign-in.
+
+- `list` prints a table of id, issuer, added_by and created_at (`--json`: `edge_issuers`, each with those four and `org_id`).
+- `add` registers the issuer. If it is already registered the command says so and exits 0, so a setup script can
+  be run twice.
+- `remove` finds the registered issuer that matches `--issuer` exactly and removes it. With no match it changes
+  nothing and exits 1, naming a registered issuer that differs only by a trailing slash if there is one. It asks
+  you to confirm; without a terminal it refuses (exit code 2) unless you pass `--yes`. After a removal, new
+  approvals for that provider's people stop within 5 minutes (the life of a token the proxy already holds); those
+  already recorded are kept.
+
+These commands sign in for the `edge_issuers:manage` scope only. When the deployment's sign-in metadata lists its
+scopes and that one is not among them, the command says the deployment does not support it (exit code 1).
 
 ### `noblecloak starter`
 
@@ -342,27 +374,32 @@ with OAuth 2.1 authorization code and PKCE (S256) on a loopback address:
 
 For these commands the access token stays in memory. Nothing about your session is written to disk.
 
-Ctrl-C works at every step: it cancels the sign-in wait, the request in flight or the `revoke` confirmation, then
-revokes the refresh token and exits with code 3. After an interrupted `create`, `rotate` or `revoke` request the
-server may or may not have applied it: run `sp list` to check. Each request is abandoned after 30 seconds
-(exit code 1), and the refresh token is revoked then too. A `create`, `rotate` or `revoke` request that times out
-or whose connection drops gets the same answer, with exit code 1: the server may or may not have applied it (for
-`create` and `rotate` the message also says what to look for in `sp list`). For those three requests, "Cannot reach
-the server" means the connection was refused or the host name did not resolve, so the request was not sent.
+Ctrl-C works at every step: it cancels the sign-in wait, the request in flight or the `sp revoke` or
+`edge-issuer remove` confirmation, then revokes the refresh token and exits with code 3. The requests that change
+something are those of `sp create`, `sp rotate`, `sp revoke`, `edge-issuer add` and `edge-issuer remove`. After an
+interrupted one the server may or may not have applied it: run `sp list` (or `edge-issuer list`) to check. Each
+request is abandoned after 30 seconds (exit code 1), and the refresh token is revoked then too. A changing request
+that times out or whose connection drops gets the same answer, with exit code 1: the server may or may not have
+applied it (for `sp create` and `sp rotate` the message also says what to look for in `sp list`). The message
+says the same when a gateway answers 502, 503 or 504, and when the server answers with success but the answer
+cannot be read. For those
+requests, "Cannot reach the server" means the connection was refused or the host name did not resolve, so the
+request was not sent.
 
 For provisioning scripts, `--user-token-file <path>` reads an admin access token from a file instead (for `starter` it is a govern-audience token, as above). The file
 must not be readable by its group or by others (`chmod 600`); the command refuses it otherwise. A symlink is followed and the target's mode is the one checked. Treat this as a
-stopgap for scripts: the token is short-lived and you have to obtain it yourself.
+stopgap for scripts: the token is short-lived and you have to obtain it yourself. For `edge-issuer` the token must
+have been issued with the `edge_issuers:manage` scope; one obtained for `sp` alone is refused (exit code 3).
 
 ## Exit codes
 
-| Code | Meaning                                                                                                                                                                           |
-| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 0    | Done.                                                                                                                                                                             |
-| 1    | A server or unexpected error. The server's `error.code` and `error.message` are shown. A wait for an approval that the network or a 5xx cuts is repeated until `--wait` is out.   |
-| 2    | Input refused: a bad flag, missing configuration, an existing `--out`, an unsafe token file.                                                                                      |
-| 3    | Not signed in: sign-in failed, timed out or was cancelled, the server answered 401, or you pressed Ctrl-C.                                                                        |
-| 4    | Forbidden (403): for `sp`, you are not an administrator of that organisation; for `starter`, the person or principal is not allowed that call (for example not an administrator). |
+| Code | Meaning                                                                                                                                                                                             |
+| ---- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 0    | Done.                                                                                                                                                                                               |
+| 1    | A server or unexpected error. The server's `error.code` and `error.message` are shown. A wait for an approval that the network or a 5xx cuts is repeated until `--wait` is out.                     |
+| 2    | Input refused: a bad flag, missing configuration, an existing `--out`, an unsafe token file, an unusable `--issuer`.                                                                                |
+| 3    | Not signed in: sign-in failed, timed out or was cancelled, the server answered 401, or you pressed Ctrl-C.                                                                                          |
+| 4    | Forbidden (403): for `sp` and `edge-issuer`, you are not an administrator of that organisation; for `starter`, the person or principal is not allowed that call (for example not an administrator). |
 
 `starter` adds:
 

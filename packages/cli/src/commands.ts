@@ -26,14 +26,14 @@ import { withSession } from './session.js';
 
 const NEXT_STEP_ENV = 'NOBLECLOAK_SP_CREDENTIALS';
 
-function sessionOptions(flags: ParsedFlags): {
+export function sessionOptions(flags: ParsedFlags): {
   userTokenFile: string | undefined;
   open: boolean;
 } {
   return { userTokenFile: stringFlag(flags, 'user-token-file'), open: !boolFlag(flags, 'no-open') };
 }
 
-function emitJson(io: Io, value: unknown): void {
+export function emitJson(io: Io, value: unknown): void {
   io.stdout(`${jsonForTerminal(value)}\n`);
 }
 
@@ -151,7 +151,7 @@ export async function createCommand(flags: ParsedFlags, io: Io): Promise<void> {
 
 const short = (thumbprint: string): string => thumbprint.slice(0, 8);
 
-function table(rows: readonly (readonly string[])[]): string {
+export function table(rows: readonly (readonly string[])[]): string {
   const widths = (rows[0] ?? []).map((_, i) => Math.max(...rows.map((r) => (r[i] ?? '').length)));
   return rows
     .map((row) =>

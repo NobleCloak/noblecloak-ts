@@ -86,13 +86,23 @@ function parseRegistered(value: unknown): Registered {
   };
 }
 
-/** Maps a non-2xx answer to an exit code. The message is the server's `error.code` and `error.message`. */
+/** A non-2xx answer other than 401 and 403, with the status and `error.code` a command can act on. */
+export class ServerError extends CliError {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string
+  ) {
+    super(EXIT.failed, `The server answered ${String(status)} ${code}: ${message}`);
+  }
+}
+
+/** Maps a non-2xx answer to an exit code. The message is built from the server's `error` member. */
 async function failure(response: Response): Promise<CliError> {
   const body: unknown = await response.json().catch(() => undefined);
   const error = isRecord(body) && isRecord(body.error) ? body.error : {};
   const code = typeof error.code === 'string' ? oneLine(error.code) : 'UNKNOWN';
   const message = typeof error.message === 'string' ? oneLine(error.message) : 'no message';
-  const status = String(response.status);
   if (response.status === 401) {
     return new CliError(EXIT.unauthenticated, `Not signed in: the server answered 401 (${code}).`);
   }
@@ -102,7 +112,7 @@ async function failure(response: Response): Promise<CliError> {
       `Forbidden: you are not an administrator of that organisation (${code}: ${message}).`
     );
   }
-  return new CliError(EXIT.failed, `The server answered ${status} ${code}: ${message}`);
+  return new ServerError(response.status, code, message);
 }
 
 export interface CreateBody {
@@ -119,8 +129,9 @@ export interface RotateBody {
   readonly expires_in_days?: number;
 }
 
-const MAYBE_APPLIED =
-  'The server may or may not have applied the request: run noblecloak sp list to check.';
+/** What a write says when it may or may not have been applied; `list` is the command that shows which. */
+const maybeApplied = (list: string): string =>
+  `The server may or may not have applied the request: run noblecloak ${list} to check.`;
 
 /** Error codes of a connection that never opened, so the server never saw the request. */
 const NEVER_SENT = new Set(['ECONNREFUSED', 'ENOTFOUND', 'EAI_AGAIN']);
@@ -132,8 +143,14 @@ function neverSent(error: unknown): boolean {
   return typeof code === 'string' && NEVER_SENT.has(code);
 }
 
-/** The four service-principal routes, on the authorization server's origin. */
-export class SpApi {
+/** Gateway answers: the server behind may have applied a write before its own answer was lost. */
+const GATEWAY_STATUSES = new Set([502, 503, 504]);
+
+/** One authenticated request to the admin routes, on the authorization server's origin. */
+abstract class AdminApi {
+  /** The `noblecloak` command that shows whether a write was applied, e.g. `sp list`. */
+  protected abstract readonly listCommand: string;
+
   constructor(
     private readonly io: Io,
     private readonly config: Config,
@@ -141,15 +158,17 @@ export class SpApi {
   ) {}
 
   /**
-   * `note` is appended when a POST may or may not have been applied (interrupted, timed out, or failed for
-   * any reason but a refused connection or an unresolved host): it says what that leaves behind.
+   * `note` is appended when a POST or DELETE may or may not have been applied: fetch failed for any reason
+   * but a refused connection or an unresolved host (a timeout or Ctrl-C included), a gateway answered 502, 503
+   * or 504, or a success answer had no `data`. It says what that leaves behind.
    */
-  private async call(
-    method: 'GET' | 'POST',
+  protected async call(
+    method: 'GET' | 'POST' | 'DELETE',
     path: string,
     body?: unknown,
     note = ''
   ): Promise<unknown> {
+    const MAYBE_APPLIED = maybeApplied(this.listCommand);
     let response: Response;
     const signal = requestSignal(this.io);
     try {
@@ -181,19 +200,49 @@ export class SpApi {
         `The request to ${this.config.origin} ${why} before an answer arrived. ${MAYBE_APPLIED}${note}`
       );
     }
-    if (!response.ok) throw await failure(response);
+    if (!response.ok) {
+      const error = await failure(response);
+      if (method === 'GET' || !GATEWAY_STATUSES.has(response.status)) throw error;
+      throw new CliError(error.exitCode, `${error.message}. ${MAYBE_APPLIED}${note}`);
+    }
     const parsed: unknown = await response.json().catch(() => undefined);
     if (parsed === undefined && interrupted(this.io)) {
       throw interruptedError(method === 'GET' ? 'Nothing was changed.' : `${MAYBE_APPLIED}${note}`);
     }
-    if (!isRecord(parsed) || parsed.data === undefined) throw unexpected('the body has no data');
+    if (!isRecord(parsed) || parsed.data === undefined || parsed.data === null) {
+      const error = unexpected('the body has no data');
+      if (method === 'GET') throw error;
+      throw new CliError(error.exitCode, `${error.message} ${MAYBE_APPLIED}${note}`);
+    }
     return parsed.data;
   }
 
+  /** A write whose answer `parse` reads. An answer it refuses says that the write may have been applied. */
+  protected async write<T>(
+    path: string,
+    body: unknown,
+    parse: (data: unknown) => T,
+    note = ''
+  ): Promise<T> {
+    const data = await this.call('POST', path, body, note);
+    try {
+      return parse(data);
+    } catch (error) {
+      if (!(error instanceof CliError)) throw error;
+      throw new CliError(
+        error.exitCode,
+        `${error.message} ${maybeApplied(this.listCommand)}${note}`
+      );
+    }
+  }
+}
+
+/** The four service-principal routes. */
+export class SpApi extends AdminApi {
+  protected readonly listCommand = 'sp list';
+
   async create(orgId: string, body: CreateBody, note?: string): Promise<Registered> {
-    return parseRegistered(
-      await this.call('POST', `/organizations/${orgId}/service-principals`, body, note)
-    );
+    return this.write(`/organizations/${orgId}/service-principals`, body, parseRegistered, note);
   }
 
   async list(orgId: string): Promise<Principal[]> {
@@ -205,17 +254,57 @@ export class SpApi {
   }
 
   async rotate(orgId: string, spId: string, body: RotateBody, note?: string): Promise<Registered> {
-    return parseRegistered(
-      await this.call(
-        'POST',
-        `/organizations/${orgId}/service-principals/${spId}/rotate`,
-        body,
-        note
-      )
+    return this.write(
+      `/organizations/${orgId}/service-principals/${spId}/rotate`,
+      body,
+      parseRegistered,
+      note
     );
   }
 
   async revoke(orgId: string, spId: string): Promise<void> {
     await this.call('POST', `/organizations/${orgId}/service-principals/${spId}/revoke`);
+  }
+}
+
+/** A sign-in issuer an organisation has registered for its edge proxies. */
+export interface EdgeIssuer {
+  readonly id: string;
+  readonly org_id: string;
+  readonly issuer: string;
+  readonly added_by: string;
+  readonly created_at: string;
+}
+
+function parseEdgeIssuer(value: unknown): EdgeIssuer {
+  if (!isRecord(value)) throw unexpected('an edge issuer is not an object');
+  return {
+    id: str(value, 'id'),
+    org_id: str(value, 'org_id'),
+    issuer: str(value, 'issuer'),
+    added_by: str(value, 'added_by'),
+    created_at: str(value, 'created_at'),
+  };
+}
+
+/** The three edge-issuer routes. */
+export class EdgeIssuerApi extends AdminApi {
+  protected readonly listCommand = 'edge-issuer list';
+
+  async list(orgId: string): Promise<EdgeIssuer[]> {
+    const data = await this.call('GET', `/organizations/${orgId}/edge-issuers`);
+    if (!isRecord(data) || !Array.isArray(data.edge_issuers)) {
+      throw unexpected('edge_issuers is missing');
+    }
+    return data.edge_issuers.map(parseEdgeIssuer);
+  }
+
+  /** `issuer` goes into the body as given. */
+  async add(orgId: string, issuer: string): Promise<EdgeIssuer> {
+    return this.write(`/organizations/${orgId}/edge-issuers`, { issuer }, parseEdgeIssuer);
+  }
+
+  async remove(orgId: string, id: string): Promise<void> {
+    await this.call('DELETE', `/organizations/${orgId}/edge-issuers/${id}`);
   }
 }

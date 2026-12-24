@@ -1,10 +1,10 @@
 /**
- * An in-process stand-in for the authorization server and the service-principal routes, plus the
- * "browser" that completes the loopback sign-in. It records every request so tests can assert on what the
+ * An in-process stand-in for the authorization server, the service-principal routes and the edge-issuer
+ * routes, plus the "browser" that completes the loopback sign-in. It records every request so tests can assert on what the
  * command line sent, and it holds the values a test must never see in output (the code, the verifier, both
  * tokens).
  */
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import type { AddressInfo } from 'node:net';
 
@@ -23,7 +23,7 @@ export interface Recorded {
   readonly json: Record<string, unknown> | undefined;
 }
 
-/** What a service-principal route answers instead of its normal success. */
+/** What an admin API route answers instead of its normal success. */
 export interface Override {
   readonly status: number;
   readonly body: unknown;
@@ -39,8 +39,10 @@ export interface Stub {
    * exchange) or a service-principal route as in `overrides`. The callback runs when one arrives.
    */
   readonly hangs: Map<string, () => void>;
-  /** Service-principal routes, keyed as in `overrides`, whose connection is dropped after the request arrives. */
+  /** Admin API routes, keyed as in `overrides`, whose connection is dropped after the request arrives. */
   readonly resets: Set<string>;
+  /** The registered sign-in issuers of `ORG`: the edge-issuer routes list, add to and remove from it. */
+  readonly edgeIssuers: Record<string, unknown>[];
   /** Values for the registration fields; a test sets one to null. */
   registration: { token_endpoint: string | null; assertion_audience: string | null };
   /** Metadata `issuer`; undefined serves the stub's own URL, null omits the member. */
@@ -128,6 +130,20 @@ export function principal(extra: Record<string, unknown> = {}): Record<string, u
   };
 }
 
+export function edgeIssuer(
+  issuer: string,
+  extra: Record<string, unknown> = {}
+): Record<string, unknown> {
+  return {
+    id: randomUUID(),
+    org_id: ORG,
+    issuer,
+    added_by: 'user-1',
+    created_at: '2026-12-01T00:00:00.000Z',
+    ...extra,
+  };
+}
+
 export async function startStub(): Promise<Stub> {
   const requests: Recorded[] = [];
   const registered: JsonWebKey[] = [];
@@ -140,9 +156,10 @@ export async function startStub(): Promise<Stub> {
     overrides: new Map(),
     hangs: new Map(),
     resets: new Set(),
+    edgeIssuers: [],
     registration: { token_endpoint: null, assertion_audience: null },
     issuer: undefined,
-    scopesSupported: ['module_api', 'service_principals:manage'],
+    scopesSupported: ['module_api', 'service_principals:manage', 'edge_issuers:manage'],
     tokenStatus: 200,
     spAudiences: undefined,
     custom: undefined,
@@ -258,7 +275,8 @@ export async function startStub(): Promise<Stub> {
 
       const route =
         /^\/organizations\/([^/]+)\/service-principals(?:\/([^/]+)\/(rotate|revoke))?$/.exec(path);
-      if (route === null) {
+      const edge = /^\/organizations\/([^/]+)\/edge-issuers(?:\/([^/]+))?$/.exec(path);
+      if (route === null && edge === null) {
         send(res, 404, { success: false, error: { code: 'NOT_FOUND', message: 'no route' } });
         return;
       }
@@ -269,7 +287,8 @@ export async function startStub(): Promise<Stub> {
         send(res, 401, { error: 'invalid_token' });
         return;
       }
-      const key = `${req.method ?? 'GET'} ${route[3] ?? 'service-principals'}`;
+      const resource = edge === null ? (route?.[3] ?? 'service-principals') : 'edge-issuers';
+      const key = `${req.method ?? 'GET'} ${resource}`;
       if (hang(key)) return;
       if (stub.resets.has(key)) {
         req.socket.destroy();
@@ -278,6 +297,31 @@ export async function startStub(): Promise<Stub> {
       const override = stub.overrides.get(key);
       if (override !== undefined) {
         send(res, override.status, override.body);
+        return;
+      }
+      const refuse = (status: number, code: string): void => {
+        send(res, status, { success: false, error: { code, message: 'refused' } });
+      };
+      if (key === 'GET edge-issuers') {
+        send(res, 200, { success: true, data: { edge_issuers: stub.edgeIssuers } });
+        return;
+      }
+      if (key === 'POST edge-issuers') {
+        const issuer = String(json?.issuer);
+        if (stub.edgeIssuers.some((e) => e.issuer === issuer)) {
+          refuse(409, 'EDGE_ISSUER_EXISTS');
+          return;
+        }
+        const added = edgeIssuer(issuer);
+        stub.edgeIssuers.push(added);
+        send(res, 201, { success: true, data: added });
+        return;
+      }
+      if (key === 'DELETE edge-issuers') {
+        const at = stub.edgeIssuers.findIndex((e) => e.id === edge?.[2]);
+        const [removed] = at < 0 ? [] : stub.edgeIssuers.splice(at, 1);
+        if (removed === undefined) refuse(404, 'NOT_FOUND');
+        else send(res, 200, { success: true, data: removed });
         return;
       }
       if (key === 'POST service-principals' || key === 'POST rotate') {

@@ -572,6 +572,23 @@ describe('exit codes', () => {
     expect(result.stderr).toContain('Unexpected response');
   });
 
+  it.each([
+    [201, { success: true }],
+    [201, { success: true, data: { id: 1 } }],
+    [504, 'late'],
+  ])(
+    'says a principal may have been created when the answer cannot tell (%i %j)',
+    async (status, body) => {
+      stub.overrides.set('POST service-principals', { status, body });
+      const result = await run(stub, [...createArgs(join(dir, 'c.json')), ...config(stub)]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain(
+        'may or may not have applied the request: run noblecloak sp list'
+      );
+      expect(result.stderr).toContain('is listed, it was created and has no credential file');
+    }
+  );
+
   it('maps an unreachable server to 1', async () => {
     const result = await run(stub, [
       ...createArgs(join(dir, 'c.json')),
@@ -1148,6 +1165,43 @@ describe('interrupt and timeout', () => {
     expect(result.stderr).toContain('its key still works either way');
     expect(result.stderr).not.toContain('Cannot reach');
   });
+
+  it.each([
+    [200, { success: true, data: { id: 1 } }],
+    [504, 'late'],
+  ])(
+    'a rotate says it may have been applied when the answer cannot tell (%i %j)',
+    async (status, body) => {
+      const out = join(dir, 'cred.json');
+      expect((await run(stub, [...createArgs(out), ...config(stub)])).code).toBe(0);
+      const before = await readFile(out);
+      stub.overrides.set('POST rotate', { status, body });
+      const result = await run(stub, ['sp', 'rotate', '--credentials', out, ...config(stub)]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain('may or may not have applied the request');
+      expect(result.stderr).toContain('its key still works either way');
+      expect(Buffer.compare(await readFile(out), before)).toBe(0);
+    }
+  );
+
+  it.each([
+    [200, { success: true, data: null }],
+    [504, 'late'],
+  ])(
+    'a revoke says it may have been applied when the answer cannot tell (%i %j)',
+    async (status, body) => {
+      stub.overrides.set('POST revoke', { status, body });
+      const result = await run(stub, [
+        ...['sp', 'revoke', '--org', ORG, '--sp', SP, '--yes'],
+        ...config(stub),
+      ]);
+      expect(result.code).toBe(1);
+      expect(result.stdout).toBe('');
+      expect(result.stderr).toContain(
+        'may or may not have applied the request: run noblecloak sp list to check.'
+      );
+    }
+  );
 
   it('a revoke whose connection drops says it may have been applied', async () => {
     stub.resets.add('POST revoke');
