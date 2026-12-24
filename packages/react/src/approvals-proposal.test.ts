@@ -188,6 +188,7 @@ describe('readProposal', () => {
       ],
       ineffective: [{ subject: { kind: 'role', key: 'auditor' }, toolRef: 'ext:a:one' }],
       grants: ['ext:g:1'],
+      views: [],
     });
   });
 

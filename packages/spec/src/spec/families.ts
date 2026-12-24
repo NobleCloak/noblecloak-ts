@@ -61,6 +61,12 @@ export const FEATURES = [
   'approvals.tags',
   // Rev 21: created_by=owned, and the creator of a service principal reads its approvals as their creator.
   'approvals.created_by_owned',
+  // Rev 22: a policy says field by field what its approvals show of the arguments.
+  'approvals.argument_views',
+  // Rev 22: an opener applies the view itself, and names the policies that asked.
+  'approvals.opener_view',
+  // Rev 22: `[*]` in a fact path.
+  'tools.facts_wildcard',
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

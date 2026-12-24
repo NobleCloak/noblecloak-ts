@@ -4,6 +4,20 @@
  * testing anything.
  */
 export const BREAKS = [
+  // Rev 22: argument views, the opener's view and `[*]` in fact paths.
+  'view_not_applied',
+  'view_digest_not_stand_in',
+  'view_write_unchecked',
+  'view_cleared_by_tool_setting',
+  'join_view_not_tightened',
+  'simulate_view_missing',
+  'preview_shows_more_never',
+  'opener_evaluated_ignored',
+  'opener_stop_read_as_mode',
+  'opener_version_unchecked',
+  'opener_beside_arguments_accepted',
+  'opener_open_to_anyone',
+  'ambiguous_fact_read_as_absent',
   'allow_token_replay',
   'allow_service_resolve',
   'allow_creator_self_resolve',

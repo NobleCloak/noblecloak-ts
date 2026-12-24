@@ -56,6 +56,9 @@ export const PROBLEM_KINDS: Readonly<Record<string, ApprovalsErrorKind>> = {
   unsupported_policy_form: 'invalid_request',
   policy_conflict: 'conflict',
   rejected_duplicate: 'conflict',
+  // Contract rev 22: an opener named a policy version that is no longer published. No module sends `opener`; the
+  // code is here so the table stays the contract's registry.
+  policy_changed: 'conflict',
   // Contract rev 11: a second registration of the same tool server.
   connection_exists: 'conflict',
   // Contract rev 13: a service principal already bound to another agent. No module calls the binding route yet;

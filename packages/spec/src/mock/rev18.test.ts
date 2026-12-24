@@ -557,7 +557,7 @@ describe('the mock, rev 18', () => {
     };
     expect((await capabilities(mock)).proposals).toEqual({
       row_kinds: ['baseline', 'tightening', 'role'],
-      members: ['tool_grants'],
+      members: ['tool_grants', 'approval_view'],
     });
     const edge = await createMock({ control: true, spec, deployment: 'edge' });
     expect(await capabilities(edge)).not.toHaveProperty('proposals');

@@ -196,8 +196,8 @@ describe('the mock, rev 16: fact bindings', () => {
     expect(m.data(cleared)).not.toHaveProperty('facts');
   });
 
-  it('refuses a path that selects a set with 400 naming the binding, on a write and on a patch', async () => {
-    const m = await make();
+  it('refuses a path that selects a set with 400 naming the binding, on a write and on a patch, without tools.facts_wildcard (rev 22)', async () => {
+    const m = await make({ factsWildcard: false });
     for (const path of ['.lines[*].price', '..amount']) {
       const refused = await m.call(m.tokens.admin, 'POST', '/v1/tools', {
         tool_ref: 'ext:rev16:set',

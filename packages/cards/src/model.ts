@@ -7,6 +7,7 @@ import {
   RESERVED_INPUT_NAMES,
   SLACK_LIMITS,
 } from './limits.js';
+import { cardNotes } from './notes.js';
 import { CARD_TEXT, fill } from './text.js';
 
 /** The contract's `Approval`, from the same `@noblecloak/client` version that ships with this package. */
@@ -19,7 +20,7 @@ export type JsonObject = NonNullable<Approval['arguments']>;
  * what a card shows: a field, a fixed string in `CARD_TEXT`, a rule that decides whether the call or an action
  * appears.
  */
-export const CARD_MODEL_VERSION = 4 as const;
+export const CARD_MODEL_VERSION = 5 as const;
 
 /**
  * The resolutions a chat card may offer. An allowlist: every other value (any the contract adds later, and any
@@ -225,6 +226,8 @@ interface CardBase {
   readonly status: CardStatus;
   readonly links: CardLinks;
   readonly selfApproval: boolean;
+  /** Rev 22: the lines shown beside the call (see `cardNotes`); absent when there are none. */
+  readonly notes?: readonly string[];
   readonly notice?: 'already_handled';
   /** The degradations the model knows of; a renderer adds its own (see `CardDegradation`). */
   readonly degraded: readonly CardDegradation[];
@@ -789,8 +792,14 @@ function buildCard(
     ...(options.notice === 'already_handled' ? { notice: 'already_handled' as const } : {}),
     degraded,
   };
+  const notes = pending ? cardNotes(approval, call.kind === 'arguments') : [];
   return pending
-    ? seal<PendingCard>({ ...common, facts: { call }, actions })
+    ? seal<PendingCard>({
+        ...common,
+        ...(notes.length === 0 ? {} : { notes }),
+        facts: { call },
+        actions,
+      })
     : seal<FinalCard>({ ...common, facts: { call: { kind: 'link', why: 'final' } }, actions: [] });
 }
 

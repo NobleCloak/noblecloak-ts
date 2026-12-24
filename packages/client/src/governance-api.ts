@@ -24,6 +24,8 @@ export type CreateApprovalRequest = Schemas['CreateApprovalRequest'];
 export type ApprovalHandle = Schemas['ApprovalHandle'];
 export type PolicySetProposal = Schemas['PolicySetProposal'];
 export type Agent = Schemas['Agent'];
+/** What an opener that keeps the arguments says about a call (rev 22, `approvals.opener_view`). */
+export type OpenerStatement = Schemas['OpenerStatement'];
 
 export interface ApiOptions {
   readonly baseUrl: string;
@@ -77,6 +79,9 @@ function problemOf(status: number, error: unknown): Problem {
 
 /** The capability feature a deployment lists when it takes caller tags and the `tag` filter (rev 21). */
 const TAGS_FEATURE = 'approvals.tags';
+
+/** The capability feature a deployment lists when it takes an `opener` statement (rev 22). */
+const OPENER_VIEW_FEATURE = 'approvals.opener_view';
 
 /** Everything a governed runtime asks of `/v1`. */
 export class GovernanceApi {
@@ -186,11 +191,23 @@ export class GovernanceApi {
   }
 
   /**
-   * Decides one call (`POST /v1/decisions`). A non-empty `tags` needs `approvals.tags`: a deployment that
-   * does not list it makes this throw {@link FeatureNotServedError} before anything but the (cached)
-   * capabilities read is sent. An empty `tags` counts as none and is not sent (a rev 20 deployment closes the
-   * body and would answer 400). When the capabilities read for that check is itself a problem (a 4xx), that
-   * problem is returned as this call's own answer: the decision is not sent.
+   * Runs `send` when the deployment lists every feature the body's optional members need: `approvals.tags` for a
+   * non-empty `tags` and (rev 22) `approvals.opener_view` for `opener`.
+   */
+  #guarded<T>(
+    body: { tags?: readonly string[] | undefined; opener?: OpenerStatement | undefined },
+    send: () => Promise<Answer<T>>
+  ): Promise<Answer<T>> {
+    const tagged = this.#hasTags(body.tags) ? () => this.#requiring(TAGS_FEATURE, send) : send;
+    return body.opener === undefined ? tagged() : this.#requiring(OPENER_VIEW_FEATURE, tagged);
+  }
+
+  /**
+   * Decides one call (`POST /v1/decisions`). A non-empty `tags` needs `approvals.tags` and an `opener` needs
+   * `approvals.opener_view`: a deployment that does not list it makes this throw {@link FeatureNotServedError}
+   * before anything but the (cached) capabilities read is sent. An empty `tags` counts as none and is not sent (a
+   * rev 20 deployment closes the body and would answer 400). When the capabilities read for that check is itself
+   * a problem (a 4xx), that problem is returned as this call's own answer: the decision is not sent.
    */
   decide(body: DecisionRequest): Promise<Answer<Decision>> {
     const sent = this.#withoutEmptyTags(body);
@@ -199,7 +216,7 @@ export class GovernanceApi {
         () => this.#client.POST('/v1/decisions', { body: sent }),
         (data) => data as Decision
       );
-    return this.#hasTags(body.tags) ? this.#requiring(TAGS_FEATURE, send) : send();
+    return this.#guarded(body, send);
   }
 
   #hasTags(tags: readonly string[] | undefined): boolean {
@@ -217,8 +234,9 @@ export class GovernanceApi {
   /**
    * Opens an approval for an action (`POST /v1/approvals`): the data is the handle, `created` telling a new
    * obligation from an open one the same call already had. The idempotency key is optional. A non-empty `tags`
-   * needs `approvals.tags` as for {@link GovernanceApi.decide}; an empty one is not sent, and a capabilities read
-   * for that check that is a problem is returned as this call's own answer.
+   * needs `approvals.tags` and an `opener` needs `approvals.opener_view`, as for {@link GovernanceApi.decide}; an
+   * empty `tags` is not sent, and a capabilities read for that check that is a problem is returned as this call's
+   * own answer.
    */
   createApproval(
     body: CreateApprovalRequest,
@@ -236,7 +254,7 @@ export class GovernanceApi {
           }),
         (data) => data as ApprovalHandle
       );
-    return this.#hasTags(body.tags) ? this.#requiring(TAGS_FEATURE, send) : send();
+    return this.#guarded(body, send);
   }
 
   /** Declares an agent of the organisation (`POST /v1/agents`). The idempotency key is optional. */

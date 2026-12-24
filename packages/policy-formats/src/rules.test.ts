@@ -12,7 +12,7 @@ import { diffPolicies } from './diff.js';
 import { exportCedar } from './export.js';
 import { asExportable, cedar } from './fixtures.test-support.js';
 import { importAgt, importCedar } from './import.js';
-import { canAskOnMissingFact, tightestOutcome } from './rules.js';
+import { tightestOutcome } from './rules.js';
 import { AGT_CEDAR_SCHEMA, NOBLECLOAK_CEDAR_SCHEMA } from './schemas.js';
 import type { ExportablePolicy, ToolInvocationConfig } from './types.js';
 
@@ -76,14 +76,6 @@ async function agtBack(
   return imported.policies.map(asExportable);
 }
 
-describe('canAskOnMissingFact', () => {
-  it('is true only when some condition is not exists', () => {
-    expect(canAskOnMissingFact(undefined)).toBe(false);
-    expect(canAskOnMissingFact([{ when: [EXISTS], then: 'ask' }])).toBe(false);
-    expect(canAskOnMissingFact([{ when: [EXISTS, GT], then: 'ask' }])).toBe(true);
-  });
-});
-
 describe('tightestOutcome', () => {
   const rule = (then: 'always_allow' | 'ask' | 'deny', ...when: Condition[]): Rules[number] => ({
     when,
@@ -104,10 +96,10 @@ describe('tightestOutcome', () => {
       'ask',
     ],
     [
-      'exists is never unevaluable: no ask from it',
+      'exists on an ambiguous fact is unevaluable: it asks too',
       'always_allow',
       [rule('always_allow', EXISTS)],
-      'always_allow',
+      'ask',
     ],
     [
       'any condition of the rule can be unevaluable',
@@ -157,10 +149,11 @@ describe('Cedar: the statement encodes the tightest outcome', () => {
       effect: 'forbid',
     },
     {
-      label: 'always_allow with an exists-only loosening rule stays a permit',
+      label:
+        'always_allow with an exists-only loosening rule asks, since its fact may be ambiguous',
       config: { mode: 'always_allow', rules: [{ when: [EXISTS], then: 'always_allow' }] },
-      outcome: 'always_allow',
-      effect: 'permit',
+      outcome: 'ask',
+      effect: 'forbid',
     },
     {
       label: 'always_allow with an exists rule that asks',
@@ -222,13 +215,13 @@ describe('Cedar: the statement encodes the tightest outcome', () => {
   });
 
   for (const condition of OPS)
-    it(`the ${condition.op} condition is carried verbatim, and a ${condition.op === 'exists' ? 'loosening exists rule leaves the permit' : 'missing fact makes the statement ask'}`, async () => {
+    it(`the ${condition.op} condition is carried verbatim, and a fact it cannot be evaluated on makes the statement ask`, async () => {
       const original = policy({
         mode: 'always_allow',
         rules: [{ when: [condition], then: 'always_allow' }],
       });
       const { text } = exportCedar([original]);
-      expect(text).toContain(condition.op === 'exists' ? 'permit (' : 'forbid (');
+      expect(text).toContain('forbid (');
       const [back] = await cedarBack([original]);
       expect(rulesOf(back)).toEqual(rulesOf(original));
       expect(back && canonicalPolicy(back)).toBe(canonicalPolicy(original));
@@ -270,27 +263,27 @@ describe('Cedar: the statement encodes the tightest outcome', () => {
       expect(reason, member).toContain(`@noblecloak_${member}`);
       expect(reason, member).toContain("applies only the statement's outcome (ask, the tightest");
       expect(reason, member).toContain('not the per-call rules');
-      expect(reason, member).toContain('asks where a fact of the call has no value');
+      expect(reason, member).toContain(
+        'asks where a fact of the call has no value or is ambiguous'
+      );
     }
     expect(byPath.get('/0/config/mode')).toContain(
       'the statement encodes the tightest outcome of the rules, not the configured mode'
     );
   });
 
-  it('the missing-fact sentence is only for rules that test a fact other than by exists', () => {
-    const reasons = (rules: Rules): string[] =>
-      exportCedar([policy({ mode: 'always_allow', rules, approvers: [{ role: 'r' }] })])
-        .lossy.map((entry) => entry.reason)
-        .filter((reason) => reason.includes('not the per-call rules'));
-    const existsOnly = reasons([{ when: [EXISTS], then: 'always_allow' }]);
-    expect(existsOnly).toHaveLength(2);
-    expect(existsOnly.some((reason) => reason.includes('no value'))).toBe(false);
-    const mixed = reasons([
-      { when: [EXISTS], then: 'always_allow' },
-      { when: [EXISTS, GT], then: 'always_allow' },
-    ]);
-    expect(mixed).toHaveLength(2);
-    expect(mixed.every((reason) => reason.includes('no value'))).toBe(true);
+  it('says that NobleCloak asks for rules that test facts by exists alone too', () => {
+    const reasons = exportCedar([
+      policy({
+        mode: 'always_allow',
+        rules: [{ when: [EXISTS], then: 'always_allow' }],
+        approvers: [{ role: 'r' }],
+      }),
+    ])
+      .lossy.map((entry) => entry.reason)
+      .filter((reason) => reason.includes('not the per-call rules'));
+    expect(reasons).toHaveLength(2);
+    expect(reasons.every((reason) => reason.includes('or is ambiguous'))).toBe(true);
   });
 
   it('approvers and exclude without rules: no marker, no outcome change, a plain not-enforced entry', async () => {
@@ -362,14 +355,16 @@ describe('Cedar import: a body that disagrees with the rules is a conflict', () 
     expect(reason).toContain('@id is not "noblecloak.deny:p"');
   });
 
-  it('a rules list edited so the recomputed outcome is always_allow but the body forbids', async () => {
-    const edited = text.replace(
-      /@noblecloak_rules\("(?:[^"\\]|\\.)*"\)/,
-      '@noblecloak_rules("[{\\"then\\":\\"always_allow\\",\\"when\\":[{\\"fact\\":\\"amount\\",\\"op\\":\\"exists\\"}]}]")'
-    );
-    const [reason] = await conflictOf(edited);
-    expect(reason).toContain('the body forbids the call and the tightest outcome');
-    expect(reason).toContain('is always_allow');
+  it('a permit exported before rev 22 for rules that test facts by exists alone', async () => {
+    const edited = text
+      .replace(/^forbid \(/m, 'permit (')
+      .replace('noblecloak.ask:p', 'noblecloak.always_allow:p')
+      .replace(
+        /@noblecloak_rules\("(?:[^"\\]|\\.)*"\)/,
+        '@noblecloak_rules("[{\\"then\\":\\"always_allow\\",\\"when\\":[{\\"fact\\":\\"amount\\",\\"op\\":\\"exists\\"}]}]")'
+      );
+    const reasons = await conflictOf(edited);
+    expect(reasons.join('\n')).toContain('is ask');
   });
 
   it('the marker without rules', async () => {
@@ -478,14 +473,14 @@ describe('AGT: the same encoding, under both approval encodings', () => {
     expect(imported.options.adviceAwareDispatcher).toBe(false);
   });
 
-  it('a tightest outcome of always_allow stays a permit with no advice', async () => {
+  it('rules that test facts by exists alone carry @advice escalate too', async () => {
     const loose = policy({
       mode: 'always_allow',
       rules: [{ when: [EXISTS], then: 'always_allow' }],
     });
     const set = policySetOf(exportAgt([loose], [], { agtVersion: 'main' }).text);
     expect(set).toContain('permit (');
-    expect(set).not.toContain('@advice');
+    expect(set).toContain('@advice(');
     expect((await agtBack([loose], { agtVersion: 'main' }))[0]?.config).toEqual(loose.config);
   });
 

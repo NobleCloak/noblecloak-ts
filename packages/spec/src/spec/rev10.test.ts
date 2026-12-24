@@ -328,7 +328,7 @@ describe('the rejected-duplicate rule', () => {
     expect(registry.policy_conflict).toMatchObject({ status: 409 });
     expect(registry.rejected_duplicate).toMatchObject({ status: 409 });
     const problem = props('Problem');
-    expect(flat(problem.policy_id?.description)).toContain('Only on `policy_conflict`');
+    expect(flat(problem.policy_id?.description)).toContain('On `policy_conflict`');
     expect(flat(problem.rejected_approval_id?.description)).toContain(
       'Only on `rejected_duplicate`'
     );
@@ -344,6 +344,8 @@ describe('the rejected-duplicate rule', () => {
     expect(problemTypesOf(op('/v1/approvals', 'post'), '409')).toEqual([
       'continuation_conflict',
       'rejected_duplicate',
+      // Rev 22: a policy the opener evaluated has moved on.
+      'policy_changed',
     ]);
   });
 

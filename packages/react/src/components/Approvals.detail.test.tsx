@@ -364,6 +364,29 @@ function DetailHost({
 }
 
 describe('the open detail (<Detail>, as <ApprovalRequest> renders it)', () => {
+  it('under an argument view: says what was hidden, warns of the requester, and does not call the call full', () => {
+    const detail = detailStates('apr_1', {
+      arguments: ARGS,
+      approval: {
+        requester_match: 'none',
+        arguments_view: {
+          default: 'withhold',
+          withheld: [{ path: '.api_key' }],
+          masked: [],
+          applied_by: 'deployment',
+        },
+      },
+    }).loaded;
+    render(<DetailHost detail={detail} />);
+    const shown = document.body.textContent;
+    expect(shown).toContain('could not be matched to a member');
+    expect(shown).toContain('1 field withheld');
+    expect(shown).toContain('.api_key');
+    expect(shown).toContain('The call, as this request is allowed to show it');
+    expect(shown).not.toContain('The full call, as returned for this request');
+    expect(shown).not.toContain('Show the full call');
+  });
+
   it('unavailable: the countdown and the request id, and Try again calls retryDetail', async () => {
     const user = userEvent.setup();
     const retried: string[] = [];

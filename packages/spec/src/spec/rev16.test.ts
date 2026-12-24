@@ -58,9 +58,9 @@ describe('fact bindings on a tool (rev 16)', () => {
     expect(write(toolWrite)).toBe(true);
   });
 
-  it('refuses a path that selects a set, or is not a path, and a binding beyond the closed object', () => {
+  it('refuses a path that is not a path (rev 22 takes `[*]`, behind `tools.facts_wildcard`), and a binding beyond the closed object', () => {
     for (const path of [
-      '.lines[*].price',
+      '.lines[**].price',
       '..amount',
       'amount',
       '.',
@@ -81,6 +81,11 @@ describe('fact bindings on a tool (rev 16)', () => {
     expect(
       write({ ...toolWrite, facts: { amount: { ...binding, description: 'x'.repeat(501) } } })
     ).toBe(false);
+  });
+
+  it('takes a path with `[*]` (rev 22)', () => {
+    for (const path of ['.lines[*].price', '.lines[*]', '[*].id'])
+      expect(write({ ...toolWrite, facts: { lines: { path, type: 'count' } } }), path).toBe(true);
   });
 
   it('bounds the names of facts and their number', () => {

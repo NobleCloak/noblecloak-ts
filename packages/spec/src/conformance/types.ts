@@ -57,7 +57,7 @@ export type ContinuationKind = (typeof CONTINUATION_KINDS)[number];
 export const PROPOSAL_ROW_KINDS = ['baseline', 'tightening', 'role'] as const;
 export type ProposalRowKind = (typeof PROPOSAL_ROW_KINDS)[number];
 /** The optional members of a policy-set proposal a deployment lists in `Capabilities.proposals.members` (rev 18). */
-export const PROPOSAL_MEMBERS = ['tool_grants'] as const;
+export const PROPOSAL_MEMBERS = ['tool_grants', 'approval_view'] as const;
 export type ProposalMember = (typeof PROPOSAL_MEMBERS)[number];
 
 /** `Capabilities.proposals` (rev 18): what a deployment accepts in a policy-set proposal. */
@@ -171,6 +171,7 @@ export type Alias =
   | 'no_scope'
   | 'service_owner'
   | 'owned_service'
+  | 'opener'
   | 'none';
 
 /** One predicate over the JSON body of a response. `path` is dotted: `data.approval.id`, `data.items.0`. */

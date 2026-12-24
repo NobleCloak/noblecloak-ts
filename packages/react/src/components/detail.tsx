@@ -17,6 +17,7 @@ import type { Translate } from './labels.js';
 import { escapeInvisible } from './format-json.js';
 import { ProposalSection } from './proposal.js';
 import { Fact, Facts, Time } from './raw-approval.js';
+import { ViewNotes, hasArgumentsView } from './view-notes.js';
 import { requestTitle } from './request-title.js';
 import { Safe } from './safe.js';
 import { useNc } from './slots.js';
@@ -361,6 +362,7 @@ export function Detail({
           {...(detail.approval.arguments_state === undefined
             ? {}
             : { argumentsState: detail.approval.arguments_state })}
+          viewed={hasArgumentsView(detail.approval)}
           t={t}
           onCopyResult={onCopyResult}
         />
@@ -400,12 +402,15 @@ export function Detail({
           {resolved ? <Outcome approval={detail.approval} t={t} /> : null}
           {foldCall ? (
             <details className="nc-call-fold" open>
-              <summary>{t('callFullToggle')}</summary>
+              <summary>
+                {t(hasArgumentsView(detail.approval) ? 'callViewHeading' : 'callFullToggle')}
+              </summary>
               {callView}
             </details>
           ) : (
             callView
           )}
+          <ViewNotes approval={detail.approval} t={t} />
           <Requirements approval={detail.approval} t={t} />
           <History approval={detail.approval} t={t} />
           {resolved || decide === undefined ? null : (

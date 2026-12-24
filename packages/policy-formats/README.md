@@ -130,7 +130,8 @@ Each exported statement carries `@noblecloak_policy` (the policy id), `@nobleclo
 `@noblecloak_approvers`, `@noblecloak_exclude` and `@noblecloak_rules` (each the canonical JSON of the member) and, from
 contract rev 19, `@noblecloak_approvals_needed` (the policy's count of distinct approvers, a JSON integer from 1 to 10) and, from
 contract rev 21, `@noblecloak_tags` (the policy's tags, a canonical JSON array of at most 8 tags in their own order; a
-rule's tags ride inside `@noblecloak_rules`), then `@id` set to `noblecloak.<outcome>:<policy id>`, where the outcome is the mode, or for a policy with rules
+rule's tags ride inside `@noblecloak_rules`) and, from contract rev 22, `@noblecloak_approval_view` (the policy's
+`approval_view`, as canonical JSON), then `@id` set to `noblecloak.<outcome>:<policy id>`, where the outcome is the mode, or for a policy with rules
 the tightest outcome. On AGT main that `@id` is the deny reason, and an `@advice` escalate
 carries the same string as its `reason`, the one per-policy string that reaches an AGT approval resolver.
 
@@ -138,15 +139,16 @@ carries the same string as its `reason`, the one per-policy string that reaches 
 
 Neither dialect's schema declares a request context, and a per-tool fact map cannot be typed by a static schema,
 so a rule is never a Cedar condition. A policy with `rules` is written as one statement whose outcome is the
-tightest the policy can reach for any call: the strictly tightest of `mode`, every rule's `then`, and `ask` when
-any rule has a condition whose op is not `exists` (a fact with no value stops the walk with `ask`; `exists` is
-never unevaluable). Ranking is as policies compose: `deny` and `not_granted` over `ask` and `escalate` over
-`always_allow`; among equally tight outcomes the earliest wins, the mode first. A policy whose mode is `always_allow` and whose rules test a fact other than by `exists` therefore exports as `ask` (fail closed), by design; rules never loosen the export, which is at least as tight as the mode. The statement is marked `@noblecloak_encoding("rules_tightest")`
+tightest the policy can reach for any call: the strictly tightest of `mode`, every rule's `then`, and `ask`, since
+a condition that cannot be evaluated stops the walk with `ask`. That goes for `exists` too: it is unevaluable on an
+ambiguous fact, one whose `[*]` path selects several values (contract rev 22), and the export cannot see a tool's fact
+paths. Ranking is as policies compose: `deny` and `not_granted` over `ask` and `escalate` over
+`always_allow`; among equally tight outcomes the earliest wins, the mode first. A policy with rules whose mode is `always_allow` therefore exports as `ask` or tighter (fail closed), by design; rules never loosen the export, which is at least as tight as the mode. The statement is marked `@noblecloak_encoding("rules_tightest")`
 (which takes the place of `fail_closed` when the outcome is `ask` or `escalate`), keeps `config.mode` in
 `@noblecloak_mode`, and carries `rules`, `approvers` and `exclude` verbatim, rule order included, so an import
 restores the exact policy. Each such member is reported `lossy`, with the member path: another Cedar or AGT
-evaluator applies only the statement's outcome, not the per-call rules, and, when a rule tests a fact other
-than by `exists`, NobleCloak asks where a fact has no value (the report says so only then). Fact bindings (`Tool.facts`) are not exported: the export carries no tool metadata. `approval_routing`
+evaluator applies only the statement's outcome, not the per-call rules, and NobleCloak asks where a fact has no
+value or is ambiguous. Fact bindings (`Tool.facts`) are not exported: the export carries no tool metadata. `approval_routing`
 is unsupported: it is an organisation setting for who may satisfy approvals, not a policy on a call.
 
 ### Cedar (NobleCloak dialect)
@@ -166,6 +168,7 @@ is unsupported: it is an organisation setting for who may satisfy approvals, not
 | `approvers`, `exclude` without `rules`                 | annotations                                                                                   | lossy: not enforced                                               |
 | `approvals_needed` (rev 19; a rule's rides in `rules`) | `@noblecloak_approvals_needed` annotation                                                     | lossy: unmappable, Cedar has no approval count                    |
 | `tags` (rev 21; a rule's rides in `rules`)             | `@noblecloak_tags` annotation                                                                 | lossy: kept in the annotation, a Cedar engine does not enforce it |
+| `approval_view` (rev 22)                               | `@noblecloak_approval_view` annotation                                                        | lossy: kept in the annotation, a Cedar engine does not apply it   |
 | `approval_routing`, `duplicate_requests`, `spending`   | none                                                                                          | unsupported                                                       |
 
 ### AGT
@@ -185,6 +188,7 @@ is unsupported: it is an organisation setting for who may satisfy approvals, not
 | `approvers`, `exclude` without `rules`                     | annotations                                                                                                           | lossy: not enforced                                                        |
 | `approvals_needed` (rev 19; a rule's rides in `rules`)     | `@noblecloak_approvals_needed` annotation                                                                             | lossy: unmappable, AGT has no approval count                               |
 | `tags` (rev 21; a rule's rides in `rules`)                 | `@noblecloak_tags` annotation                                                                                         | lossy: kept in the annotation, an AGT engine does not enforce it           |
+| `approval_view` (rev 22)                                   | `@noblecloak_approval_view` annotation                                                                                | lossy: kept in the annotation, an AGT engine does not apply it             |
 | `approval_routing`, `duplicate_requests`, `spending`       | none                                                                                                                  | unsupported                                                                |
 
 On import, AGT `rego`, `custom` and `test` policies, intervention points other than `pre_tool_call`,

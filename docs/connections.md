@@ -101,7 +101,7 @@ open registration.
 A registered tool may declare **facts** (revision 16): named values the deployment reads from the arguments of a call
 (`amount` at `.amount`, a number; `recipients` at `.to`, a count, the length of a list). The `rules` of a tool
 invocation policy test them (`ToolInvocationConfig` in the contract); a client never states one. A fact has a name that starts with a lower-case letter and holds lower-case letters, digits and
-underscores, a path of `.key` and `[N]` segments from the root of the arguments (no wildcard), a type, and an optional
+underscores, a path of `.key` and `[N]` segments from the root of the arguments (and `[*]`, every element of a list, on a deployment that lists `tools.facts_wildcard`, revision 22), a type, and an optional
 description; a tool declares at most 32. Changing a tool's facts replaces the whole map. A deployment that does not list `tools.facts` refuses facts.
 [Conditions and approvers](./conditions-and-approvers.md) shows a tool declaring a fact and a policy testing it.
 

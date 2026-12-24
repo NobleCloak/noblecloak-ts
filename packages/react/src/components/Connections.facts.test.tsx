@@ -103,10 +103,12 @@ describe('the tool facts editor over the real hook', { timeout: 20_000 }, () => 
     const editor = await openEditor(user, container);
     await user.click(within(editor).getByRole('button', { name: 'Add a fact' }));
     await user.type(within(editor).getByLabelText('Name of fact 1'), 'Amount');
-    await user.type(within(editor).getByLabelText('Path of fact 1'), '.items[[*].price');
+    await user.type(within(editor).getByLabelText('Path of fact 1'), '..price');
     await user.click(within(editor).getByRole('button', { name: 'Save facts' }));
     expect(await within(editor).findByText(/A name starts with a lower-case letter/)).toBeDefined();
-    expect(within(editor).getByText(/A wildcard \[\*\] or \.\. is not allowed/)).toBeDefined();
+    expect(
+      within(editor).getByText(/each \.key, \[0\] or \[\*\]\. \.\. is not allowed/)
+    ).toBeDefined();
     expect(within(editor).getByText('Choose a type.')).toBeDefined();
     expect(within(editor).getByText('Fix the marked facts before saving.')).toBeDefined();
     expect(within(editor).getByLabelText('Name of fact 1').getAttribute('aria-invalid')).toBe(

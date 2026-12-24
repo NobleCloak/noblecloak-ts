@@ -100,9 +100,18 @@ renderers draw no buttons that resolve and no inputs, only the link to Approvals
   eligible)". The model reads `eligible_count` as `eligibleCount` on the requirement, and only as a whole number of at
   least 0. A requirement with `needed` 1, no `break_glass` approval and no `eligible_count` reads as before.
 
+### Argument views and the unmatched requester (contract rev 22)
+
+The service applies a policy's view before it answers, and a card shows `arguments` as sent, filtering nothing. A
+pending card's `notes` lines, rendered on both surfaces below the call, say which fields were masked and withheld
+(with the policy's descriptions; at most 10 named on a line, the rest counted), what happens to unnamed fields and
+whether the opener applied the view. They are absent when the card does not show the call. Two more lines do not
+depend on it: `requester_match: 'none'` warns the approver that the requester could not be matched to a member, and a
+proposal preview whose view has `shows_more` says that approvers of that tool will see more.
+
 `CARD_MODEL_VERSION` is bumped on any change to what a card shows, so a caller can record which version it sent. It is
-4: the quorum notes of the requirements line add a field and strings to what a card shows (3 added the requirements
-line).
+5: the rev 22 notes add a field and strings to what a card shows (4 added the quorum notes of the requirements line,
+3 the requirements line).
 
 ## The click payload
 

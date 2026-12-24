@@ -82,12 +82,20 @@ export interface ProposalIneffective {
   readonly toolRef: string;
 }
 
+/** A `views` entry of the preview (rev 22): a proposed approval view, and whether approvers would see more. */
+export interface ProposalView {
+  readonly toolRef: string;
+  readonly showsMore: boolean;
+}
+
 /** What the preview says, as far as the detail shows it. The simulations are not shown. */
 export interface ProposalPreview {
   readonly loosening: readonly ProposalChange[];
   readonly ineffective: readonly ProposalIneffective[];
   /** The `tool_ref`s of `grants`, in the order given. */
   readonly grants: readonly string[];
+  /** The entries of `views`, in the order given; empty when the preview has none. */
+  readonly views: readonly ProposalView[];
 }
 
 export interface Proposal {
@@ -287,7 +295,16 @@ function readPreview(value: unknown): ProposalPreview | undefined {
       grants.push(entry.tool_ref);
     }
   }
-  return { loosening, ineffective, grants };
+  const views: ProposalView[] = [];
+  if (value.views !== undefined) {
+    if (!Array.isArray(value.views)) return undefined;
+    for (const entry of value.views as unknown[]) {
+      if (!isRecord(entry) || !isString(entry.tool_ref)) return undefined;
+      if (typeof entry.shows_more !== 'boolean') return undefined;
+      views.push({ toolRef: entry.tool_ref, showsMore: entry.shows_more });
+    }
+  }
+  return { loosening, ineffective, grants, views };
 }
 
 /**

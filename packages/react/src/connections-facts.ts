@@ -29,9 +29,10 @@ export const MAX_FACT_PATH = 512;
 export const FACT_NAME = /^[a-z][a-z0-9_]{0,62}$/;
 /**
  * A path: one or more segments, each `.key` (`key` starts with a letter or `_` and holds letters, digits, `_` and
- * `-`) or `[N]` (a non-negative integer). Nothing that selects a set (`[*]`, `..key`) matches.
+ * `-`), `[N]` (a non-negative integer) or (rev 22) `[*]`, every element of an array. A deployment that does not list
+ * `tools.facts_wildcard` refuses `[*]` when the tool is written. `..key` does not match.
  */
-export const FACT_PATH = /^(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[\d+\])+$/;
+export const FACT_PATH = /^(?:\.[A-Za-z_][A-Za-z0-9_-]*|\[\d+\]|\[\*\])+$/;
 
 export const isFactType = (value: unknown): value is FactType =>
   typeof value === 'string' && (FACT_TYPES as readonly string[]).includes(value);

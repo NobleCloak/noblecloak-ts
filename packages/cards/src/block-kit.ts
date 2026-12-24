@@ -78,6 +78,18 @@ function isFinal(card: ApprovalCard): boolean {
   return card.facts.call.kind === 'link' && card.facts.call.why === 'final';
 }
 
+/** `lines` joined by line breaks into as few texts of at most `max` characters as keep each line whole. */
+function packLines(lines: readonly string[], max: number): string[] {
+  const out: string[] = [];
+  for (const line of lines) {
+    const last = out.at(-1);
+    if (last !== undefined && last.length + 1 + line.length <= max)
+      out[out.length - 1] = `${last}\n${line}`;
+    else out.push(line);
+  }
+  return out;
+}
+
 function section(raw: string): SlackBlock {
   return { type: 'section', text: plain(raw, SLACK_LIMITS.sectionText) };
 }
@@ -193,6 +205,15 @@ function buildFull(
 
   const call = callBlocks(card, url);
   blocks.push(...call.blocks);
+
+  if (card.notes !== undefined) {
+    const notes = card.notes.map((line) =>
+      renderText(line, SLACK_LIMITS.historyLineChars, slackChar)
+    );
+    for (const text of packLines(notes, SLACK_LIMITS.sectionText)) {
+      blocks.push({ type: 'section', text: { type: 'plain_text', text, emoji: false } });
+    }
+  }
 
   // Each line is escaped on its own and the lines are joined after, so the only line breaks are these joins.
   const history = historyLines(card, SLACK_LIMITS.historyEntries).map((line) =>

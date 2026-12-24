@@ -51,6 +51,7 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
       'approver-token-without-resolve-scope': { type: 'string' },
       'service-owner-token': { type: 'string' },
       'owned-service-token': { type: 'string' },
+      'opener-token': { type: 'string' },
       face: { type: 'string' },
       deployment: { type: 'string', default: 'hosted' },
       'proxied-tool': { type: 'string', default: 'mcp:tracker:create_issue' },
@@ -127,6 +128,8 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
     tokens.service_owner = values['service-owner-token'];
   if (values['owned-service-token'] !== undefined)
     tokens.owned_service = values['owned-service-token'];
+  // Rev 22: a caller the deployment allows to send `opener`.
+  if (values['opener-token'] !== undefined) tokens.opener = values['opener-token'];
 
   // The document is the contract a server is held to: an undeclared field fails unless the caller says otherwise.
   const rejectUndeclared = values['reject-undeclared'] || !values['allow-undeclared'];

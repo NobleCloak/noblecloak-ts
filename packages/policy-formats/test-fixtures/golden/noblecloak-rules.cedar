@@ -3,15 +3,16 @@
 // A call no policy matches is denied by the target engine.
 // Lossy: policy "pol_deploy_by_env" /config/expires_after: kept in @noblecloak_expires_after only; a Cedar engine does not enforce it
 // Lossy: policy "pol_deploy_by_env" /config/mode: escalate is exported as a forbid (fail closed): a Cedar engine has no approval outcome, so it denies the call; @noblecloak_mode keeps escalate for an import
-// Lossy: policy "pol_deploy_by_env" /config/rules: kept in @noblecloak_rules only; a Cedar engine applies only the statement's outcome (escalate, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
+// Lossy: policy "pol_deploy_by_env" /config/rules: kept in @noblecloak_rules only; a Cedar engine applies only the statement's outcome (escalate, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
 // Lossy: policy "pol_mail_exclude" /config/approvers: kept in @noblecloak_approvers only; a Cedar engine does not enforce it
 // Lossy: policy "pol_mail_exclude" /config/exclude: kept in @noblecloak_exclude only; a Cedar engine does not enforce it
 // Lossy: policy "pol_mail_exclude" /config/mode: ask is exported as a forbid (fail closed): a Cedar engine has no approval outcome, so it denies the call; @noblecloak_mode keeps ask for an import
-// Lossy: policy "pol_never_wire" /config/rules: kept in @noblecloak_rules only; a Cedar engine applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
-// Lossy: policy "pol_open_read" /config/rules: kept in @noblecloak_rules only; a Cedar engine applies only the statement's outcome (always_allow, the tightest the policy can reach), not the per-call rules
-// Lossy: policy "pol_payments_by_amount" /config/approvers: kept in @noblecloak_approvers only; a Cedar engine applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
-// Lossy: policy "pol_payments_by_amount" /config/exclude: kept in @noblecloak_exclude only; a Cedar engine applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
-// Lossy: policy "pol_payments_by_amount" /config/rules: kept in @noblecloak_rules only; a Cedar engine applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value
+// Lossy: policy "pol_never_wire" /config/rules: kept in @noblecloak_rules only; a Cedar engine applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
+// Lossy: policy "pol_open_read" /config/mode: ask is exported as a forbid (fail closed): a Cedar engine has no approval outcome, so it denies the call; @noblecloak_mode keeps always_allow for an import; the statement encodes the tightest outcome of the rules, not the configured mode
+// Lossy: policy "pol_open_read" /config/rules: kept in @noblecloak_rules only; a Cedar engine applies only the statement's outcome (ask, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
+// Lossy: policy "pol_payments_by_amount" /config/approvers: kept in @noblecloak_approvers only; a Cedar engine applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
+// Lossy: policy "pol_payments_by_amount" /config/exclude: kept in @noblecloak_exclude only; a Cedar engine applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
+// Lossy: policy "pol_payments_by_amount" /config/rules: kept in @noblecloak_rules only; a Cedar engine applies only the statement's outcome (deny, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous
 
 @noblecloak_policy("pol_deploy_by_env")
 @noblecloak_kind("tool_invocation")
@@ -60,8 +61,8 @@ forbid (
 @noblecloak_name("Reads with a declared scope stay open")
 @noblecloak_rules("[{\"then\":\"always_allow\",\"when\":[{\"fact\":\"scope\",\"op\":\"exists\"}]}]")
 @noblecloak_encoding("rules_tightest")
-@id("noblecloak.always_allow:pol_open_read")
-permit (
+@id("noblecloak.ask:pol_open_read")
+forbid (
   principal,
   action == NobleCloak::Action::"tool_invocation",
   resource

@@ -233,6 +233,9 @@ cursor, { tags })` (sent as `tag=a,b`, any of), on a deployment whose capabiliti
   `approvals.tags`. The client reads `/v1/capabilities` once per `GovernanceApi` and keeps the answer; a read that
   fails is not kept. An empty `tags` array counts as no tags and reads nothing. Tags are display routing, never
   identity. The client has no `created_by=owned` option, so there is no refusal for `approvals.created_by_owned`.
+  Rev 22: `decide` or `createApproval` with an `opener` (`OpenerStatement`, what a caller that keeps the
+  arguments says about a call) is refused the same way on a deployment that does not list
+  `approvals.opener_view`.
 - `isTransient(answer | problem | error)` is true for a `ModuleApiError` with code `unreachable` and for a
   refused answer (or bare `Problem`) with status 5xx, 408 or 429. It is false for success, other statuses
   such as 400, 403, 404 and 409, and any other error (an `Error` that carries a numeric `status`, as an SDK

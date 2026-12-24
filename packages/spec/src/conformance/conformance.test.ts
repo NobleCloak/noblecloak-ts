@@ -134,9 +134,10 @@ describe('the broken-mock matrix', () => {
     expect(report.ok).toBe(true);
     // 160 rows, each against only the scenarios it names, four at a time, plus the two full-suite baselines. This vitest
     // test measured ~41 s at 4 lanes and ~52 s at 1 lane locally (load average ~2.5). The earlier shape ran the whole
-    // suite per row, one at a time: 713 s here, 988 s in CI (~1.4x slower). 300 s leaves headroom on a 2-vCPU runner
-    // under the full turbo gate.
-  }, 300_000);
+    // suite per row, one at a time: 713 s here, 988 s in CI (~1.4x slower). Rev 22 brought it to 81 s
+    // locally; rev 21 took 213 s in CI, so expect about 260 s there. 600 s leaves headroom on a 2-vCPU runner under the
+    // full turbo gate.
+  }, 600_000);
 
   it('a flip that nothing detects is reported, not hidden', async () => {
     const report = await runMatrix([

@@ -5,7 +5,6 @@ import { baselineStatement, encodedOutcome, encodePolicy } from './cedar/encode.
 import { printStatements } from './cedar/print.js';
 import { PolicyFormatError } from './errors.js';
 import { pointer, quote } from './pointer.js';
-import { canAskOnMissingFact } from './rules.js';
 import { commentBlock, headerLines } from './report.js';
 import type {
   CedarExportOptions,
@@ -139,6 +138,7 @@ export function approvalSettingsLossy(
     ['approver_groups', 'noblecloak_approver_groups'],
     ['approvals_needed', 'noblecloak_approvals_needed'],
     ['tags', 'noblecloak_tags'],
+    ['approval_view', 'noblecloak_approval_view'],
   ] as const) {
     if (config[member] !== undefined)
       entries.push({
@@ -148,8 +148,8 @@ export function approvalSettingsLossy(
       });
   }
   // Rev 16: the members kept verbatim in annotations. With rules, the statement carries only the policy's
-  // tightest outcome, so another engine never sees the per-call rules, and NobleCloak asks where a fact of
-  // the call has no value (only when some condition is not `exists`). Approvers and exclusions alone are plain approval settings no engine enforces.
+  // tightest outcome, so another engine never sees the per-call rules, and NobleCloak asks where a condition
+  // cannot be evaluated. Approvers and exclusions alone are plain approval settings no engine enforces.
   const outcome = encodedOutcome(config);
   for (const [member, annotation] of [
     ['rules', 'noblecloak_rules'],
@@ -162,7 +162,7 @@ export function approvalSettingsLossy(
         reason:
           config.rules === undefined
             ? `kept in @${annotation} only; ${engine} does not enforce it`
-            : `kept in @${annotation} only; ${engine} applies only the statement's outcome (${outcome}, the tightest the policy can reach), not the per-call rules${canAskOnMissingFact(config.rules) ? ', and NobleCloak asks where a fact of the call has no value' : ''}`,
+            : `kept in @${annotation} only; ${engine} applies only the statement's outcome (${outcome}, the tightest the policy can reach), not the per-call rules, and NobleCloak asks where a fact of the call has no value or is ambiguous`,
         policy: policy.id,
       });
   }

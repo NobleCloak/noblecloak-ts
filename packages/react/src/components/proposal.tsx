@@ -166,6 +166,21 @@ export function ProposalSection({
           </ul>
         </Section>
       )}
+      {preview === undefined || preview.views.length === 0 ? null : (
+        <Section heading={t('proposalViewsHeading')}>
+          <ul>
+            {preview.views.map((entry, index) => (
+              <li key={`${String(index)}-${entry.toolRef}`} title={fullRef(entry.toolRef)}>
+                <bdi>
+                  {t(entry.showsMore ? 'proposalViewShowsMore' : 'proposalViewShowsNoMore', {
+                    tool: toolText(entry.toolRef, t),
+                  })}
+                </bdi>
+              </li>
+            ))}
+          </ul>
+        </Section>
+      )}
       {grants.length === 0 ? null : (
         <Section heading={t('proposalGrantsHeading')}>
           {agentText === undefined ? null : (

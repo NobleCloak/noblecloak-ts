@@ -68,6 +68,21 @@ export const CARD_TEXT = {
   more: '…',
   summaryItems: '{count} item(s)',
   summaryMembers: '{count} member(s)',
+  requesterUnmatched:
+    'This requester could not be matched to a member. Check that you are not approving your own request.',
+  viewShowsMore: 'Approving lets approvers of {tool} calls see more of their arguments than today.',
+  viewMasked: 'Masked: {fields}',
+  viewWithheld: '{count} fields withheld: {fields}',
+  viewWithheldOne: '1 field withheld: {fields}',
+  viewFieldNote: '{path} ({description})',
+  viewFieldJoin: ', ',
+  viewFieldsMore: 'and {count} more',
+  viewOthersWithheld: 'Fields the policy does not name are withheld.',
+  viewOthersRedacted: 'Fields the policy does not name show as [redacted].',
+  viewByOpener:
+    'The system that opened this request hid these values before this service received them.',
+  viewUnreadable:
+    'Some values of this call may be hidden or masked, and the details of what was hidden could not be read.',
 } as const;
 
 /** Puts `values` where the `{name}` markers of a fixed string stand. A marker with no value stays as written. */

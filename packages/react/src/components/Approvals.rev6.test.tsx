@@ -597,6 +597,18 @@ describe('which requests may be approved without opening them', () => {
     }
   );
 
+  it('has no checkbox for a request whose requester could not be matched, whatever it shows', () => {
+    const rows = queueRows(1, { arguments_state: 'not_sent' }).map((r) => ({
+      ...r,
+      requester_match: 'none' as const,
+    }));
+    renderController(fakeController({ approvals: rows, approveMany }));
+    expect(screen.queryAllByRole('checkbox')).toHaveLength(0);
+    expect(
+      screen.getByText('Requester not matched to a member. Open this request before approving.')
+    ).toBeDefined();
+  });
+
   it('offers a checkbox for not_sent as well as not_enabled, and only for those in a mixed queue', () => {
     renderController(
       fakeController({

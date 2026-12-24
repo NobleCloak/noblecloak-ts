@@ -2,7 +2,8 @@
 import type { Break } from './breaks.js';
 import type { Principal } from './auth.js';
 import type { Proposal } from './proposal.js';
-import type { ApproverRef, FactBindings } from './rules.js';
+import type { ApproverRef, FactBindings, Segment } from './rules.js';
+import type { ApprovalView, ArgumentsView } from './views.js';
 
 /** A JSON object whose members are checked where they are read. */
 export type Obj = Record<string, unknown>;
@@ -113,6 +114,18 @@ export interface Obligation {
    * the mock serves `approvals.tags`.
    */
   tags: string[];
+  /**
+   * Rev 22: the views the approval's arguments are read through (see `views.ts`), taken when it was opened and
+   * changed only by a join (an opener's join applies them for good and drops them), and the paths the tool's input
+   * schema marked secret then. Undefined with no `openerView`: no view, and the tool's setting alone decides.
+   */
+  views?: ApprovalView[];
+  secrets?: Segment[][];
+  /**
+   * Rev 22: what was hidden, when an opener opened or joined the approval; `arguments` is then what the opener sent,
+   * cut down to what every join showed too.
+   */
+  openerView?: ArgumentsView;
 }
 
 /** A resolver's rejection of an identity (rev 10): the rejected approval and when it was resolved. */

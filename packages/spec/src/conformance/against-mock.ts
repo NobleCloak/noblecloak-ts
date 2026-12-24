@@ -42,7 +42,8 @@ export interface MockRun {
   /**
    * What a deployment restricts, as the `nc-mock` flags say it (`--approval-arguments-max-bytes`,
    * `--deliveries`, `--restrict-tool-registration`, `--max-body-bytes`, `--resolutions`; `restrictPolicyTargets`, rev 18's
-   * `proposals`, rev 19's `quorum`, rev 20's `conflictApprovalId` and rev 21's `tags`, `owned` and `names` have no flag). Every
+   * `proposals`, rev 19's `quorum`, rev 20's `conflictApprovalId`, rev 21's `tags`, `owned` and `names` and rev 22's
+   * `argumentViews`, `openerView` and `factsWildcard` have no flag). Every
    * run is given the administrator's token, as a real run is by `--admin-token`.
    */
   readonly restrictions?: Pick<
@@ -62,6 +63,9 @@ export interface MockRun {
     | 'tags'
     | 'owned'
     | 'names'
+    | 'argumentViews'
+    | 'openerView'
+    | 'factsWildcard'
   >;
   /** Serve every echoed continuation with its object members in reverse order (same value, other bytes). */
   readonly reorderContinuation?: boolean;
@@ -255,6 +259,8 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
         approver_token_without_resolve_scope: tokens.approver_token_without_resolve_scope,
         service_owner: tokens.service_owner,
         owned_service: tokens.owned_service,
+        // Rev 22: the mock takes `opener` from a service principal; the creator's is one.
+        opener: tokens.creator,
       },
       fixtures: {
         ...MOCK_FIXTURES,

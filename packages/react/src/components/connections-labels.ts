@@ -232,7 +232,7 @@ export const CONNECTIONS_DEFAULT_LABELS = {
     'A name starts with a lower-case letter and holds up to 63 lower-case letters, digits or underscores.',
   factProblem_name_duplicate: 'Another fact has this name.',
   factProblem_path_invalid:
-    'A path is one or more segments, each .key or [0]. A wildcard [*] or .. is not allowed.',
+    'A path is one or more segments, each .key, [0] or [*]. .. is not allowed.',
   factProblem_type_missing: 'Choose a type.',
   factProblem_description_too_long: 'A description is at most 500 characters.',
   factProblem_too_many: 'A tool declares at most 32 facts.',

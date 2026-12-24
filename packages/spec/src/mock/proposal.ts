@@ -194,7 +194,8 @@ export const targetOf = (policy: Obj): string | undefined => {
  * tools (rev 18); a baseline is a `tool_invocation` policy on the subject `{ role, everyone }`, a tightening one on
  * `{ agent, <agent.id> }`, a role row one on `{ role, <key> }` where the key is not `everyone` (rev 18), each with
  * exactly one subject and exactly one target tool; no target is a deployment-applied reference; no two policies
- * have the same target tool and subject; a policy's `config` carries only `mode` and it has no `origin`
+ * have the same target tool and subject; a policy's `config` carries only `mode` (and, rev 22, `approval_view` on a
+ * baseline or a role row where `served.members` lists it) and it has no `origin`
  * (`modeOnly: false` is the break that lets the rest through, `baselineModeOnly: false` the one that lets a baseline's
  * through; `grantsNeedPrincipal: false` the one that lets tool grants through when the agent names no principal,
  * though never when there is no agent; `roleKeyRules: false` the one that lets a role row name `everyone`, or a key
@@ -321,9 +322,13 @@ export const ruleRefusal = (
           detail: `A ${role} is a new policy and carries no origin.`,
         };
       const config = policy.config;
+      // Rev 22: a baseline or a role row may carry approval_view, where the deployment lists it.
+      const mayView = role !== 'tightening' && served.members.includes('approval_view');
       const extra =
         typeof config === 'object' && config !== null
-          ? Object.keys(config).find((key) => key !== 'mode')
+          ? Object.keys(config).find(
+              (key) => key !== 'mode' && !(mayView && key === 'approval_view')
+            )
           : undefined;
       if (extra !== undefined)
         return {

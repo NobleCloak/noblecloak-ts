@@ -155,6 +155,8 @@ export interface CardContentProps {
   readonly argumentsSource?: string | undefined;
   /** The service's reason the arguments are not shown (`Approval.arguments_state`). */
   readonly argumentsState?: string | undefined;
+  /** A view was applied to `args`: an empty object is then a call whose fields are all hidden. */
+  readonly viewed?: boolean;
   readonly phase: CallViewProps['phase'];
   readonly t: Translate;
   /** The full call is shown in place of the fields. */
@@ -176,6 +178,7 @@ export function CardContent({
   args,
   argumentsSource,
   argumentsState,
+  viewed = false,
   phase,
   t,
   expanded,
@@ -215,6 +218,7 @@ export function CardContent({
           // Never shown here: the call view shows the digest only when there are no arguments.
           digest=""
           phase={phase}
+          viewed={viewed}
           t={t}
           onCopyResult={() => undefined}
         />
@@ -222,7 +226,8 @@ export function CardContent({
     );
   }
   const entries = Object.entries(args);
-  if (entries.length === 0) return <p className="nc-card-why">{t('cardNoArguments')}</p>;
+  if (entries.length === 0)
+    return viewed ? null : <p className="nc-card-why">{t('cardNoArguments')}</p>;
   const clip = !view.fieldsWhole;
   const listed = clip ? entries.slice(0, FIELD_MAX) : entries;
   const more = entries.length - listed.length;
