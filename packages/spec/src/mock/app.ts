@@ -2155,7 +2155,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    */
   const requirementKey = (r: Pick<Requirement, 'approvers' | 'exclude' | 'needed'>): string =>
     jcs({
-      approvers: r.approvers.map((a) => jcs(a as unknown as JsonValue)).sort(),
+      approvers: r.approvers.map((a) => jcs(a)).sort(),
       exclude: [...r.exclude].sort(),
       needed: r.needed,
     });

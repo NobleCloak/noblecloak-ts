@@ -23,7 +23,7 @@ does not use the panel never bundles it:
 ```
 
 Without `loadImporter` the panel exports only. A browser app that imports files installs `@cedar-policy/cedar-wasm`
-4.14.0 and, where its bundler does not load WebAssembly from that package's default entry, passes a parser it has
+4.15.0 and, where its bundler does not load WebAssembly from that package's default entry, passes a parser it has
 initialised as `cedar`.
 
 ## Export

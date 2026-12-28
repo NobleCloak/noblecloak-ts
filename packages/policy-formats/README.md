@@ -23,10 +23,10 @@ each construct a format cannot carry is listed with a JSON-pointer path and a re
 ```sh
 npm install @noblecloak/policy-formats
 # Only to import files:
-npm install @cedar-policy/cedar-wasm@4.14.0
+npm install @cedar-policy/cedar-wasm@4.15.0
 ```
 
-Exporting needs nothing else. Importing parses Cedar with `@cedar-policy/cedar-wasm` 4.14.0, an optional
+Exporting needs nothing else. Importing parses Cedar with `@cedar-policy/cedar-wasm` 4.15.0, an optional
 peer dependency of about 4.4 MB. The import entry loads it with a dynamic `import()` on the first call,
 and the root entry never imports it, so an app that only exports never bundles it.
 
