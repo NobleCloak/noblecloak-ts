@@ -45,8 +45,12 @@ file cannot carry:
   written so the engine denies the call (fail closed), and an import reads them back as `ask` and `escalate`.
 - `on_deny`, `expires_after` and approver groups travel as annotations, which a Cedar engine does not enforce.
 - AGT names no end user, so a policy for a user, role, group or service is not exported to AGT.
-- Policies of other kinds (approval routing, duplicate requests, spending) are never exported. Approval routing is
-  an organisation setting for who may satisfy approvals, not a policy on a call.
+- Policies of other kinds (approval routing, duplicate requests, spending, availability, call limits) are never exported.
+  Approval routing is an organisation setting for who may satisfy approvals, availability says who may connect or attach,
+  a call limit says how often a caller may call and a spending limit how much may be spent: none of them says what one
+  call gets.
+- A policy a person wrote for their own calls (`authority: self`, revision 23) is never exported: a file would make it
+  the organisation's.
 - A policy whose tools the service did not state cannot be written; the report and the file name it.
 
 ## Rules and approvers

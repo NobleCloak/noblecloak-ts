@@ -1,0 +1,1082 @@
+# Contract revision 23: a policy-set proposal may carry `service` rows, each a policy for one service principal of the
+# organisation. A deployment lists `service` in `Capabilities.proposals.row_kinds` where it takes them, and every
+# scenario here is a capability skip where it does not. The service principals are read from a record each writes.
+# Every scenario that publishes a policy retires it in `cleanup`, and one that leaves a proposal pending denies it.
+- id: rev23-service-row-applied-without-an-agent
+  title: A proposal without an agent, of a baseline and a service row, is opened by a person whose organisation is asked for no entitlement, previews nothing loosened or shadowed, and is applied on approval - the service principal gets its own tighter mode and another one the baseline's
+  tags: [hosted]
+  only: hosted
+  requires: [approvals, policies]
+  features: [policies.retire, policies.tightest_wins]
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  serves_policy_subject_type: [service, role]
+  arguments_bytes: 4096
+  needs: [admin, creator_user, other_service]
+  steps:
+    - name: the service principal the row is for, and another of the same organisation
+      as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sr:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - as: other_service
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sr:other:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { other_sp: data.actor.id }
+    - name: a person opens a proposal of a baseline and a service row, and names no agent
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:sr:${uniq}:refund'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: baseline
+                  rationale: Every caller asks before a refund.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: role, id: everyone }]
+                    targets: { tools: ['ext:sr:${uniq}:refund'] }
+                    config: { mode: ask }
+                - role: service
+                  rationale: This service never refunds.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sr:${uniq}:refund'] }
+                    config: { mode: deny }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201, body: [{ path: data.state, equals: pending }] }
+      save: { approval_id: data.id }
+    - name: the administrator reads the preview - one simulation as everyone, and the tighter row is in neither list
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.simulations, length: 1 }
+          - { path: data.preview.simulations.0.result.decision, equals: step_up }
+          - { path: data.preview.loosening, length: 0 }
+          - { path: data.preview.ineffective, lacks_key: tool_ref }
+      save: { digest: data.action_digest }
+    - name: the administrator approves, and the change is applied at once
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/approve'
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: consumed }
+          - { path: data.resolution, equals: approved }
+    - name: the service row is published
+      as: admin
+      request:
+        method: GET
+        path: '/v1/policies?kind=tool_invocation&tool=ext:sr:${uniq}:refund&subject_type=service&state=published&limit=200'
+      expect:
+        status: 200
+        body:
+          - { path: data, length: 1 }
+          - { path: data.0.subjects, equals: [{ type: service, id: '${sp}' }] }
+          - { path: data.0.config.mode, equals: deny }
+      save: { row: data.0.id }
+    - name: and so is the baseline
+      as: admin
+      request:
+        method: GET
+        path: '/v1/policies?kind=tool_invocation&tool=ext:sr:${uniq}:refund&subject_type=role&state=published&limit=200'
+      expect: { status: 200, body: [{ path: data, length: 1 }] }
+      save: { baseline: data.0.id }
+    - name: the service principal is denied by its own policy
+      as: admin
+      request:
+        method: POST
+        path: '/v1/policies/${row}/simulate'
+        body:
+          subject: { type: service, id: '${sp}' }
+          action: { tool_ref: 'ext:sr:${uniq}:refund', arguments: { q: 'as own ${uniq}' } }
+      expect: { status: 200, body: [{ path: data.decision, equals: deny }] }
+    - name: another service principal gets the baseline
+      as: admin
+      request:
+        method: POST
+        path: '/v1/policies/${row}/simulate'
+        body:
+          subject: { type: service, id: '${other_sp}' }
+          action: { tool_ref: 'ext:sr:${uniq}:refund', arguments: { q: 'as other ${uniq}' } }
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+  cleanup:
+    - name: the policies the approval published are retired
+      as: admin
+      request: { method: POST, path: '/v1/policies/${row}/retire' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${baseline}/retire' }
+      expect: { status: 200 }
+- id: rev23-service-row-refused-shape
+  title: A service row is refused with code shape, naming the part, for a subject of another type, for an id that names no service principal of the organisation (one of nobody, and one of a user), for a config beyond mode, and for the tool and subject of an earlier row
+  tags: [hosted, negative]
+  only: hosted
+  requires: approvals
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  arguments_bytes: 4096
+  needs: [creator_user]
+  steps:
+    - name: a service principal of the organisation
+      as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sx:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - name: a service row for a role
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:sx:${uniq}:send'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: service
+                  rationale: Not for a service principal.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: role, id: member }]
+                    targets: { tools: ['ext:sx:${uniq}:send'] }
+                    config: { mode: ask }
+          continuation: { kind: mcp_held, delivery: held }
+      expect:
+        status: 422
+        problem: proposal_refused
+        body:
+          - { path: code, equals: shape }
+          - { path: member, equals: 'action.arguments.policies[0].policy.subjects[0]' }
+    - name: a service row for an id that names no service principal of the organisation
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:sx:${uniq}:send'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: service
+                  rationale: For nobody.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: 'no-such-principal-${uniq}' }]
+                    targets: { tools: ['ext:sx:${uniq}:send'] }
+                    config: { mode: ask }
+          continuation: { kind: mcp_held, delivery: held }
+      expect:
+        status: 422
+        problem: proposal_refused
+        body:
+          - { path: code, equals: shape }
+          - { path: member, equals: 'action.arguments.policies[0].policy.subjects[0]' }
+    - name: a user of the organisation, whose id a record they write names
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sx:user:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { user_id: data.actor.id }
+    - name: a service row for the id of that user, which is a principal of the organisation and no service principal
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:sx:${uniq}:send'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: service
+                  rationale: For a person.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${user_id}' }]
+                    targets: { tools: ['ext:sx:${uniq}:send'] }
+                    config: { mode: ask }
+          continuation: { kind: mcp_held, delivery: held }
+      expect:
+        status: 422
+        problem: proposal_refused
+        body:
+          - { path: code, equals: shape }
+          - { path: member, equals: 'action.arguments.policies[0].policy.subjects[0]' }
+    - name: a service row that names the groups that approve
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:sx:${uniq}:send'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: service
+                  rationale: More than a mode.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sx:${uniq}:send'] }
+                    config: { mode: ask, approver_groups: [finance] }
+          continuation: { kind: mcp_held, delivery: held }
+      expect:
+        status: 422
+        problem: proposal_refused
+        body:
+          - { path: code, equals: shape }
+          - { path: member, equals: 'action.arguments.policies[0].policy.config.approver_groups' }
+    - name: two service rows for the same tool and service principal
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:sx:${uniq}:send'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: service
+                  rationale: The first.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sx:${uniq}:send'] }
+                    config: { mode: ask }
+                - role: service
+                  rationale: The second.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sx:${uniq}:send'] }
+                    config: { mode: deny }
+          continuation: { kind: mcp_held, delivery: held }
+      expect:
+        status: 422
+        problem: proposal_refused
+        body:
+          - { path: code, equals: shape }
+          - { path: member, matches: '^action\.arguments\.policies\[1\]' }
+- id: rev23-preview-names-a-loosening-service-row
+  title: The preview lists, in loosening with its subject, a service row that lets a service principal call a tool no policy governs without asking - one that is not the principal the proposal binds to its agent
+  tags: [hosted]
+  only: hosted
+  requires: [agents, approvals, policies]
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  arguments_bytes: 4096
+  needs: [admin, creator_user, other_service]
+  steps:
+    - name: an agent, and the service principal the proposal binds to it
+      as: creator
+      request: { method: POST, path: /v1/agents, body: { name: 'service row agent ${uniq}' } }
+      expect: { status: 201 }
+      save: { agent: data.id }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sl:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - name: another service principal of the organisation
+      as: other_service
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sl:other:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { other_sp: data.actor.id }
+    - name: a tool of the organisation that no policy governs
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:sl:${uniq}:refund'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a service row that lets the other service principal refund without asking
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              agent: { id: '${agent}', principal_id: '${sp}' }
+              policies:
+                - role: service
+                  rationale: The billing service refunds without asking.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${other_sp}' }]
+                    targets: { tools: ['ext:sl:${uniq}:refund'] }
+                    config: { mode: always_allow }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the administrator reads the loosening for that service principal in the preview
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.loosening, length: 1 }
+          - path: data.preview.loosening
+            contains_members:
+              {
+                tool_ref: 'ext:sl:${uniq}:refund',
+                to: always_allow,
+                subject: { type: service, id: '${other_sp}' },
+              }
+          - { path: data.preview.ineffective, lacks_key: tool_ref }
+      save: { digest: data.action_digest }
+  cleanup:
+    - name: the proposal is denied, so that it is not left pending
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/deny'
+        body: { expected_action_digest: '${digest}', reason: 'preview only' }
+      expect: { status: 200 }
+- id: rev23-preview-names-a-shadowed-service-row
+  title: The preview lists, in ineffective with its subject, a service row whose mode is looser than the mode a policy of everyone gives the same tool, and opening still succeeds
+  tags: [hosted]
+  only: hosted
+  requires: [approvals, policies]
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  arguments_bytes: 4096
+  needs: [admin, creator_user]
+  steps:
+    - name: a service principal of the organisation
+      as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'ss:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - name: a baseline that denies, and a service row that would allow
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:ss:${uniq}:wire'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: baseline
+                  rationale: No caller wires money.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: role, id: everyone }]
+                    targets: { tools: ['ext:ss:${uniq}:wire'] }
+                    config: { mode: deny }
+                - role: service
+                  rationale: This service may.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:ss:${uniq}:wire'] }
+                    config: { mode: always_allow }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the administrator reads the shadowed row in the preview
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.loosening, length: 0 }
+          - { path: data.preview.ineffective, length: 1 }
+          - path: data.preview.ineffective
+            contains_members:
+              { tool_ref: 'ext:ss:${uniq}:wire', subject: { type: service, id: '${sp}' } }
+      save: { digest: data.action_digest }
+  cleanup:
+    - name: the proposal is denied, so that it is not left pending
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/deny'
+        body: { expected_action_digest: '${digest}', reason: 'preview only' }
+      expect: { status: 200 }
+- id: rev23-preview-of-a-service-row-counts-the-binding
+  title: A service row for the principal a proposal binds is previewed with the binding and the agent's tightening applied, so one that the tightening overrides loosens nothing
+  tags: [hosted]
+  only: hosted
+  requires: [agents, approvals, policies]
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  arguments_bytes: 4096
+  needs: [admin, creator_user]
+  steps:
+    - name: an agent, and the service principal the proposal binds to it
+      as: creator
+      request: { method: POST, path: /v1/agents, body: { name: 'service row binding ${uniq}' } }
+      expect: { status: 201 }
+      save: { agent: data.id }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sb:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - name: a tightening of the agent that denies, and a service row of its principal that would allow
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              agent: { id: '${agent}', principal_id: '${sp}' }
+              tools:
+                - tool_ref: 'ext:sb:${uniq}:wire'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: tightening
+                  rationale: The agent never wires money.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: agent, id: '${agent}' }]
+                    targets: { tools: ['ext:sb:${uniq}:wire'] }
+                    config: { mode: deny }
+                - role: service
+                  rationale: Its principal may.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sb:${uniq}:wire'] }
+                    config: { mode: always_allow }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the preview loosens nothing
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect: { status: 200, body: [{ path: data.preview.loosening, length: 0 }] }
+      save: { digest: data.action_digest }
+  cleanup:
+    - name: the proposal is denied, so that it is not left pending
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/deny'
+        body: { expected_action_digest: '${digest}', reason: 'preview only' }
+      expect: { status: 200 }
+- id: rev23-preview-of-a-service-row-counts-the-unbinding
+  title: A service row for the principal an agent is bound to today, in a proposal that gives the agent another principal, is previewed as loosening from the mode the agent's policy gives now, which stops applying
+  tags: [hosted]
+  only: hosted
+  requires: [agents, approvals, policies]
+  features: [policies.retire]
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  serves_policy_subject_type: agent
+  arguments_bytes: 4096
+  needs: [admin, creator_user, other_service]
+  steps:
+    - name: an agent, bound to a service principal of the organisation
+      as: creator
+      request: { method: POST, path: /v1/agents, body: { name: 'service row unbinding ${uniq}' } }
+      expect: { status: 201 }
+      save: { agent: data.id }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'su:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - as: admin
+      request:
+        method: PUT
+        path: '/v1/agents/${agent}/principal'
+        body: { principal_id: '${sp}' }
+      expect: { status: 200 }
+    - name: another service principal of the organisation
+      as: other_service
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'su:other:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { other_sp: data.actor.id }
+    - name: a tool, and a policy that denies it to the agent
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:su:${uniq}:wire'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: agent, id: '${agent}' }]
+          targets: { tools: ['ext:su:${uniq}:wire'] }
+          config: { mode: deny }
+      expect: { status: 201 }
+      save: { denying: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${denying}/publish' }
+      expect: { status: 200 }
+    - name: a proposal that gives the agent the other principal, and lets the first one call the tool
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              agent: { id: '${agent}', principal_id: '${other_sp}' }
+              policies:
+                - role: service
+                  rationale: It no longer acts for the agent.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:su:${uniq}:wire'] }
+                    config: { mode: always_allow }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the preview says it goes from denied to allowed
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.loosening, length: 1 }
+          - path: data.preview.loosening
+            contains_members:
+              {
+                tool_ref: 'ext:su:${uniq}:wire',
+                from: deny,
+                to: always_allow,
+                subject: { type: service, id: '${sp}' },
+              }
+      save: { digest: data.action_digest }
+  cleanup:
+    - name: the proposal is denied, so that it is not left pending
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/deny'
+        body: { expected_action_digest: '${digest}', reason: 'preview only' }
+      expect: { status: 200 }
+    - name: the policy of the agent is retired
+      as: admin
+      request: { method: POST, path: '/v1/policies/${denying}/retire' }
+      expect: { status: 200 }
+    - name: the agent is unbound
+      as: admin
+      request: { method: DELETE, path: '/v1/agents/${agent}/principal' }
+      expect: { status: 204 }
+- id: rev23-service-row-refused-at-approval-applies-nothing
+  title: A proposal whose second service row meets a policy published since is refused when it is approved, with the reason proposal_refused:policy_conflict, and its first row is not published either
+  tags: [hosted, negative]
+  only: hosted
+  requires: [approvals, policies]
+  features: [policies.retire]
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  serves_policy_subject_type: service
+  arguments_bytes: 4096
+  needs: [admin, creator_user]
+  steps:
+    - name: a service principal of the organisation
+      as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sc:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - name: two tools
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:sc:${uniq}:one'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:sc:${uniq}:two'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: a person proposes a service row on each
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              policies:
+                - role: service
+                  rationale: Not the first.
+                  assessment:
+                    {
+                      side_effect_level: write,
+                      blast_radius: one_record,
+                      reversible: true,
+                      external_party: false,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sc:${uniq}:one'] }
+                    config: { mode: deny }
+                - role: service
+                  rationale: Not the second.
+                  assessment:
+                    {
+                      side_effect_level: write,
+                      blast_radius: one_record,
+                      reversible: true,
+                      external_party: false,
+                      financial: false,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sc:${uniq}:two'] }
+                    config: { mode: deny }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: an administrator publishes a policy of that service principal for the second tool
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: service, id: '${sp}' }]
+          targets: { tools: ['ext:sc:${uniq}:two'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { published: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${published}/publish' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect: { status: 200 }
+      save: { digest: data.action_digest }
+    - name: the administrator approves, and the deployment refuses to apply it
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/approve'
+        body: { expected_action_digest: '${digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: rejected }
+          - path: data.resolution_history
+            contains_members: { reason: 'proposal_refused:policy_conflict' }
+    - name: the first row is not published
+      as: admin
+      request:
+        method: GET
+        path: '/v1/policies?kind=tool_invocation&tool=ext:sc:${uniq}:one&subject_type=service&limit=200'
+      expect: { status: 200, body: [{ path: data, length: 0 }] }
+  cleanup:
+    - name: the administrator's policy is retired
+      as: admin
+      request: { method: POST, path: '/v1/policies/${published}/retire' }
+      expect: { status: 200 }
+- id: rev23-proposed-view-of-a-service-row-counts-the-bound-agent
+  title: The view of a service row is compared with the policies of the agent its service principal is bound to today, so one that shows what only that agent's policy withholds is said to show more
+  tags: [hosted]
+  only: hosted
+  requires: [agents, approvals, policies]
+  features: [policies.retire, approvals.argument_views]
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  serves_proposal_member: approval_view
+  serves_policy_subject_type: agent
+  arguments_bytes: 4096
+  needs: [admin, creator_user]
+  steps:
+    - name: an agent, bound to a service principal of the organisation
+      as: creator
+      request: { method: POST, path: /v1/agents, body: { name: 'service row view ${uniq}' } }
+      expect: { status: 201 }
+      save: { agent: data.id }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sv:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - as: admin
+      request:
+        method: PUT
+        path: '/v1/agents/${agent}/principal'
+        body: { principal_id: '${sp}' }
+      expect: { status: 200 }
+    - name: a tool that shows approvers its arguments, and a policy of the agent that withholds them
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:sv:${uniq}:refund'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+          show_arguments_to_approvers: true
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: agent, id: '${agent}' }]
+          targets: { tools: ['ext:sv:${uniq}:refund'] }
+          config: { mode: ask, approval_view: { default: withhold } }
+      expect: { status: 201 }
+      save: { withholding: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${withholding}/publish' }
+      expect: { status: 200 }
+    - name: a service row whose view shows them
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              policies:
+                - role: service
+                  rationale: Approvers see what this service asks for.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sv:${uniq}:refund'] }
+                    config: { mode: ask, approval_view: { default: show } }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the preview says approvers see more than today
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.views, length: 1 }
+          - { path: data.preview.views.0.shows_more, equals: true }
+      save: { digest: data.action_digest }
+  cleanup:
+    - name: the proposal is denied, so that it is not left pending
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/deny'
+        body: { expected_action_digest: '${digest}', reason: 'preview only' }
+      expect: { status: 200 }
+    - name: the policy of the agent is retired
+      as: admin
+      request: { method: POST, path: '/v1/policies/${withholding}/retire' }
+      expect: { status: 200 }
+    - name: the agent is unbound
+      as: admin
+      request: { method: DELETE, path: '/v1/agents/${agent}/principal' }
+      expect: { status: 204 }
+- id: rev23-proposed-view-of-a-service-row-names-it
+  title: A service row may carry a view where the deployment takes one, and its entry in the preview's views names the service principal
+  tags: [hosted]
+  only: hosted
+  requires: [approvals, policies]
+  features: [approvals.argument_views]
+  advertises: [deployment_applied, proposals]
+  serves_row_kind: service
+  serves_proposal_member: approval_view
+  arguments_bytes: 4096
+  needs: [admin, creator_user]
+  steps:
+    - name: a service principal of the organisation
+      as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sw:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { sp: data.actor.id }
+    - name: a service row that shows approvers the amount
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:sw:${uniq}:refund'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: service
+                  rationale: Approvers see the amount this service asks for.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: service, id: '${sp}' }]
+                    targets: { tools: ['ext:sw:${uniq}:refund'] }
+                    config:
+                      { mode: ask, approval_view: { fields: [{ path: .amount, level: show }] } }
+          continuation: { kind: mcp_held, delivery: held }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - name: the entry names the service principal, and says approvers see more
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.preview.views, length: 1 }
+          - { path: data.preview.views.0.subject, equals: { type: service, id: '${sp}' } }
+          - { path: data.preview.views.0.shows_more, equals: true }
+      save: { digest: data.action_digest }
+  cleanup:
+    - name: the proposal is denied, so that it is not left pending
+      as: admin
+      request:
+        method: POST
+        path: '/v1/approvals/${approval_id}/deny'
+        body: { expected_action_digest: '${digest}', reason: 'preview only' }
+      expect: { status: 200 }

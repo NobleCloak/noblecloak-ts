@@ -17,6 +17,7 @@ import type { Translate } from './labels.js';
 import { escapeInvisible } from './format-json.js';
 import { ProposalSection } from './proposal.js';
 import { Fact, Facts, Time } from './raw-approval.js';
+import { OverLimits } from './over-limits.js';
 import { ViewNotes, hasArgumentsView } from './view-notes.js';
 import { requestTitle } from './request-title.js';
 import { Safe } from './safe.js';
@@ -44,7 +45,10 @@ export interface DetailProps {
   readonly onResolved: (id: string, decision: 'approved' | 'denied') => void;
 }
 
-/** States in which an approval is spent, so its detail is digest-only. `approved` is not one: it may still carry arguments. */
+/**
+ * States in which an approval is spent. Its detail shows the arguments the service kept (contract rev 23), and without
+ * any it is digest-only. `approved` is not one: the call may still run.
+ */
 export const FINAL_STATES: ReadonlySet<string> = new Set([
   'consumed',
   'rejected',
@@ -411,6 +415,7 @@ export function Detail({
             callView
           )}
           <ViewNotes approval={detail.approval} t={t} />
+          <OverLimits approval={detail.approval} t={t} />
           <Requirements approval={detail.approval} t={t} />
           <History approval={detail.approval} t={t} />
           {resolved || decide === undefined ? null : (

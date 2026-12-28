@@ -4,7 +4,7 @@ import { NOBLECLOAK } from './cedar/ast.js';
 import { baselineStatement, encodedOutcome, encodePolicy } from './cedar/encode.js';
 import { printStatements } from './cedar/print.js';
 import { PolicyFormatError } from './errors.js';
-import { pointer, quote } from './pointer.js';
+import { pointer, quote, show } from './pointer.js';
 import { commentBlock, headerLines } from './report.js';
 import type {
   CedarExportOptions,
@@ -43,12 +43,15 @@ const KNOWN_MEMBERS = new Set([
   'updated_at',
   'updated_by',
   'origin',
+  // Rev 23: `organization` here, since any other is not exported (see `prepare`).
+  'authority',
 ]);
 
 /**
  * Checks the input and sorts what can be exported from what cannot. Throws `invalid_input` for a policy
  * without a usable id or for two policies with the same id (their statements would merge on import);
- * reports a policy that is not a valid `tool_invocation` policy as unsupported, and does not export it.
+ * reports a policy that is not a valid `tool_invocation` policy, or that a person wrote for their own calls
+ * (rev 23 `authority: self`), as unsupported, and does not export it.
  * A subject the dialect cannot express is dropped and reported, and the policy is exported for its other
  * subjects (not at all when it has none).
  */
@@ -74,6 +77,21 @@ export function prepare(policies: readonly ExportablePolicy[], dialect: Dialect)
   const lossy: ReportEntry[] = [];
   const exported: { index: number; policy: ExportablePolicy }[] = [];
   policies.forEach((policy, index) => {
+    // Rev 23: whose policy it is comes first. A policy a person wrote for their own calls is a valid tool_invocation
+    // policy, and a file would make it one of the organisation's.
+    const { authority } = policy as { authority?: unknown };
+    if (authority !== undefined && authority !== 'organization') {
+      unsupported.push({
+        path: pointer(index, 'authority'),
+        reason: `authority ${show(authority)} has no form in ${dialect.label}: ${
+          authority === 'self'
+            ? 'the policy is one a person wrote for their own calls, which only tightens what they get, and a file would make it a policy of the organisation'
+            : 'this version does not know whose policy it is'
+        }`,
+        policy: policy.id,
+      });
+      return;
+    }
     const entries: ReportEntry[] = toolInvocationProblems(policy).map((problem) => ({
       path: `${pointer(index)}${problem.path}`,
       reason: problem.reason,

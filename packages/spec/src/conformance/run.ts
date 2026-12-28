@@ -670,6 +670,8 @@ const FLAG_FOR_ALIAS: Readonly<Record<string, string>> = {
   service_owner: '--service-owner-token',
   owned_service: '--owned-service-token',
   opener: '--opener-token',
+  external_approver: '--external-approver-token',
+  approver_from_surface: '--approver-from-surface-token',
 };
 
 /** The skipped scenarios that did not run because the run was not given what they need. */
@@ -687,7 +689,7 @@ export function formatSkipWarning(report: Report): string {
   for (const r of skips) {
     const flags = [
       ...(r.skipReason ?? '').matchAll(
-        /\b(creator_user|approver_surface_token|approver_token_without_resolve_scope|approver|admin|member|other_org|other_service|entitled|wrong_audience|forged|expired|dpop_bound|no_org|no_scope|service_owner|owned_service|opener)\b/g
+        /\b(creator_user|approver_surface_token|approver_token_without_resolve_scope|approver|admin|member|other_org|other_service|entitled|wrong_audience|forged|expired|dpop_bound|no_org|no_scope|service_owner|owned_service|opener|external_approver|approver_from_surface)\b/g
       ),
     ]
       .map((m) => FLAG_FOR_ALIAS[m[1] ?? ''])
@@ -700,7 +702,7 @@ export function formatSkipWarning(report: Report): string {
           ...reason
             .slice(reason.indexOf('no fixture for'))
             .matchAll(
-              /\b(reserved_tool_ref|system_tool_ref|tool_ref_in_use|on_deny_tool_ref|on_deny_silent_tool_ref|admin_role|connection_server_url|oauth_return_to|revoked_owned_approval_id|approver_owned_approval_id)\b/g
+              /\b(reserved_tool_ref|system_tool_ref|tool_ref_in_use|on_deny_tool_ref|on_deny_silent_tool_ref|admin_role|connection_server_url|oauth_return_to|revoked_owned_approval_id|approver_owned_approval_id|built_in_tool_id|over_limit_approval_id)\b/g
             ),
         ].map((m) => `--${(m[1] ?? '').replace(/_/g, '-')}`)
       : [];

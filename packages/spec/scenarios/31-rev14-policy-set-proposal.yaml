@@ -355,15 +355,15 @@
           - path: data.considered.policies
             contains_members:
               { kind: tool_invocation, result: always_allow, subject: { type: role, id: everyone } }
-    - name: the approval is final - it shows neither its arguments nor its preview any more
+    # Whether it still shows its arguments is what approvals.arguments_kept says (rev 23; scenarios 20 and 42).
+    - name: the approval is final - it does not show its preview any more
       as: admin
       request: { method: GET, path: '/v1/approvals/${approval_id}' }
       expect:
         status: 200
         body:
           - { path: data.state, equals: consumed }
-          - { path: data.arguments_state, equals: final }
-          - { path: data.arguments, exists: false }
+          - { path: data.arguments_state, in: [final, shown] }
           - { path: data.preview, exists: false }
   cleanup:
     - name: whatever the steps did, the agent is unbound

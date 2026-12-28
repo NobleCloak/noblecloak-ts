@@ -525,6 +525,8 @@
   tags: [both, negative, lifecycle]
   needs: [approver]
   requires: approvals
+  # Rev 23: a deployment that lists the feature keeps what the approval showed (scenarios 42).
+  without_features: [approvals.arguments_kept]
   steps:
     - name: register a tool that shows its arguments to approvers
       as: admin
@@ -665,6 +667,7 @@
   tags: [both, negative, lifecycle, needs-mock-control]
   needs: [approver]
   requires: approvals
+  without_features: [approvals.arguments_kept]
   steps:
     - name: register a tool that shows its arguments to approvers
       as: admin

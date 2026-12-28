@@ -33,7 +33,7 @@ export type RefusalCode =
   | 'tightening_looser'
   | 'not_entitled';
 
-/** The kinds of row a proposal carries (`PolicySetEntry.role`); `role` is rev 18. */
+/** The kinds of row a proposal carries (`PolicySetEntry.role`); `role` is rev 18, `service` rev 23. */
 export type RowKind = ProposalRowKind;
 /** The same list the conformance kit names (`conformance/types.ts`), so that the two cannot drift. */
 export const ROW_KINDS: readonly RowKind[] = PROPOSAL_ROW_KINDS;
@@ -95,7 +95,8 @@ const subjectFits = (
   role: RowKind,
   subject: Obj,
   agentId: string | undefined,
-  roleKeyRules: boolean
+  roleKeyRules: boolean,
+  serviceSubjectRule: boolean
 ): boolean => {
   switch (role) {
     case 'baseline':
@@ -108,6 +109,9 @@ const subjectFits = (
       );
     case 'tightening':
       return subject.type === 'agent' && subject.id === agentId;
+    case 'service':
+      // Whether the id names a service principal is a check against the state (`stateRefusal` in `app.ts`).
+      return subject.type === 'service' || !serviceSubjectRule;
     default:
       return role satisfies never;
   }
@@ -177,6 +181,8 @@ const SUBJECT_RULE: Readonly<Record<RowKind, string>> = {
   baseline: 'A baseline is for the subject { type: role, id: everyone }.',
   tightening: "A tightening is for the proposal's agent, { type: agent, id: <agent.id> }.",
   role: 'A role row is for one role of the organisation, { type: role, id: <key> }, with a key that is not empty and has no whitespace before or after it, and never everyone: a policy of everyone is a baseline.',
+  service:
+    'A service row is for one service principal of the organisation, { type: service, id: <its id> }.',
 };
 
 /** The tool a policy of the proposal targets, when it targets exactly one. */
@@ -192,14 +198,18 @@ export const targetOf = (policy: Obj): string | undefined => {
  * (`served`, rev 18); no two tools of one reference; without an agent no tightening and no tool grants (rev 18);
  * tool grants only with `agent.principal_id`, none in the deployment-applied namespace or among the proposal's own
  * tools (rev 18); a baseline is a `tool_invocation` policy on the subject `{ role, everyone }`, a tightening one on
- * `{ agent, <agent.id> }`, a role row one on `{ role, <key> }` where the key is not `everyone` (rev 18), each with
- * exactly one subject and exactly one target tool; no target is a deployment-applied reference; no two policies
- * have the same target tool and subject; a policy's `config` carries only `mode` (and, rev 22, `approval_view` on a
- * baseline or a role row where `served.members` lists it) and it has no `origin`
+ * `{ agent, <agent.id> }`, a role row one on `{ role, <key> }` where the key is not `everyone` (rev 18), a service row
+ * one on `{ service, <id> }` (rev 23), each with exactly one subject and exactly one target tool; no target is a
+ * deployment-applied reference; no two policies have the same target tool and subject; a policy's `config` carries only `mode` (and, rev 22, `approval_view` on any
+ * row but a tightening where `served.members` lists it) and it has no `origin`
  * (`modeOnly: false` is the break that lets the rest through, `baselineModeOnly: false` the one that lets a baseline's
  * through; `grantsNeedPrincipal: false` the one that lets tool grants through when the agent names no principal,
  * though never when there is no agent; `roleKeyRules: false` the one that lets a role row name `everyone`, or a key
- * with whitespace around it). The first that breaks is `shape`.
+ * with whitespace around it; `serviceSubjectRule: false` the one that lets a service row have a subject of any type;
+ * `callLimitRule: false` the one that does not refuse a `call_limit` row for its kind, `spendingRule: false` the same
+ * of a `spending` row; `toolSpendRule: false` the one that lets a tool of the proposal carry `spend`, which no tool of
+ * a proposal does (rev 23)).
+ * The first that breaks is `shape`.
  */
 export const ruleRefusal = (
   proposal: Proposal,
@@ -208,12 +218,20 @@ export const ruleRefusal = (
     baselineModeOnly = true,
     grantsNeedPrincipal = true,
     roleKeyRules = true,
+    serviceSubjectRule = true,
+    callLimitRule = true,
+    spendingRule = true,
+    toolSpendRule = true,
     served = { row_kinds: ROW_KINDS, members: PROPOSAL_MEMBERS },
   }: {
     readonly modeOnly?: boolean;
     readonly baselineModeOnly?: boolean;
     readonly grantsNeedPrincipal?: boolean;
     readonly roleKeyRules?: boolean;
+    readonly serviceSubjectRule?: boolean;
+    readonly callLimitRule?: boolean;
+    readonly spendingRule?: boolean;
+    readonly toolSpendRule?: boolean;
     readonly served?: ProposalsServed;
   } = {}
 ): Refusal | undefined => {
@@ -276,11 +294,22 @@ export const ruleRefusal = (
         detail: `${ref} is in the proposal's tools more than once.`,
       };
     seen.add(ref);
+    if (tool.spend !== undefined && toolSpendRule)
+      return {
+        code: 'shape',
+        member: at(`tools[${String(i)}].spend`),
+        detail: 'A tool of a proposal carries no spend.',
+      };
   }
   const claimed = new Set<string>();
   for (const [i, { role, policy }] of proposal.policies.entries()) {
     const where = `policies[${String(i)}].policy`;
-    if (policy.kind !== 'tool_invocation')
+    // The defects pass a `call_limit` or a `spending` row by this check only: the row rules below still run.
+    if (
+      policy.kind !== 'tool_invocation' &&
+      !(!callLimitRule && policy.kind === 'call_limit') &&
+      !(!spendingRule && policy.kind === 'spending')
+    )
       return {
         code: 'shape',
         member: at(`${where}.kind`),
@@ -294,7 +323,7 @@ export const ruleRefusal = (
         detail: `A ${role} has exactly one subject.`,
       };
     const subject = subjects[0] ?? {};
-    const wanted = subjectFits(role, subject, proposal.agent?.id, roleKeyRules);
+    const wanted = subjectFits(role, subject, proposal.agent?.id, roleKeyRules, serviceSubjectRule);
     if (!wanted)
       return {
         code: 'shape',
@@ -322,7 +351,7 @@ export const ruleRefusal = (
           detail: `A ${role} is a new policy and carries no origin.`,
         };
       const config = policy.config;
-      // Rev 22: a baseline or a role row may carry approval_view, where the deployment lists it.
+      // Rev 22: any row but a tightening may carry approval_view, where the deployment lists it.
       const mayView = role !== 'tightening' && served.members.includes('approval_view');
       const extra =
         typeof config === 'object' && config !== null

@@ -1,0 +1,1022 @@
+# Contract revision 23: policies a person writes for their own calls (policies.self_tightening). The person is `member`, a
+# user who is no administrator; its id is read from an approval it opens. Every scenario registers its own tool, so its
+# policies meet no other's, and hosted only, since a deployment that authors no policy takes none.
+- id: rev23-self-policy-never-displaces-the-default
+  title: A person's own always_allow on a write tool nothing else covers leaves the decision at step_up, and a simulation lists it beside the default without it having contributed
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening]
+  needs: [admin, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23j:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the default asks
+      as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23j:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { approval_id: data.approval.id }
+    - as: member
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect: { status: 200, body: [{ path: data.requester.kind, equals: user }] }
+      save: { me: data.requester.id }
+    - as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23j:${uniq}'] }
+          config: { mode: always_allow }
+      expect:
+        status: 201
+        body:
+          - { path: data.authority, equals: self }
+          - { path: data.state, equals: draft }
+      save: { policy_id: data.id }
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200, body: [{ path: data.authority, equals: self }] }
+    - as: member
+      request:
+        method: POST
+        path: '/v1/policies/${policy_id}/simulate'
+        body: { action: { tool_ref: 'ext:r23j:${uniq}', arguments: { n: 1 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - {
+              path: data.considered.policies,
+              contains_members:
+                {
+                  kind: tool_invocation,
+                  id: '${policy_id}',
+                  authority: self,
+                  result: always_allow,
+                },
+            }
+          - {
+              path: data.considered.policies,
+              lacks_members: { id: '${policy_id}', contributed: true },
+            }
+          - {
+              path: data.considered.policies,
+              contains_members: { kind: tool_invocation, id: null, contributed: true },
+            }
+    - as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23j:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+  cleanup:
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-self-policy-tightens-its-persons-calls-alone
+  title: A person's own deny denies their call, and their own ask, where nothing else asks, gives one requirement for the organisation's administrators; nobody else is held to either
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening, approvals.requirements]
+  serves_policy_subject_type: role
+  needs: [admin, member, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23k:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23k:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { first_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/approvals/${first_id}' }
+      expect: { status: 200 }
+      save: { me: data.requester.id }
+    - name: the organisation allows the tool to everyone (the approvers do nothing, as nothing of it asks)
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r23k:${uniq}'] }
+          config: { mode: always_allow, approvers: [{ role: finance }] }
+      expect: { status: 201, body: [{ path: data.authority, equals: organization }] }
+      save: { organization_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${organization_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:r23k:${uniq}', arguments: { n: 1 } } }
+      expect: { status: 200, body: [{ path: data.decision, equals: allow }] }
+    - as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23k:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23k:${uniq}', arguments: { n: 2 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { asked_id: data.approval.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${asked_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 1 }
+          - { path: data.requirements.0.approvers, equals: [] }
+          - { path: data.requirements.0.needed, equals: 1 }
+          - { path: data.requirements.0.policies, contains_members: { id: '${policy_id}' } }
+    - name: another person's call is as it was
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:r23k:${uniq}', arguments: { n: 2 } } }
+      expect: { status: 200, body: [{ path: data.decision, equals: allow }] }
+    - name: the person changes their mind to a deny
+      as: member
+      request:
+        method: PUT
+        path: /v1/policies/${policy_id}
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23k:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 200, body: [{ path: data.authority, equals: self }] }
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:r23k:${uniq}', arguments: { n: 3 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: deny }
+          - { path: data.policy.id, equals: '${policy_id}' }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:r23k:${uniq}', arguments: { n: 3 } } }
+      expect: { status: 200, body: [{ path: data.decision, equals: allow }] }
+- id: rev23-self-policy-that-also-asks-adds-no-requirement
+  title: Where a policy of the organisation already asks, a person's own ask adds no requirement and changes nothing of who approves
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening, approvals.requirements]
+  serves_policy_subject_type: role
+  needs: [admin, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23l:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23l:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { first_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/approvals/${first_id}' }
+      expect: { status: 200 }
+      save: { me: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r23l:${uniq}'] }
+          config: { mode: ask, approvers: [{ role: finance }] }
+      expect: { status: 201 }
+      save: { organization_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${organization_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23l:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23l:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { asked_id: data.approval.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${asked_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 1 }
+          - { path: data.requirements.0.approvers, equals: [{ role: finance }] }
+          - { path: data.requirements.0.policies, lacks_where: { key: id, equals: '${policy_id}' } }
+- id: rev23-self-policy-that-alone-asks-keeps-the-organisations-view
+  title: Where a person's own ask is all that asks, the approval still withholds what the organisation's matching policy withholds, open and finished, and a simulation says the same
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening, approvals.argument_views, policies.rules, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin, member]
+  steps:
+    - name: a tool whose approvers see the arguments
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23p:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          show_arguments_to_approvers: true
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23p:${uniq}', arguments: { amount: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { first_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/approvals/${first_id}' }
+      expect: { status: 200 }
+      save: { me: data.requester.id }
+    - name: the organisation asks above 100, and withholds one field
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r23p:${uniq}'] }
+          config:
+            mode: always_allow
+            rules: [{ when: [{ fact: amount, op: gt, value: 100 }], then: ask }]
+            approval_view: { default: show, fields: [{ path: .ssn, level: withhold }] }
+      expect: { status: 201 }
+      save: { organization_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${organization_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23p:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call below 100, which the person's own policy alone asks about
+      as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r23p:${uniq}'
+            arguments: { amount: 1, ssn: '123-45-6789' }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.policy.id, equals: '${policy_id}' }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { amount: 1 } }
+          - { path: data.arguments_view.withheld, contains_members: { path: .ssn } }
+          - { path: data.action_digest, not_equals: '${digest}' }
+    - as: member
+      request:
+        method: POST
+        path: '/v1/policies/${policy_id}/simulate'
+        body:
+          action:
+            tool_ref: 'ext:r23p:${uniq}'
+            arguments: { amount: 2, ssn: '123-45-6789' }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.approver_arguments.arguments, equals_canonical: { amount: 2 } }
+          - {
+              path: data.approver_arguments.arguments_view.withheld,
+              contains_members: { path: .ssn },
+            }
+    - as: member
+      request: { method: POST, path: '/v1/approvals/${approval_id}/withdraw' }
+      expect: { status: 200 }
+    - name: nor does it show the field once it is finished, whether or not the deployment keeps the rest
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect: { status: 200, body: [{ path: data.arguments.ssn, exists: false }] }
+  cleanup:
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-self-policy-that-alone-asks-keeps-the-organisations-tags
+  title: Where a person's own ask is all that asks, the approval still carries the tags of the organisation's matching policy
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening, approvals.tags, policies.rules, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23t:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23t:${uniq}', arguments: { amount: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { first_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/approvals/${first_id}' }
+      expect: { status: 200 }
+      save: { me: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r23t:${uniq}'] }
+          config:
+            mode: always_allow
+            rules: [{ when: [{ fact: amount, op: gt, value: 100 }], then: ask }]
+            tags: [payments]
+      expect: { status: 201 }
+      save: { organization_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${organization_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23t:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23t:${uniq}', arguments: { amount: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          tags: [mine]
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: step_up }
+          - { path: data.policy.id, equals: '${policy_id}' }
+      save: { approval_id: data.approval.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect: { status: 200, body: [{ path: data.tags, equals: [payments, mine] }] }
+  cleanup:
+    - as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-self-policy-refusals
+  title: A self policy that names anyone else, or carries an approver, an exclusion, a view, tags or an escalation, is refused, a replacement of one is held to the same, and a service principal writes none
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening]
+  needs: [admin, member, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23m:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23m:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { mine_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/approvals/${mine_id}' }
+      expect: { status: 200 }
+      save: { me: data.requester.id }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23m:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { theirs_id: data.id }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${theirs_id}' }
+      expect: { status: 200 }
+      save: { colleague: data.requester.id }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23m:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { service_id: data.id }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${service_id}' }
+      expect: { status: 200 }
+      save: { service: data.requester.id, service_kind: data.requester.kind }
+    - name: a colleague alone
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${colleague}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 403, problem: forbidden }
+    - name: a colleague beside the person
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }, { type: user, id: '${colleague}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 403, problem: forbidden }
+    - name: the organisation
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 403, problem: forbidden }
+    - name: another kind of policy
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: duplicate_requests
+          subjects: [{ type: organization }]
+          config: { after_rejection: deny }
+      expect: { status: 403, problem: forbidden }
+    - name: an approver
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: ask, approvers: [{ user: '${colleague}' }] }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: config.approvers }]
+    - name: an exclusion
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: ask, exclude: [requester] }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: config.exclude }]
+    - name: a view
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: ask, approval_view: { default: show } }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: config.approval_view }]
+    - name: tags
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: ask, tags: [mine] }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: config.tags }]
+    - name: an escalation
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: escalate }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: config.mode }]
+    - name: an approver of a rule
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config:
+            mode: always_allow
+            rules:
+              - when: [{ fact: amount, op: gt, value: 10 }]
+                then: ask
+                approvers: [{ user: '${colleague}' }]
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'config.rules[0].approvers' }]
+    - name: one the person may write, to be replaced
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201, body: [{ path: data.authority, equals: self }] }
+      save: { policy_id: data.id }
+    - name: replaced by one for the organisation
+      as: member
+      request:
+        method: PUT
+        path: /v1/policies/${policy_id}
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 403, problem: forbidden }
+    - name: replaced by one that names an approver
+      as: member
+      request:
+        method: PUT
+        path: /v1/policies/${policy_id}
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: ask, approvers: [{ user: '${colleague}' }] }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: config.approvers }]
+    - name: it is as it was written
+      as: member
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.subjects, equals_canonical: [{ type: user, id: '${me}' }] }
+          - { path: data.config, equals_canonical: { mode: ask } }
+    - name: a service principal, for itself
+      as: creator
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: '${service_kind}', id: '${service}' }]
+          targets: { tools: ['ext:r23m:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 403, problem: forbidden }
+  cleanup:
+    - as: member
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+- id: rev23-self-policy-is-written-by-no-external-person
+  title: A person known only through their caller writes no policy for themselves
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening, approvals.opener_view]
+  needs: [admin, external_approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23x:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: external_approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:r23x:${uniq}'
+            arg_digest: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+      save: { external_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${external_id}' }
+      expect: { status: 200 }
+      save: { person: data.requester.id }
+    - as: external_approver
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${person}' }]
+          targets: { tools: ['ext:r23x:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 403, problem: forbidden }
+- id: rev23-self-policy-tells-nothing-of-a-hidden-tool
+  title: A self policy says of a tool its person cannot see what it says of one that does not exist, that it is not enforced there
+  tags: [hosted, negative, tenancy]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening, policies.retire]
+  needs: [admin, member]
+  steps:
+    - name: a tool of somebody else's own
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23y:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: principal
+      expect: { status: 201 }
+      save: { hidden_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/tools/${hidden_id}' }
+      expect: { status: 404, problem: not_found }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23z:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23z:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { mine_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/approvals/${mine_id}' }
+      expect: { status: 200 }
+      save: { me: data.requester.id }
+    - name: one it can see, one it cannot and one that is not there
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23z:${uniq}', 'ext:r23y:${uniq}', 'ext:r23none:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.unenforced_targets, contains: 'ext:r23none:${uniq}' }
+          - { path: data.unenforced_targets, contains: 'ext:r23y:${uniq}' }
+          - { path: data.unenforced_targets, lacks: 'ext:r23z:${uniq}' }
+    - as: member
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: 204 }
+- id: rev23-self-policy-is-seen-and-changed-by-whom
+  title: A self policy is in the policies list only when asked for, read by its person and administrators alone, written by its person alone, no conflict with the organisation's, and not exported
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [policies.self_tightening, policies.publish, policies.retire, policies.import_export]
+  serves_policy_subject_type: user
+  needs: [admin, member, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23n:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23n:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { first_id: data.id }
+    - as: member
+      request: { method: GET, path: '/v1/approvals/${first_id}' }
+      expect: { status: 200 }
+      save: { me: data.requester.id }
+    - name: an administrator's policy for the same person and tool
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23n:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201, body: [{ path: data.authority, equals: organization }] }
+      save: { organization_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${organization_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23n:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - name: is no conflict
+      as: member
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a second self policy for the same tool is
+      as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23n:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { second_id: data.id }
+    - as: member
+      request: { method: POST, path: '/v1/policies/${second_id}/publish' }
+      expect:
+        status: 409
+        problem: policy_conflict
+        body: [{ path: policy_id, equals: '${policy_id}' }]
+    - name: the list as a client of an earlier revision asks for it leaves it out
+      as: admin
+      request: { method: GET, path: '/v1/policies?tool=ext:r23n:${uniq}' }
+      expect:
+        status: 200
+        follow_pages: true
+        body: [{ path: data, lacks_where: { key: authority, equals: self } }]
+    - name: and to its person
+      as: member
+      request: { method: GET, path: '/v1/policies?tool=ext:r23n:${uniq}' }
+      expect:
+        status: 200
+        follow_pages: true
+        body: [{ path: data, lacks_where: { key: id, equals: '${policy_id}' } }]
+    - as: member
+      request: { method: GET, path: '/v1/policies?tool=ext:r23n:${uniq}&authority=self' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_members: { id: '${policy_id}', authority: self } }
+          - { path: data, lacks_where: { key: id, equals: '${organization_id}' } }
+    - as: admin
+      request: { method: GET, path: '/v1/policies?tool=ext:r23n:${uniq}&authority=self' }
+      expect:
+        status: 200
+        body: [{ path: data, contains_members: { id: '${policy_id}', authority: self } }]
+    - name: a colleague is not told that it exists
+      as: creator_user
+      request: { method: GET, path: '/v1/policies?tool=ext:r23n:${uniq}&authority=self' }
+      expect:
+        status: 200
+        body: [{ path: data, lacks_where: { key: id, equals: '${policy_id}' } }]
+    - as: creator_user
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect: { status: 404, problem: not_found }
+    - as: creator_user
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: 404, problem: not_found }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect: { status: 200, body: [{ path: data.authority, equals: self }] }
+    - name: an administrator does not write it
+      as: admin
+      request:
+        method: PUT
+        path: /v1/policies/${policy_id}
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${me}' }]
+          targets: { tools: ['ext:r23n:${uniq}'] }
+          config: { mode: always_allow }
+      expect: { status: 403, problem: forbidden }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${second_id}/publish' }
+      expect: { status: 403, problem: forbidden }
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${second_id}/draft' }
+      expect: { status: 403, problem: forbidden }
+    - name: nor does either format carry it
+      as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/export?format=cedar' }
+      expect: { status: 400, problem: invalid_request }
+    - as: member
+      request: { method: DELETE, path: '/v1/policies/${second_id}/draft' }
+      expect: { status: 204 }
+    - name: an administrator retires it
+      as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: 200 }
+    - as: member
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect: { status: 404, problem: not_found }

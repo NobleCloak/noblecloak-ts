@@ -5,6 +5,7 @@ import { renderBlockKit } from './block-kit.js';
 import { MESSAGE_ID, OTHER_VIEWER, full, options } from './fixtures.test-support.js';
 import { CARD_DEGRADATIONS, toApprovalCard } from './model.js';
 import type { ApprovalCard, CardDegradation } from './model.js';
+import { CARD_TEXT } from './text.js';
 
 const surfaces = [
   [
@@ -34,6 +35,7 @@ describe('CARD_DEGRADATIONS', () => {
         'actions_capped',
         'actions_dropped',
         'actions_withheld',
+        'approve_withheld',
         'call_shortened',
         'call_too_large',
         'call_unreadable',
@@ -158,6 +160,33 @@ describe.each(surfaces)('%s: every degradation has a code', (_name, degradedOf) 
   it('call_unreadable: arguments that are present and not an object', () => {
     const card = toApprovalCard(full({ arguments: 'a string' as never }), OTHER_VIEWER, options());
     expect(degradedOf(card)).toEqual(['call_unreadable']);
+  });
+
+  it.each(['approved', 'consumed', 'rejected', 'expired', 'withdrawn'] as const)(
+    'call_unreadable: the same on a card that is %s, and the message says so',
+    (state) => {
+      const read = (args: unknown): ApprovalCard =>
+        toApprovalCard(full({ state, arguments: args as never }), OTHER_VIEWER, options());
+      const card = read('a string');
+      expect(degradedOf(card)).toEqual(['call_unreadable']);
+      for (const out of [renderBlockKit(card, {}), renderAdaptiveCard(card, {})]) {
+        expect(JSON.stringify(out)).toContain(CARD_TEXT.callUnreadable);
+        expect(JSON.stringify(out)).not.toContain(CARD_TEXT.callFinal);
+      }
+      // One that kept nothing is not degraded: the service chose to show none.
+      const none = read(undefined);
+      expect(degradedOf(none)).toEqual([]);
+      expect(JSON.stringify(renderBlockKit(none, {}))).toContain(CARD_TEXT.callFinal);
+    }
+  );
+
+  it('call_unreadable: not said of a state the model does not know, whose call it does not show', () => {
+    const card = toApprovalCard(
+      full({ state: 'paused' as never, arguments: 'a string' as never }),
+      OTHER_VIEWER,
+      options()
+    );
+    expect(degradedOf(card)).toEqual([]);
   });
 
   it('call_unreadable: arguments the printer cannot read', () => {

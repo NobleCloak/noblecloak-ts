@@ -14,6 +14,7 @@ import {
   assertRequires,
   assertRestrictions,
   excludedFamilies,
+  excludedFeatures,
   requiredFamilies,
   requiredFeatures,
 } from './scenarios.js';
@@ -393,6 +394,17 @@ export async function runScenario(scenario: Scenario, deps: EngineDeps): Promise
       outcome: 'skipped',
       failures: [],
       skipReason: `the deployment does not advertise ${unadvertisedFeatures.join(', ')}`,
+      skipKind: 'capability',
+    };
+  const supersededBy = excludedFeatures(scenario).filter(
+    (feature) => deps.features?.has(feature) === true
+  );
+  if (supersededBy.length > 0)
+    return {
+      ...base,
+      outcome: 'skipped',
+      failures: [],
+      skipReason: `the deployment advertises ${supersededBy.join(', ')}`,
       skipKind: 'capability',
     };
   const restrictions = deps.restrictions;

@@ -219,6 +219,36 @@ describe('the scenario corpus declares the administrator it registers origins an
   });
 });
 
+/** The id of every user, group, agent and service subject in `node`, wherever it nests. */
+function principalSubjectIds(node: unknown, found: string[] = []): string[] {
+  if (Array.isArray(node)) for (const item of node) principalSubjectIds(item, found);
+  else if (node !== null && typeof node === 'object') {
+    const { type, id } = node as { type?: unknown; id?: unknown };
+    if (['user', 'group', 'agent', 'service'].includes(String(type)) && typeof id === 'string')
+      found.push(id);
+    for (const value of Object.values(node)) principalSubjectIds(value, found);
+  }
+  return found;
+}
+
+describe('the call limit scenarios name no principal by an id a deployment may refuse (rev 23)', () => {
+  it('every user, group, agent and service id is one an earlier step saved, or is uuid-shaped once ${uniq} is filled in', () => {
+    const limited = loadScenarios().filter((s) =>
+      (s.features ?? []).includes('policies.call_limits')
+    );
+    const ids = limited.flatMap((s) => principalSubjectIds(s.steps));
+    expect(ids.length).toBeGreaterThan(8);
+    const refusable = ids.filter(
+      (id) =>
+        !/^\$\{(?!uniq\})\w+\}$/.test(id) &&
+        !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
+          id.replace('${uniq}', '0123456789ab')
+        )
+    );
+    expect(refusable).toEqual([]);
+  });
+});
+
 /** Every `delivery` value a scenario's steps send inside a `continuation`, wherever it nests. */
 function continuationDeliveries(node: unknown, found = new Set<string>()): Set<string> {
   if (Array.isArray(node)) for (const item of node) continuationDeliveries(item, found);

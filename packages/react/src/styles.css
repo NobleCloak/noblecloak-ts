@@ -428,6 +428,11 @@
   min-width: 0;
 }
 
+/* The limit and availability sections sit in the grid as its own children; `hidden` still hides them. */
+.nc-root .nc-perm-sections:not([hidden]) {
+  display: contents;
+}
+
 .nc-root .nc-perm-header {
   display: flex;
   flex-wrap: wrap;
@@ -522,6 +527,7 @@
 }
 
 .nc-root .nc-perm-form,
+.nc-root .nc-perm-form form,
 .nc-root .nc-perm-form fieldset {
   display: grid;
   gap: 0.5rem;

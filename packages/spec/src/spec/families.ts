@@ -41,7 +41,8 @@ export const FEATURES = [
   'records.verify',
   'evidence.export',
   'approvals.rejected_duplicate',
-  // Rev 11: the OAuth authorize step of a connection, and each user's own credential link (hosted only).
+  // Rev 11: the OAuth authorize step of a connection (hosted only), and each user's own credential link (hosted only
+  // until rev 23, either kind since).
   'connections.oauth',
   'connections.user_links',
   // Rev 11: the deployment composes tool_invocation policies tightest-wins (either kind).
@@ -67,6 +68,18 @@ export const FEATURES = [
   'approvals.opener_view',
   // Rev 22: `[*]` in a fact path.
   'tools.facts_wildcard',
+  // Rev 23: a final approval keeps the arguments it showed.
+  'approvals.arguments_kept',
+  // Rev 23: a person writes policies that only tighten what their own calls get.
+  'policies.self_tightening',
+  // Rev 23: policies of kind `availability`, which say who may connect or attach.
+  'policies.availability',
+  // Rev 23: policies of kind `call_limit`, which say how often a caller may call.
+  'policies.call_limits',
+  // Rev 23: policies of kind `spending`, which say how much may be spent, and the `spend` of a tool.
+  'policies.spending_limits',
+  // Rev 23: the tools a deployment provides itself, listed with `include=built_in`.
+  'tools.built_in',
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

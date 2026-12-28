@@ -8,7 +8,8 @@ change. It is a single approval, and nothing changes until it is approved.
 This guide follows one proposal from the request to its effect, against the mock, which needs no account. The
 rules come from the contract (`@noblecloak/spec`, `openapi.public.yaml`): the section "Deployment-applied proposals" of the
 API description, and the schema `PolicySetProposal`. Sections 1 to 5 describe the proposal as revision 14 introduced it;
-section 6 adds what revision 18 allows (role rows, a set without an agent, and tool grants).
+section 6 adds what revision 18 allows (role rows, a set without an agent, and tool grants), and section 7 what
+revision 23 adds (service rows).
 
 ## 1. What a proposal is
 
@@ -143,7 +144,9 @@ its `preview`:
   with every proposed policy standing beside the policies in force (the same dry run as
   `POST /v1/policies/simulate`);
 - `preview.loosening`: each baseline whose mode is looser than the mode the deployment gives the tool by default,
-  as `{ tool_ref, from, to }`. An empty list says that approving loosens nothing.
+  as `{ tool_ref, from, to }`. An empty list says that no baseline of the set does. It says nothing of the binding: a
+  service principal that the set binds to the agent gains the agent's policies, and the one bound before loses them,
+  which can loosen what either gets. Simulate as the service principal to see what it gets now (section 6).
 
 The preview is computed when the approval is opened. It is read by a person who may approve, never by the person
 who opened it with their own token and never by a user who may not approve.
@@ -181,8 +184,8 @@ not list is refused `shape`.
   (for example `member`) that is not empty, has no whitespace before or after it, and is never `everyone` in any form:
   a policy of `everyone` is a baseline. Role rows need the organisation to hold the entitlement
   `policies.role_subjects` (listed in `Capabilities.entitlements`).
-- **No agent.** `agent` is optional. A set without it carries baselines, role rows and `tools` only; a tightening or
-  `tool_grants` without an agent is refused `shape`.
+- **No agent.** `agent` is optional. A set without it carries baselines, role rows, service rows (revision 23,
+  section 7) and `tools` only; a tightening or `tool_grants` without an agent is refused `shape`.
 - **Tool grants.** `tool_grants` lists up to 50 tools the organisation already owns (`owner_kind: org`), granted on
   approval to the service principal in `agent.principal_id`, which they need. A grant cannot name one of the
   proposal's own `tools` or a `tool:noblecloak:` reference (`shape`). What a grant does beyond the visibility rule of
@@ -212,7 +215,7 @@ What the preview adds:
   simulation shows what a role row does, since neither the agent nor `everyone` holds the role.
 - `preview.loosening` also has an entry, with `subject`, for each role row that loosens what its role gets: where no
   published policy the role holds governs the tool, the row (with the set's baseline) against the default. An empty
-  list still says that approving loosens nothing.
+  list says that no row of the set loosens what it is compared with, and still nothing of the binding.
 - `preview.ineffective` lists, as `{ tool_ref, subject }`, each role row whose mode is looser than a policy of
   `everyone` gives the same tool (a published one, or a baseline of the set): under tightest-wins the row changes
   nothing while that policy stands. It refuses nothing. Absent or empty means no row is shadowed.
@@ -274,9 +277,44 @@ What the preview adds:
 }
 ```
 
-## 7. Undoing a trial
+## 7. Revision 23: service rows
+
+A **service row** is a policy for one service principal of the organisation. A deployment that takes them lists
+`service` in `proposals.row_kinds`; any other refuses the row `shape`.
+
+```json
+{
+  "role": "service",
+  "rationale": "The billing service refunds without asking.",
+  "assessment": {
+    "side_effect_level": "external",
+    "blast_radius": "one_record",
+    "reversible": false,
+    "external_party": true,
+    "financial": true
+  },
+  "policy": {
+    "kind": "tool_invocation",
+    "subjects": [{ "type": "service", "id": "svc_billing" }],
+    "targets": { "tools": ["ext:crm:refund"] },
+    "config": { "mode": "always_allow" }
+  }
+}
+```
+
+- It has exactly one subject, one tool, and a `config` with the limits of a role row. The id may be any service
+  principal of the organisation, not only the one in `agent.principal_id`; an id that names none is refused `shape`.
+- It works in a set with an agent or without one, and needs no entitlement.
+- It may be looser or tighter than the other policies the service principal holds. The tightest of them still decides, so
+  the row loosens a call only where no other policy governs it.
+- `preview.loosening` lists it, with `subject`, where the service principal gets a looser mode than now once the set is
+  applied, the binding and the agent's tightening included. `preview.ineffective` lists it where a policy of `everyone`
+  is tighter. A tighter policy of the agent it is bound to is not reported there: simulate as the service principal to
+  see that. No entry of `preview.simulations` shows what a service row does.
+
+## 8. Undoing a trial
 
 A tool that was registered stays registered; there is no route that deletes one. Unbind the agent with
 `DELETE /v1/agents/{id}/principal` and retire each policy with `POST /v1/policies/{id}/retire`. The conformance
-scenarios of `@noblecloak/spec` (`31-rev14-policy-set-proposal.yaml` and `35-rev18-proposal-role-rows-and-grants.yaml`)
-do exactly that in their `cleanup`. The contract has no route that takes a grant back.
+scenarios of `@noblecloak/spec` (`31-rev14-policy-set-proposal.yaml`, `35-rev18-proposal-role-rows-and-grants.yaml` and
+`45-rev23-service-rows.yaml`) do exactly that in their `cleanup`. The contract has no route that takes a grant back.

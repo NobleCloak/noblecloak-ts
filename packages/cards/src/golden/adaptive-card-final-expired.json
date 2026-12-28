@@ -77,7 +77,7 @@
       "items": [
         {
           "type": "TextBlock",
-          "text": "The request is not waiting for a decision, so the call is not shown. View the full call in Approvals",
+          "text": "The request is not waiting for a decision, and the call is not shown here. View the full call in Approvals",
           "wrap": true
         }
       ],

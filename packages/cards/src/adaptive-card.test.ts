@@ -40,10 +40,9 @@ describe('adaptive-card golden', () => {
     });
     await expect(json(card)).toMatchFileSnapshot(golden('final-approver'));
   });
-  it('final, expired', async () => {
-    await expect(json(render(full({ state: 'expired' })))).toMatchFileSnapshot(
-      golden('final-expired')
-    );
+  it('final, expired, its arguments not kept', async () => {
+    const read = full({ state: 'expired', arguments: undefined as never });
+    await expect(json(render(read))).toMatchFileSnapshot(golden('final-expired'));
   });
 });
 

@@ -441,7 +441,8 @@ describe('the policy import/export panel', { timeout: 30_000 }, () => {
       'updated_at',
       'updated_by',
       'unenforced_targets',
-      'draft_version'
+      'draft_version',
+      'authority'
     );
     expect(
       (

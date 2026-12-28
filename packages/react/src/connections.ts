@@ -55,6 +55,7 @@ export type {
   ToolFactBinding,
   ToolFacts,
 } from './connections-facts.js';
+export type { ToolSpend } from './tool-spend.js';
 export { createConnectionsStore } from './connections-store.js';
 export { useConnections } from './use-connections.js';
 export { useConnection } from './use-connection.js';

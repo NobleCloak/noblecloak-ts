@@ -21,6 +21,11 @@ export interface TokenClaims {
   readonly entitlements?: readonly string[];
   /** The OAuth client the token was issued to (RFC 9068 `client_id`). Absent on a token that names none. */
   readonly client_id?: string;
+  /**
+   * Rev 23, the mock's own claim: the principal is a person the deployment knows only through the caller that holds the
+   * token. `member` is the member of the organisation the caller states they are, when it states one.
+   */
+  readonly external?: { readonly member?: string };
 }
 
 /** The principal a verified token identifies. */
@@ -41,6 +46,8 @@ export interface Principal {
   readonly entitlementsClaimed?: boolean;
   /** The `client_id` claim: the client the token was issued to; absent when the token names none. */
   readonly clientId?: string;
+  /** The `external` claim (rev 23): a person known only through the caller that holds the token. */
+  readonly external?: { readonly member?: string };
 }
 
 export type TokenFailure = 'unauthorized' | 'invalid_token' | 'wrong_audience';
@@ -120,6 +127,7 @@ export class MockIssuer {
         entitlements: Array.isArray(claims.entitlements) ? claims.entitlements : [],
         entitlementsClaimed: Array.isArray(claims.entitlements),
         ...(typeof claims.client_id === 'string' ? { clientId: claims.client_id } : {}),
+        ...(claims.external === undefined ? {} : { external: claims.external }),
       };
       return principal;
     } catch {

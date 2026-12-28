@@ -1075,8 +1075,9 @@
       request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
       expect: { status: 200 }
       save: { version: data.version }
+    # The administrator, since a deployment may take no arguments from a caller that sends an opener (rev 23 errata).
     - name: a call with arguments that lack n stops at the second rule
-      as: opener
+      as: admin
       request:
         method: POST
         path: /v1/decisions
@@ -1435,20 +1436,16 @@
         body:
           - { path: type, matches: policy_changed }
           - { path: policy_id, equals: '${policy_id}' }
+    # The administrator, since a deployment may serve a caller that sends an opener no list (rev 23 errata). It is given
+    # a stand-in digest, so the tool is what tells: no step of this scenario may open an approval for it.
     - name: so the first element opened nothing
-      as: opener
+      as: admin
       request: { method: GET, path: '/v1/approvals?state=pending' }
       expect:
         status: 200
+        follow_pages: true
         body:
-          - {
-              path: data,
-              lacks_where:
-                {
-                  key: action_digest,
-                  equals: '4444444444444444444444444444444444444444444444444444444444444444',
-                },
-            }
+          - { path: data, lacks_where: { key: tool_ref, equals: 'ext:r22i:${uniq}' } }
 - id: rev22-wildcard-ambiguous-fact-asks-under-exists
   title: A wildcard path that selects several values makes its fact ambiguous, so a rule that asks exists cannot be evaluated and the call asks, while a count counts them
   tags: [hosted, negative]

@@ -30,12 +30,21 @@ export function contentOf(policy: PolicyInfo): PolicyContent | undefined {
   };
 }
 
-/** A policy as an export takes it: its content and its id, the policy key of every statement it becomes. */
+/**
+ * A policy as an export takes it: its content and its id, the policy key of every statement it becomes, and (rev 23)
+ * whose policy it is, by which the converter keeps a person's own rule out of the file.
+ */
 export function exportableOf(
   policy: PolicyInfo
-): (PolicyContent & { readonly id: string }) | undefined {
+): (PolicyContent & { readonly id: string; readonly authority?: string }) | undefined {
   const content = contentOf(policy);
-  return content === undefined ? undefined : { ...content, id: policy.id };
+  return content === undefined
+    ? undefined
+    : {
+        ...content,
+        id: policy.id,
+        ...(policy.authority === undefined ? {} : { authority: policy.authority }),
+      };
 }
 
 /** The working copy a save writes, from an imported policy's content. */

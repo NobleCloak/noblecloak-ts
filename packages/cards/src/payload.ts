@@ -172,7 +172,12 @@ export interface ClickIntent {
 /**
  * What a click on `actionId` of a message asks for, given the card rebuilt from a fresh read and the payload the
  * click carried. `undefined` when the payload is for another approval, or the fresh card has no resolve action
- * for the id (see `findCardAction`): nothing is resolved.
+ * for the id (see `findCardAction`), or no message made from the fresh card could offer the action (`approveWith` is
+ * `never` and it is no rejection): nothing is resolved. Where `approveWith` is `whole_call` the fresh card cannot tell
+ * what the clicked message showed. A caller refuses the click itself when the message it recorded was degraded
+ * `approve_withheld` or was made by a `CARD_MODEL_VERSION` below 6, which did not hold to this. Nor can it tell
+ * whether that message said which spending limits the call is over (rev 23): where the fresh read has `over_limits`,
+ * refuse a click that approves from a message made by a version below 7.
  *
  * `expectedActionDigest` is the payload's, the digest of the call that was shown when the message was sent, never
  * the fresh card's: if the call has changed since, the approvals service refuses the resolve for the mismatch,
@@ -186,6 +191,7 @@ export function clickIntent(
   if (payload.approval_id !== freshCard.approvalId) return undefined;
   const action = findCardAction(freshCard, actionId);
   if (action === undefined) return undefined;
+  if (freshCard.approveWith === 'never' && action.resolution !== 'rejected') return undefined;
   return {
     approvalId: payload.approval_id,
     resolution: action.resolution,

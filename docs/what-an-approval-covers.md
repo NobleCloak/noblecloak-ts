@@ -46,8 +46,9 @@ for them. (The API description, "Who sees the arguments of an approval".)
 
 The arguments appear only on `GET /v1/approvals/{id}`, and only when all of these hold:
 
-- the tool has the setting on at the time of the read;
-- the approval is not final (`consumed`, `rejected`, `expired` or `withdrawn`);
+- the tool has the setting on at the time of the read (not asked of what a finished approval kept, see below);
+- the approval is not final (`consumed`, `rejected`, `expired` or `withdrawn`), unless the deployment
+  keeps what a finished approval showed (see below);
 - the reader is the principal that created the approval or one eligible to approve it;
 - the approval holds arguments to show: the request that opened it carried `arguments`, not only an
   `arg_digest`, and the tool had the setting on when it did. Turning the setting off clears the
@@ -59,13 +60,13 @@ that cannot tell whether the reader is eligible to approve: it answers 503 `serv
 shown". The same 503 answers a list of approvals filtered to what the caller may resolve
 (`approver=me`). `Approval.arguments_state` says why, in five values:
 
-| `arguments_state` | What it means                                                                               |
-| ----------------- | ------------------------------------------------------------------------------------------- |
-| `shown`           | The arguments are in the response.                                                          |
-| `not_enabled`     | The tool is not set to show its calls to approvers.                                         |
-| `not_sent`        | The approval holds no arguments: it was opened with only a digest, or with the setting off. |
-| `withheld`        | The reader is neither the creator nor eligible to approve.                                  |
-| `final`           | The approval has reached a final state, and its arguments are cleared.                      |
+| `arguments_state` | What it means                                                                                                               |
+| ----------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| `shown`           | The arguments are in the response.                                                                                          |
+| `not_enabled`     | The tool is not set to show its calls to approvers.                                                                         |
+| `not_sent`        | The approval holds no arguments: it was opened with only a digest, or with the setting off, or they were too large to keep. |
+| `withheld`        | The reader is neither the creator nor eligible to approve.                                                                  |
+| `final`           | The approval has reached a final state, and the reader is shown no arguments.                                               |
 
 On a row of the approvals list, `shown` means that the single read would show the arguments. The list
 never carries them.
@@ -74,6 +75,14 @@ Which value you are told depends on who you are. A reader who is neither the cre
 approve is told `final` or `withheld` and never learns how the tool is set. The creator and an eligible
 approver are told the first that applies of `final`, `not_enabled`, `not_sent` and `shown`. A response
 with no `arguments_state` (a stream event may omit it) means the state is **unknown**, never `shown`.
+
+From revision 23, a deployment that lists `approvals.arguments_kept` keeps what a finished approval showed:
+the arguments after the policy's view, so a withheld value and the original of a masked one are not in it.
+Whoever could read them while the approval was open can read them afterwards, and nobody else, and turning
+the tool's setting off later does not take them away. The state is then `shown`, and `final` tells the
+creator and an eligible approver that nothing was kept. It is a record of what the approval showed. It does
+not say that anybody looked: an approval that expired unopened keeps it too. (The API description, "What a
+finished approval keeps".)
 
 For an approver: if you were not shown the call, you are approving a digest. Approve it only if you
 have another way to know what it is. As advice, prefer to approve a call you were shown over a digest

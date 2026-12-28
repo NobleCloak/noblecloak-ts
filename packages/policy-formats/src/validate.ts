@@ -92,7 +92,13 @@ export function toolInvocationProblems(policy: PolicyWrite): Problem[] {
         reason:
           policy.kind === 'approval_routing'
             ? 'kind "approval_routing" has no Cedar or AGT form: it is an organisation setting for who may satisfy approvals, not a policy on a call; only tool_invocation policies convert'
-            : `kind ${show(policy.kind)} has no Cedar form; only tool_invocation policies convert`,
+            : policy.kind === 'availability'
+              ? 'kind "availability" has no Cedar or AGT form: it says who may connect to a provider or attach a tool, not what a call gets; only tool_invocation policies convert'
+              : policy.kind === 'call_limit'
+                ? 'kind "call_limit" has no Cedar or AGT form: it says how often a caller may call, not what a call gets; only tool_invocation policies convert'
+                : policy.kind === 'spending'
+                  ? 'kind "spending" has no Cedar or AGT form: it says how much may be spent, not what a call gets; only tool_invocation policies convert'
+                  : `kind ${show(policy.kind)} has no Cedar form; only tool_invocation policies convert`,
       },
     ];
   }

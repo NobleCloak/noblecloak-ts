@@ -480,11 +480,12 @@ export function createConnectionsStore(options: UseConnectionsOptions): Connecti
   /**
    * A change: refused without a request while another change to the same registration is in flight, and marked in
    * `pending` while it runs, `after` (the reads that follow it) included. `administrative` says a 403 means the caller
-   * is not an administrator: the store then stops offering the administrator's changes.
+   * is not an administrator: the store then stops offering the administrator's changes. `'unless_plan'` says the same
+   * of every 403 but `entitlement_required`, which refuses what the organisation's plan lacks and not the caller.
    */
   async function change<T>(
     key: string,
-    administrative: boolean,
+    administrative: boolean | 'unless_plan',
     send: (signal: AbortSignal) => Send,
     read: (body: unknown) => T | undefined,
     what: string,
@@ -497,7 +498,13 @@ export function createConnectionsStore(options: UseConnectionsOptions): Connecti
     const signal = life.signal;
     try {
       const result = await request(signal, send(signal), read, what);
-      if (!result.ok && 'error' in result && administrative && result.error.kind === 'forbidden')
+      if (
+        !result.ok &&
+        'error' in result &&
+        administrative !== false &&
+        result.error.kind === 'forbidden' &&
+        !(administrative === 'unless_plan' && result.error.code === 'entitlement_required')
+      )
         forbidden = true;
       // The reads that follow a change run while the change is still pending, so no second change starts on what
       // they are about to replace.
@@ -527,6 +534,17 @@ export function createConnectionsStore(options: UseConnectionsOptions): Connecti
     return (adminOnly || ownedByOrganisation(connection)) && administrationOf().readOnly
       ? precondition('read_only')
       : undefined;
+  }
+
+  /** The open registration that holds a tool, and the tool as it holds it. */
+  function heldTool(
+    toolId: string
+  ): { readonly holder: DetailInternal; readonly tool: ConnectionToolInfo } | undefined {
+    for (const holder of details.values()) {
+      const tool = holder.toolOf(toolId);
+      if (tool !== undefined) return { holder, tool };
+    }
+    return undefined;
   }
 
   const store: ConnectionsStore = {
@@ -682,17 +700,9 @@ export function createConnectionsStore(options: UseConnectionsOptions): Connecti
     async updateToolFacts(toolId, facts) {
       if (data.facts?.toolFacts !== true)
         return { ok: false, error: precondition('facts_not_offered') };
-      let holder: DetailInternal | undefined;
-      let tool: ConnectionToolInfo | undefined;
-      for (const candidate of details.values()) {
-        tool = candidate.toolOf(toolId);
-        if (tool !== undefined) {
-          holder = candidate;
-          break;
-        }
-      }
-      if (tool === undefined || holder === undefined)
-        return { ok: false, error: precondition('not_loaded') };
+      const held = heldTool(toolId);
+      if (held === undefined) return { ok: false, error: precondition('not_loaded') };
+      const { holder, tool } = held;
       // A `facts` member this module could not read is never replaced: the write would drop what it could not show.
       if (tool.factsUnreadable === true)
         return { ok: false, error: precondition('facts_not_offered') };
@@ -714,6 +724,36 @@ export function createConnectionsStore(options: UseConnectionsOptions): Connecti
       );
       if (!result.ok) return { ok: false, error: errorOf(result) };
       holder.replaceTool(result.value);
+      return { ok: true, tool: result.value } satisfies ToolFactsWriteResult;
+    },
+
+    async updateToolSpend(toolId, spend) {
+      if (data.facts?.toolSpend !== true)
+        return { ok: false, error: precondition('spend_not_offered') };
+      const held = heldTool(toolId);
+      if (held === undefined) return { ok: false, error: precondition('not_loaded') };
+      // A `spend` this module could not read is never replaced or removed: what it could not show would be lost.
+      if (held.tool.spendUnreadable === true)
+        return { ok: false, error: precondition('spend_not_offered') };
+      const connection = held.tool.connectionId === null ? undefined : find(held.tool.connectionId);
+      // An administrator's write on every tool, one a person owns included.
+      const refused = administrativeRefusal(connection, true);
+      if (refused !== undefined) return { ok: false, error: refused };
+      const result = await change(
+        toolPendingKey(toolId),
+        'unless_plan',
+        (signal) => (c) =>
+          c.PATCH('/v1/tools/{id}', {
+            params: { path: { id: toolId } },
+            body: { spend },
+            parseAs: 'text',
+            signal,
+          }),
+        toolEnvelopeOf,
+        'a tool'
+      );
+      if (!result.ok) return { ok: false, error: errorOf(result) };
+      held.holder.replaceTool(result.value);
       return { ok: true, tool: result.value } satisfies ToolFactsWriteResult;
     },
 

@@ -49,10 +49,9 @@ describe('block-kit golden', () => {
       golden('final-other')
     );
   });
-  it('final, withdrawn', async () => {
-    await expect(json(render(full({ state: 'withdrawn' })).out)).toMatchFileSnapshot(
-      golden('final-withdrawn')
-    );
+  it('final, withdrawn, its arguments not kept', async () => {
+    const read = full({ state: 'withdrawn', arguments: undefined as never });
+    await expect(json(render(read).out)).toMatchFileSnapshot(golden('final-withdrawn'));
   });
 });
 
@@ -209,13 +208,15 @@ describe('block-kit inputs', () => {
 describe('block-kit final', () => {
   it('has no input block, no actions block and no resolve button, only the link on the call section', () => {
     for (const state of ['approved', 'consumed', 'rejected', 'expired', 'withdrawn'] as const) {
-      const { out } = render(full({ state }));
-      expect(out.blocks.some((b) => b.type === 'input' || b.type === 'actions')).toBe(false);
-      const linked = out.blocks.filter((b) => b.accessory !== undefined);
-      expect(linked).toHaveLength(1);
-      expect(linked[0]?.accessory).toMatchObject({ action_id: 'nc.open', url: APPROVALS_URL });
-      expect(JSON.stringify(out)).not.toContain('"value"');
-      expect(JSON.stringify(out)).not.toContain('amount');
+      for (const kept of [true, false]) {
+        const { out } = render(full({ state, ...(kept ? {} : { arguments: undefined as never }) }));
+        expect(out.blocks.some((b) => b.type === 'input' || b.type === 'actions')).toBe(false);
+        const linked = out.blocks.filter((b) => b.accessory !== undefined);
+        expect(linked).toHaveLength(1);
+        expect(linked[0]?.accessory).toMatchObject({ action_id: 'nc.open', url: APPROVALS_URL });
+        expect(JSON.stringify(out)).not.toContain('"value"');
+        expect(JSON.stringify(out).includes('amount')).toBe(kept);
+      }
     }
   });
 

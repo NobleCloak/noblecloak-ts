@@ -22,6 +22,7 @@ const KIND_LABEL: Readonly<Record<string, ApprovalsLabelKey>> = {
   baseline: 'proposalKindBaseline',
   tightening: 'proposalKindTightening',
   role: 'proposalKindRole',
+  service: 'proposalKindService',
 };
 
 /** A subject as words. Every value the service sent is escaped, so the text is safe to show in a `<bdi>`. */
@@ -33,6 +34,8 @@ function subjectText(subject: ProposalSubject, t: Translate): string {
       return t('proposalSubjectRole', { key: escapeInvisible(subject.key) });
     case 'agent':
       return t('proposalSubjectAgent', { id: escapeInvisible(subject.id) });
+    case 'service':
+      return t('proposalSubjectService', { id: escapeInvisible(subject.id) });
     case 'organization':
       return t('proposalSubjectOrganization');
     case 'other':
@@ -81,9 +84,9 @@ function Section({
 /**
  * What approving a policy set does, in plain terms: the policies by subject, the changes the preview lists, the
  * rows with no effect, the grants, the tools to register and the agent to bind. Every part comes from the
- * proposal that was read: one that was not served is not shown, and "Approving loosens no policy." is said only
- * when the reader was served a preview that lists none. The panel is the theme's `Card`, so a replacement of that
- * role reaches it.
+ * proposal that was read: one that was not served is not shown, and "None of the proposed policies loosens anything."
+ * is said only when the reader was served a preview that lists none. The panel is the theme's `Card`, so a replacement
+ * of that role reaches it.
  */
 export function ProposalSection({
   proposal,
@@ -172,9 +175,17 @@ export function ProposalSection({
             {preview.views.map((entry, index) => (
               <li key={`${String(index)}-${entry.toolRef}`} title={fullRef(entry.toolRef)}>
                 <bdi>
-                  {t(entry.showsMore ? 'proposalViewShowsMore' : 'proposalViewShowsNoMore', {
-                    tool: toolText(entry.toolRef, t),
-                  })}
+                  {entry.subject === undefined
+                    ? t(entry.showsMore ? 'proposalViewShowsMore' : 'proposalViewShowsNoMore', {
+                        tool: toolText(entry.toolRef, t),
+                      })
+                    : t(
+                        entry.showsMore ? 'proposalViewShowsMoreFor' : 'proposalViewShowsNoMoreFor',
+                        {
+                          subject: subjectText(entry.subject, t),
+                          tool: toolText(entry.toolRef, t),
+                        }
+                      )}
                 </bdi>
               </li>
             ))}

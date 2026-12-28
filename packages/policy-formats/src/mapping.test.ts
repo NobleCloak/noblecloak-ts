@@ -170,7 +170,11 @@ const CEDAR_ROWS: readonly Row[] = [
   },
   {
     row: 'spending → unsupported',
-    policy: { kind: 'spending', subjects: ORG, config: { limit: { amount: 10, currency: 'USD' } } },
+    policy: {
+      kind: 'spending',
+      subjects: ORG,
+      config: { limit: { amount: 10, currency: 'USD' }, per: 'day', total: 'each' },
+    },
     unsupported: ['/kind'],
   },
 ];
@@ -315,7 +319,11 @@ const AGT_ROWS: readonly Row[] = [
   },
   {
     row: 'spending → unsupported',
-    policy: { kind: 'spending', subjects: ORG, config: { limit: { amount: 1, currency: 'EUR' } } },
+    policy: {
+      kind: 'spending',
+      subjects: ORG,
+      config: { limit: { amount: 1, currency: 'EUR' }, per: 'month', total: 'together' },
+    },
     unsupported: ['/kind'],
   },
 ];

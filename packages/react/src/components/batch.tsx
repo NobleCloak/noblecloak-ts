@@ -1,8 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
 
-import type { ApprovalsController, ManyResult } from '../approvals-types.js';
+import type { ApprovalSummary, ApprovalsController, ManyResult } from '../approvals-types.js';
 import { ErrorMessage } from './error-message.js';
+import { escapeInvisible } from './format-json.js';
 import type { Translate } from './labels.js';
+import { OverLimits } from './over-limits.js';
 import { useNc } from './slots.js';
 
 export interface BatchBarProps {
@@ -12,6 +14,8 @@ export interface BatchBarProps {
   readonly selected: readonly string[];
   /** The digest each queue row has now, by id; the one a row has when the person confirms is what the batch sends. */
   readonly digests: ReadonlyMap<string, string>;
+  /** The chosen requests that would pass a spending limit: the confirmation says which, as their own pages do. */
+  readonly overLimit: readonly ApprovalSummary[];
   /** Called once the call has ended, with what to say in the live region; the chosen ids are then dropped. */
   readonly onDone: (message: string) => void;
   readonly onSignIn: () => void;
@@ -31,7 +35,15 @@ export function batchMessage(result: ManyResult, t: Translate): string {
  * listed and without being opened, then the call. The component holds only the confirm step and the error of the
  * call; the queue, the digests and the results are the controller's.
  */
-export function BatchBar({ controller, t, selected, digests, onDone, onSignIn }: BatchBarProps) {
+export function BatchBar({
+  controller,
+  t,
+  selected,
+  digests,
+  overLimit,
+  onDone,
+  onSignIn,
+}: BatchBarProps) {
   const { Button } = useNc();
   const canApproveMany = controller.approveMany !== undefined;
   const [confirming, setConfirming] = useState(false);
@@ -79,6 +91,14 @@ export function BatchBar({ controller, t, selected, digests, onDone, onSignIn }:
       ) : confirming ? (
         <div role="group" aria-label={t('batchApproveSelected', { count })}>
           <p>{t('batchPrompt', { count })}</p>
+          {overLimit.map((approval) => (
+            <div key={approval.id}>
+              <p>
+                <code>{escapeInvisible(approval.tool_ref)}</code>
+              </p>
+              <OverLimits approval={approval} t={t} />
+            </div>
+          ))}
           <Button type="button" onClick={send}>
             {t('batchConfirm', { count })}
           </Button>{' '}

@@ -14,7 +14,8 @@ export const CARD_TEXT = {
   callShortened: 'Shortened. View the full call in Approvals.',
   callBlocked: 'The call is not shown in chat.',
   callNotOnRead: 'The call was not sent with this request.',
-  callFinal: 'The request is not waiting for a decision, so the call is not shown.',
+  callFinal: 'The request is not waiting for a decision, and the call is not shown here.',
+  callKept: 'What this request showed of the call:',
   headlineAgent: '{agent} (for {requester}) is asking to call `{tool}`',
   headlineAgentAlone: '{agent} is asking to call `{tool}`',
   headlineRequester: '{requester} is asking to call `{tool}`',
@@ -70,7 +71,38 @@ export const CARD_TEXT = {
   summaryMembers: '{count} member(s)',
   requesterUnmatched:
     'This requester could not be matched to a member. Check that you are not approving your own request.',
+  policyProposed: 'Proposed: "{mode}" on {tool} for {subject}',
+  agentProposed: 'Proposed: for agent {agent}',
+  agentBound: 'Proposed: agent {agent} acts as service principal {principal}',
+  grantProposed: 'Proposed: service principal {principal} may use {tool}',
+  toolProposed: 'Proposed: register {level} tool {tool}',
+  approveWithheld:
+    'This message does not show the whole request, so it can only be approved in Approvals.',
+  approveWithheldLimits:
+    'This message cannot say in full which spending limits the request is over, so it can only be approved in Approvals.',
+  proposalUnreadable:
+    'Some of what is proposed could not be read. Read the request in Approvals before you decide.',
+  policyLoosens: 'Approving loosens "{from}" to "{to}" on {tool} for {subject}',
+  policyIneffective: 'No effect on {tool}, as a tighter policy for everyone applies: {subject}',
+  policyChangesUnreadable:
+    'Some of what approving changes could not be read. Read the request in Approvals before you decide.',
+  overLimit: 'Over the limit {name} by {over} ({limit} a {per}, {total})',
+  overLimitNamed: 'Over the limit {name} ({limit} a {per}, {total})',
+  overLimitsUnreadable:
+    'Some of the limits this request is over could not be read. Read the request in Approvals before you decide.',
+  subjectEveryone: 'everyone',
+  subjectRole: 'role {id}',
+  subjectService: 'service principal {id}',
+  subjectOrganization: 'the organisation',
+  subjectOther: '{type} {id}',
+  subjectUnreadable: 'a subject that could not be read',
+  modeAlwaysAllow: 'allowed',
+  modeAsk: 'ask first',
+  modeEscalate: 'escalate to approvers',
+  modeDeny: 'denied',
   viewShowsMore: 'Approving lets approvers of {tool} calls see more of their arguments than today.',
+  viewShowsMoreFor:
+    'Approving lets approvers of {tool} calls by {subject} see more of the arguments than today.',
   viewMasked: 'Masked: {fields}',
   viewWithheld: '{count} fields withheld: {fields}',
   viewWithheldOne: '1 field withheld: {fields}',

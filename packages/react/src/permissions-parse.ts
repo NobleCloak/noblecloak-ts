@@ -4,6 +4,7 @@
  * as an error and never as an empty list. A kind or a mode the module does not know is kept and flagged, never mapped.
  */
 import type {
+  AvailabilityEntry,
   ConsideredEntry,
   OtherPolicyView,
   PolicyAuthor,
@@ -13,9 +14,12 @@ import type {
   PolicySubject,
   RoleOption,
   SimulationResult,
+  SpendingUsage,
   ToolInfo,
 } from './permissions-types.js';
 import { toolFactsOf } from './connections-facts.js';
+import { parseAmount } from './money.js';
+import { toolSpendOf } from './tool-spend.js';
 import { KNOWN_POLICY_KINDS, isKnownMode } from './permissions-vocabulary.js';
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -75,6 +79,12 @@ export function policyOf(value: unknown): PolicyInfo | undefined {
   const mode =
     kind === 'tool_invocation' && typeof config.mode === 'string' ? config.mode : undefined;
   const updatedBy = authorOf(value.updated_by);
+  const extra = (of: unknown, known: readonly string[]): boolean =>
+    isRecord(of) && Object.keys(of).some((k) => !known.includes(k));
+  const unknownScope =
+    isLimitKind(kind) &&
+    ((subjects as unknown[]).some((s) => extra(s, ['type', 'id'])) ||
+      extra(value.targets, ['tools']));
   // Once each, in the order sent.
   const unenforced = Array.isArray(value.unenforced_targets)
     ? [...new Set(value.unenforced_targets.filter(isText))]
@@ -85,12 +95,26 @@ export function policyOf(value: unknown): PolicyInfo | undefined {
     source,
     kind,
     kindKnown: (KNOWN_POLICY_KINDS as readonly string[]).includes(kind),
+    // A value that is not text is kept as its JSON: it is some authority the module does not know, so not one it writes.
+    ...(value.authority === undefined
+      ? {}
+      : {
+          authority: isText(value.authority) ? value.authority : JSON.stringify(value.authority),
+        }),
     ...(typeof value.name === 'string' ? { name: value.name } : {}),
     ...(typeof value.description === 'string' ? { description: value.description } : {}),
     state: stateOf(value),
     subjects: parsedSubjects as PolicySubject[],
     ...(targets === undefined ? {} : { targets }),
     unenforcedTargets: unenforced,
+    ...(unknownScope
+      ? {
+          unknownScope: {
+            subjects,
+            ...(value.targets === undefined ? {} : { targets: value.targets }),
+          },
+        }
+      : {}),
     config: { ...config },
     ...(mode === undefined ? {} : { mode }),
     modeKnown: isKnownMode(mode),
@@ -105,6 +129,27 @@ export function policyOf(value: unknown): PolicyInfo | undefined {
       : {}),
   };
 }
+
+/** Whether a policy is the organisation's (rev 23 `authority`; one that does not say is). Only those are written here. */
+export const isOrganisationPolicy = (policy: Pick<PolicyInfo, 'authority'>): boolean =>
+  policy.authority === undefined || policy.authority === 'organization';
+
+/** Whether the grid holds this policy and the editor changes it: a `tool_invocation` policy of the organisation. */
+export const isEditablePolicy = (policy: PolicyInfo): boolean =>
+  policy.kind === 'tool_invocation' && isOrganisationPolicy(policy);
+
+/** The kinds the Limits and availability sections write (contract rev 23), never the grid or the editor. */
+export const isLimitKind = (kind: string): kind is 'call_limit' | 'spending' | 'availability' =>
+  kind === 'call_limit' || kind === 'spending' || kind === 'availability';
+
+/**
+ * Whether the module writes this policy anywhere: one it edits, or one of the organisation's of the kinds the
+ * break-glass setting (`approval_routing`) and the Limits and availability sections write.
+ */
+export const isWrittenPolicy = (policy: PolicyInfo): boolean =>
+  isEditablePolicy(policy) ||
+  ((policy.kind === 'approval_routing' || isLimitKind(policy.kind)) &&
+    isOrganisationPolicy(policy));
 
 /** A `{ data: Policy }` envelope as one policy. */
 export function policyEnvelopeOf(value: unknown): PolicyInfo | undefined {
@@ -149,7 +194,15 @@ export function toolOf(value: unknown): ToolInfo | undefined {
   const facts = toolFactsOf(value.facts);
   const sent = value.status;
   const status = sent === undefined ? 'active' : isText(sent) ? sent : JSON.stringify(sent);
+  const spend = toolSpendOf(value.spend);
   return {
+    ...(spend === undefined
+      ? {}
+      : spend === 'unreadable'
+        ? { spendUnreadable: true as const }
+        : { spend }),
+    ...(value.spend_missing === true ? { spendMissing: true as const } : {}),
+    ...(value.built_in === true ? { builtIn: true as const } : {}),
     status,
     statusKnown: (KNOWN_TOOL_STATUSES as readonly string[]).includes(status),
     id: value.id,
@@ -176,11 +229,57 @@ export function principalRoleOf(value: unknown): RoleOption | undefined {
     : { id: value.id };
 }
 
-/** A connection as `[id, name]`. */
-export function connectionNameOf(value: unknown): readonly [string, string] | undefined {
+/** A connection as its id, its name and, where the service says it, the provider it belongs to (rev 23). */
+export function connectionNameOf(
+  value: unknown
+): { readonly id: string; readonly name: string; readonly providerRef?: string } | undefined {
   return isRecord(value) && isText(value.id) && typeof value.name === 'string'
-    ? [value.id, value.name]
+    ? {
+        id: value.id,
+        name: value.name,
+        ...(isText(value.provider_ref) ? { providerRef: value.provider_ref } : {}),
+      }
     : undefined;
+}
+
+const isAmount = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0;
+
+/** A `SpendingAmount` with no member this module does not know. */
+function moneyOf(value: unknown): { amount: number; currency: string } | undefined {
+  if (!isRecord(value) || Object.keys(value).some((k) => k !== 'amount' && k !== 'currency'))
+    return undefined;
+  const { amount, currency } = value;
+  return isAmount(amount) && amount > 0 && isText(currency) && /^[A-Z]{3}$/.test(currency)
+    ? { amount, currency }
+    : undefined;
+}
+
+/**
+ * `GET /v1/policies/{id}/spending`: what a limit has used in the current period, with the caller page's cursor. A
+ * total that is not the contract's shape is unreadable, never zero.
+ */
+export function spendingUsageOf(value: unknown): SpendingUsage | undefined {
+  const body = unwrap(value);
+  if (!isRecord(body) || !isRecord(body.period) || !isText(body.period.resets_at)) return undefined;
+  const limit = moneyOf(body.limit);
+  if (limit === undefined) return undefined;
+  const head = { resetsAt: body.period.resets_at, limit };
+  if (body.total === 'together')
+    return isAmount(body.spent)
+      ? { ...head, total: 'together', spent: body.spent, callers: [] }
+      : undefined;
+  if (body.total !== 'each' || !Array.isArray(body.callers)) return undefined;
+  const callers: SpendingUsage['callers'][number][] = [];
+  for (const row of body.callers as unknown[]) {
+    if (!isRecord(row) || !isAmount(row.spent)) return undefined;
+    const caller = subjectOf(row.caller);
+    if (caller?.id === undefined) return undefined;
+    callers.push({ caller, spent: row.spent });
+  }
+  const meta = isRecord(value) && isRecord(value.meta) ? value.meta : undefined;
+  const next = meta?.next;
+  return { ...head, total: 'each', callers, ...(isText(next) ? { next } : {}) };
 }
 
 const textsOf = (value: unknown): readonly string[] =>
@@ -240,7 +339,24 @@ export function policyCapabilitiesOf(value: unknown): PolicyCapabilityFacts | un
     tightestWins: features.has('policies.tightest_wins'),
     retire: features.has('policies.retire'),
     ...policyFormsOf(body.policy_forms),
+    ...(features.has('policies.call_limits')
+      ? { callLimits: true as const, ...callCeilingOf(body.limits) }
+      : {}),
+    ...(features.has('policies.spending_limits') ? { spendingLimits: true as const } : {}),
+    ...(features.has('policies.availability') ? { availability: true as const } : {}),
+    ...(features.has('tools.built_in') ? { builtInTools: true as const } : {}),
   };
+}
+
+/** `Capabilities.limits.call_ceiling`, when it is the contract's shape. */
+function callCeilingOf(limits: unknown): Pick<PolicyCapabilityFacts, 'callCeiling'> {
+  const ceiling = isRecord(limits) ? limits.call_ceiling : undefined;
+  return isRecord(ceiling) &&
+    isCount(ceiling.calls) &&
+    ceiling.calls > 0 &&
+    ceiling.per === 'minute'
+    ? { callCeiling: { calls: ceiling.calls, per: 'minute' } }
+    : {};
 }
 
 /** A `publishedAt` as a time: an instant when it parses, else the earliest, so a value this module cannot read loses. */
@@ -285,9 +401,127 @@ export function breakGlassOf(
     : { on: current.breakGlass, fromPolicy: true };
 }
 
-/** How a policy of another kind is shown: only a well-formed `duplicate_requests` configuration is summarized. */
+/** An `availability` configuration as it is shown, or `undefined` when any part of it is not the contract's shape. */
+function availabilityViewOf(
+  config: Readonly<Record<string, unknown>>
+): Extract<OtherPolicyView, { kind: 'availability' }> | undefined {
+  const texts = (value: unknown): value is string[] =>
+    Array.isArray(value) && value.length > 0 && value.every(isText);
+  const { actions, providers, only, except } = config;
+  if (!texts(actions) || (providers !== undefined && !texts(providers))) return undefined;
+  // The form ticks only these two, so another could be neither seen nor removed there, nor what goes with it known.
+  if (actions.some((action) => action !== 'connect' && action !== 'attach')) return undefined;
+  if ((only === undefined) === (except === undefined)) return undefined;
+  const listed = only ?? except;
+  if (!Array.isArray(listed) || listed.length === 0) return undefined;
+  const people: AvailabilityEntry[] = [];
+  for (const entry of listed as unknown[]) {
+    if (!isRecord(entry) || Object.keys(entry).length !== 1) return undefined;
+    if (isText(entry.role)) people.push({ role: entry.role });
+    else if (isText(entry.user)) people.push({ user: entry.user });
+    else return undefined;
+  }
+  // A member this version does not read may narrow what the rest says, so nothing of it is summarized.
+  if (Object.keys(config).some((k) => !['actions', 'providers', 'only', 'except'].includes(k)))
+    return undefined;
+  return {
+    kind: 'availability',
+    actions: [...actions],
+    ...(providers === undefined ? {} : { providers: [...providers] }),
+    list: only === undefined ? 'except' : 'only',
+    people,
+  };
+}
+
+/**
+ * A limit's `except`: empty when absent, `undefined` when it is not a list of subjects with an id and no member this
+ * module does not know (an edit would write the entry back without it).
+ */
+function exceptOf(except: unknown): PolicySubject[] | undefined {
+  if (except === undefined) return [];
+  if (!Array.isArray(except) || except.length === 0) return undefined;
+  const excepted: PolicySubject[] = [];
+  for (const entry of except as unknown[]) {
+    const subject = subjectOf(entry);
+    if (subject?.id === undefined) return undefined;
+    if (Object.keys(entry as object).some((k) => k !== 'type' && k !== 'id')) return undefined;
+    excepted.push(subject);
+  }
+  return excepted;
+}
+
+/** A `spending` configuration as it is shown, or `undefined` when any part of it is not the contract's shape. */
+function spendingViewOf(
+  config: Readonly<Record<string, unknown>>
+): Extract<OtherPolicyView, { kind: 'spending' }> | undefined {
+  const { per, total, over, time_zone: timeZone } = config;
+  const limit = moneyOf(config.limit);
+  if (limit === undefined) return undefined;
+  // An amount the form could not take back as typed (more decimals than its currency has, say) would be saved as
+  // another number.
+  if (!parseAmount(String(limit.amount), limit.currency).ok) return undefined;
+  if (per !== 'day' && per !== 'month') return undefined;
+  if (total !== 'each' && total !== 'together') return undefined;
+  if (over !== undefined && over !== 'deny' && over !== 'ask') return undefined;
+  if (timeZone !== undefined && !isText(timeZone)) return undefined;
+  const except = exceptOf(config.except);
+  if (except === undefined) return undefined;
+  // A member this version does not read may narrow what the rest says, so nothing of it is summarized.
+  const known = ['limit', 'per', 'total', 'over', 'time_zone', 'except'];
+  if (Object.keys(config).some((k) => !known.includes(k))) return undefined;
+  return {
+    kind: 'spending',
+    amount: limit.amount,
+    currency: limit.currency,
+    per,
+    total,
+    over: over ?? 'deny',
+    timeZone: timeZone ?? 'UTC',
+    except,
+  };
+}
+
+/** A `call_limit` configuration as it is shown, or `undefined` when any part of it is not the contract's shape. */
+function callLimitViewOf(
+  config: Readonly<Record<string, unknown>>
+): Extract<OtherPolicyView, { kind: 'call_limit' }> | undefined {
+  const { calls, per } = config;
+  if (!isCount(calls) || calls < 1) return undefined;
+  if (per !== 'minute' && per !== 'hour' && per !== 'day') return undefined;
+  const excepted = exceptOf(config.except);
+  if (excepted === undefined) return undefined;
+  // A member this version does not read may narrow what the rest says, so nothing of it is summarized.
+  if (Object.keys(config).some((k) => !['calls', 'per', 'except'].includes(k))) return undefined;
+  return { kind: 'call_limit', calls, per, except: excepted };
+}
+
+/** The only subjects an `availability` policy has (contract rev 23), and the only ones its form writes. */
+export const isOrganisationOnly = (subjects: readonly PolicySubject[]): boolean =>
+  subjects.length === 1 && subjects[0]?.type === 'organization' && subjects[0].id === undefined;
+
+/** How a policy the grid does not hold is shown: only a well-formed configuration of a known kind is summarized. */
 export function otherViewOf(policy: PolicyInfo): OtherPolicyView {
   const config = policy.config;
+  // Whose policy it is comes first: one that is not the organisation's says nothing of the organisation's settings.
+  if (!isOrganisationPolicy(policy))
+    return policy.authority === 'self' ? { kind: 'self_policy' } : { kind: 'opaque' };
+  // A subject or a target with a member the module does not know may narrow whom or what the policy covers.
+  if (policy.unknownScope !== undefined) return { kind: 'opaque' };
+  if (policy.kind === 'availability') {
+    const view = isOrganisationOnly(policy.subjects) ? availabilityViewOf(config) : undefined;
+    // Tools are what `attach` covers. A policy without it that names some says something a write would drop.
+    const stray = Array.isArray(policy.targets) && view?.actions.includes('attach') !== true;
+    return view === undefined || stray ? { kind: 'opaque' } : view;
+  }
+  // A limit whose tools the service did not say cannot be said to be on all of them.
+  if (policy.kind === 'call_limit')
+    return (
+      (policy.targets === undefined ? undefined : callLimitViewOf(config)) ?? { kind: 'opaque' }
+    );
+  if (policy.kind === 'spending')
+    return (
+      (policy.targets === undefined ? undefined : spendingViewOf(config)) ?? { kind: 'opaque' }
+    );
   if (policy.kind === 'approval_routing')
     return typeof config.org_admin_break_glass === 'boolean'
       ? { kind: 'approval_routing', breakGlass: config.org_admin_break_glass }
@@ -336,6 +570,9 @@ function consideredEntryOf(
     result: value.result,
     ...(subject === undefined ? {} : { subject }),
     ...(isText(value.source) ? { source: value.source } : {}),
+    ...(isText(value.authority) && value.authority !== 'organization'
+      ? { authority: value.authority }
+      : {}),
     ...(name === undefined ? {} : { name }),
     ...(typeof value.contributed === 'boolean' ? { contributed: value.contributed } : {}),
     ...(rule === undefined ? {} : { rule }),

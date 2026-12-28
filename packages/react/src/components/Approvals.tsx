@@ -2,6 +2,7 @@ import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { batchBlock, type BatchBlock } from '../approvals-batch.js';
+import { overLimitsOf } from '../approvals-over-limits.js';
 import type { ApprovalSummary, ApprovalsController } from '../approvals-types.js';
 import { RenderBoundary } from './boundary.js';
 import { CardList } from './card-list.js';
@@ -394,6 +395,9 @@ function ApprovalsBody({
           controller={controller}
           t={t}
           selected={stillChosen}
+          overLimit={controller.approvals.filter(
+            (a) => stillChosen.includes(a.id) && overLimitsOf(a) !== undefined
+          )}
           digests={new Map(controller.approvals.map((a) => [a.id, a.action_digest]))}
           onDone={(text) => {
             if (!mounted.current) return;

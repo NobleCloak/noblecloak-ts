@@ -51,9 +51,10 @@ const { message, degraded } = renderBlockKit(card, { sentMessageId });
 | `minimal`          | Title, headline, status and link only: the message was over the size cap, or `toApprovalCard` could not read the approval                                                              |
 | `actions_dropped`  | The read lists an action the model skipped as invalid (a bad, duplicate or wrongly derived id, no string `kind`, an unknown or reserved input, a malformed `max_length` or `required`) |
 | `actions_withheld` | The deployment lists `approvals.available_actions` and the pending read has none, so the card has no actions                                                                           |
+| `approve_withheld` | The message does not show the whole call of a policy-set proposal, or cannot say in full which spending limits the call is over, so it offers only a rejection                         |
 | `call_unreadable`  | The arguments are not an object, or could not be read                                                                                                                                  |
 | `call_too_large`   | The call is over the surface's budget and the message points to the full call in Approvals                                                                                             |
-| `call_shortened`   | The call is shown with a part cut, and the message says so                                                                                                                             |
+| `call_shortened`   | The call is shown with a part cut or a value that could not be printed, and the message says so                                                                                        |
 | `no_link`          | The Approvals URL is not an `http` or `https` link the platforms accept, so the message has no link                                                                                    |
 
 `sentMessageId` is the id (a UUID) of the row the caller keeps for the message it sends. Without it the
@@ -63,9 +64,10 @@ renderers draw no buttons that resolve and no inputs, only the link to Approvals
 
 - The fields `ApprovalRequest` shows: the tool, the side-effect level, the kind, the requester, the agent and its
   parent, the run, the scope, the policy, what the request waits on, the timing, the digest and the history.
-- **The call** only when the read carries it, `blockCallInChat` is `false` and the approval is `pending`.
-  Otherwise the card says why (`facts.call` is a link with `why` of `blocked`, `not_on_read`, `unreadable` for
-  arguments that are present and not an object, or `final`) and points to Approvals.
+- **The call** only when the read carries it, `blockCallInChat` is `false` and the model knows the approval's state.
+  Otherwise the card says why (`facts.call` is a link with `why` of `blocked`, `not_on_read` or `unreadable`, for
+  arguments that are present and not an object, or `final` on any card that is no longer pending) and points to
+  Approvals.
 - **Actions** only while the approval is `pending`. When the read has `available_actions` the card uses them,
   keeping their wording and inputs, and drops an action with a malformed input, an entry with no string `kind`, or an
   action on the id derived for the other resolution (`approve` for a rejection, `deny` for an approval)
@@ -74,10 +76,14 @@ renderers draw no buttons that resolve and no inputs, only the link to Approvals
   (`actions_withheld`): the absent member means this reader has none. Any other deployment gets approve and deny
   for each of `approved` and `rejected` that `capabilities.resolutions` lists. Only `CHAT_RESOLUTIONS`
   (`approved`, `rejected`) is ever offered, whatever else a read or the capabilities list.
-- **A request that is no longer pending** (a `FinalCard`) keeps its facts, status and history and drops only the
-  call, the inputs and the resolve buttons. A Block Kit card has no `actions` block and an Adaptive Card has no
-  `actions` member; the link to Approvals rides on the section that says the call is not shown. A state the
-  model does not know reads "Status unknown".
+- **A request that is no longer pending** (a `FinalCard`) keeps its facts, status and history and drops the inputs
+  and the resolve buttons. Where the read still carries the call (an approved request, and from contract rev 23 a
+  finished one whose service lists `approvals.arguments_kept`), the card shows it under "What this request showed of
+  the call:", with the lines about what was masked and withheld; that says what the request showed, not who read it.
+  `facts.call` then has `kind` `arguments` and `why` `final`. Arguments that are present and not an object give a link
+  with `unreadable: true`, the "could not be read" sentence and `call_unreadable`, as on a pending card. A Block Kit card has no `actions` block and an Adaptive
+  Card has no `actions` member; the link to Approvals rides on the first text about the call. A state the model does
+  not know reads "Status unknown" and shows no call.
 - **The note** of a final card is the reason of the deciding entry of the history, the latest entry whose
   resolution is the final resolution. No other entry lends its reason.
 
@@ -103,14 +109,45 @@ renderers draw no buttons that resolve and no inputs, only the link to Approvals
 ### Argument views and the unmatched requester (contract rev 22)
 
 The service applies a policy's view before it answers, and a card shows `arguments` as sent, filtering nothing. A
-pending card's `notes` lines, rendered on both surfaces below the call, say which fields were masked and withheld
+card's `notes` lines, rendered on both surfaces below the call, say which fields were masked and withheld
 (with the policy's descriptions; at most 10 named on a line, the rest counted), what happens to unnamed fields and
-whether the opener applied the view. They are absent when the card does not show the call. Two more lines do not
-depend on it: `requester_match: 'none'` warns the approver that the requester could not be matched to a member, and a
-proposal preview whose view has `shows_more` says that approvers of that tool will see more.
+whether the opener applied the view. They are absent when the card does not show the call. Other lines do not
+depend on it and are on a pending card only: `requester_match: 'none'` warns the approver that the requester could not be matched to a member, and a
+proposal preview whose view has `shows_more` says that approvers of that tool will see more, and for whose calls when the entry has a `subject` (a role or a service principal).
+
+A pending card of a policy-set proposal also has a line for each entry of its preview's `loosening` ("Approving loosens "ask first" to "allowed" on "ext:crm:refund" for service principal "svc_billing"") and `ineffective` ("No effect on "ext:crm:refund", as a tighter policy for everyone applies: …"), at most 10 of each, the rest counted. The subject is everyone, a role, a
+service principal (contract rev 23) or another by its type. When an entry or a list cannot be read, or the preview has
+no `loosening`, a line says that some of the changes could not be read. An id in a line is quoted and cut at 80 characters.
+
+**A message offers to approve a policy-set proposal only when it shows the whole call.** When the call is over the
+surface's budget (as five ordinary rows can be on Slack), a part of it is cut, the read hides a part or carries none, or
+`blockCallInChat` keeps it out, the message has no approve action. It says that the request can only be approved in
+Approvals, keeps the rejection and the link, and is degraded `approve_withheld`. (One over the platform's size cap is the
+`minimal` one, with the link alone.) A renderer of your own keeps to the card's `approveWith`. Showing the whole call
+is asked of policy-set proposals alone; a card of any other tool keeps its actions, unless it is over a spending limit
+it cannot say in full (below).
+
+Such a message has an outline of the proposal in place of the call, the card's `proposed` lines: the agent and the
+service principal it is bound to, each tool grant, each tool to register with its level, and each policy, "Proposed: "ask first" on "ext:crm:refund" for service principal "svc_billing"". At most 10 of each, the rest counted; the policies, like
+the `loosening` lines, have the loosest mode first. The outline is not all that approving would do: it leaves out a tool's
+description, schema and facts, for example. `blockCallInChat` keeps it out with the call.
+
+### Spending limits (contract rev 23)
+
+A pending card of an approval with `over_limits` has a line for each limit, among its `notes`: "Over the limit
+'Refund cap' by $120.00 ($5,000 a day, together)". Money is written with the decimals ISO 4217 gives the currency. It
+is there whether or not the call may be in chat. **The message offers to approve only when every line is whole:** where
+an entry is not the contract's shape, the read gives this reader no `over_by` (the line then names the limit alone), a
+line would be longer than a surface writes, or there are more than 10 limits, the card's `approveWith` is `never`,
+its `limitsUnsaid` is `true`, and the message says that the limits are why it can only be approved in Approvals.
+
+**Mind who sees the message.** `over_by` is what the read gave the reader the card was made for. With the limit and the
+call's amount it gives away what others have spent, which is why the contract keeps it to administrators and to readers
+who may resolve the approval. A message shows it to everyone who can see it, and `blockCallInChat` does not take it out:
+send a card with `over_limits` only where all of them are such readers.
 
 `CARD_MODEL_VERSION` is bumped on any change to what a card shows, so a caller can record which version it sent. It is
-5: the rev 22 notes add a field and strings to what a card shows (4 added the quorum notes of the requirements line,
+7: a pending card says which spending limits its call is over (6: a card that is no longer pending shows the call its read carries, and a proposal's card says what it loosens, what has no effect and, where the whole call is not shown, outlines what is proposed and offers no approve action; 5 added the rev 22 notes, 4 added the quorum notes of the requirements line,
 3 the requirements line).
 
 ## The click payload
@@ -134,6 +171,12 @@ no longer than 2000 characters. It takes the string a Slack button carries or th
   derived from the capabilities (`approve`, `deny`) that the fresh card lacks, because the deployment began to
   list its own actions after the message was sent, finds the one resolve action with that resolution. A listed action on a derived id with the other resolution
   (`deny` that approves) is never offered, so it cannot reverse such a click (`actions_dropped`).
+- A message sent earlier may still offer to approve a policy-set proposal that a new one would not. `clickIntent` gives
+  `undefined` for that click when the fresh card's `approveWith` is `never`. When it is `whole_call`, the fresh card
+  cannot tell what the clicked message showed: refuse the click yourself when the message you recorded was degraded
+  `approve_withheld` or has a `CARD_MODEL_VERSION` below 6.
+- Where the fresh card's read has `over_limits`, refuse a click that approves from a message with a
+  `CARD_MODEL_VERSION` below 7: it did not say which limits the call is over.
 - The digest is not a secret. What lets a click resolve is the platform's signature, a check of the clicker's
   identity at click time, and the approvals service's own eligibility decision.
 - Teams merges the values of the card's inputs into `data`, so a click arrives as `{...payload, reason}` and
@@ -144,7 +187,8 @@ no longer than 2000 characters. It takes the string a Slack button carries or th
 
 - Every server string is shown with invisible and bidirectional-control characters, line breaks and other control
   characters (C0, DEL, C1) and lone UTF-16 surrogates as `\uXXXX` escapes, so a server string cannot start a line
-  of its own and a strict JSON decoder accepts the payload.
+  of its own and a strict JSON decoder accepts the payload. Spaces other than the ordinary one (a no-break or an
+  ideographic space) are shown as they are.
 - **Slack:** untrusted text is in `plain_text` objects. The one `mrkdwn` object is the call's code block, with
   `verbatim` on. `&`, `<` and `>` are escaped in every string, `link_names` is never set, and a backtick inside
   the call is shown as the look-alike U+02CB so it cannot end the block.

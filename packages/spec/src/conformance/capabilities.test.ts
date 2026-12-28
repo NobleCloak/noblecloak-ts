@@ -49,7 +49,18 @@ describe('a deployment that does not advertise a feature (rev 10)', () => {
       'records.verify',
       'evidence.export',
     ];
-    const report = await runAgainstMock({ deployment: 'hosted', capabilities: { features } });
+    const report = await runAgainstMock({
+      deployment: 'hosted',
+      capabilities: { features },
+      // Its absence from the list is a promise too: a deployment that does not list it clears the arguments, and one
+      // that does not list call limits or spending limits refuses their kinds, nor built-in tools lists none (rev 23).
+      restrictions: {
+        argumentsKept: false,
+        callLimits: false,
+        spendingLimits: false,
+        builtInTools: false,
+      },
+    });
     expect(report.results.filter((r) => r.outcome === 'failed').map((r) => r.id)).toEqual([]);
     const byId = new Map(report.results.map((r) => [r.id, r]));
     for (const [id, feature] of [

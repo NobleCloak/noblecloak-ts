@@ -514,9 +514,11 @@ export const MATRIX: readonly Flip[] = [
     fails: ['approval-arguments-single-read-only'],
   },
   {
-    // The arguments survive a rejection, a withdrawal and a consumption.
+    // The arguments survive a rejection, a withdrawal and a consumption, on a deployment that does not keep what an
+    // approval showed (rev 23).
     flip: 'arguments_kept_when_final',
     deployment: 'hosted',
+    restrictions: { argumentsKept: false },
     fails: [
       'approval-arguments-cleared-at-every-final-state',
       'approval-arguments-cleared-on-expiry',
@@ -586,7 +588,7 @@ export const MATRIX: readonly Flip[] = [
     fails: [
       'approval-arguments-single-read-only',
       'approval-arguments-withheld-from-an-ineligible-user',
-      'approval-arguments-cleared-at-every-final-state',
+      'rev23-finished-approval-with-nothing-to-keep-says-final',
       'approval-arguments-not-sent-when-opened-with-a-digest',
     ],
   },
@@ -1218,7 +1220,10 @@ export const MATRIX: readonly Flip[] = [
     // Rev 14: a proposal that fails part-way keeps what the steps before the failure did.
     flip: 'proposal_effect_partial',
     deployment: 'hosted',
-    fails: ['proposal-refused-at-approval-applies-nothing'],
+    fails: [
+      'proposal-refused-at-approval-applies-nothing',
+      'rev23-service-row-refused-at-approval-applies-nothing',
+    ],
   },
   {
     // Rev 14: approving applies without running the checks of opening again.
@@ -1259,7 +1264,7 @@ export const MATRIX: readonly Flip[] = [
     // Rev 14: a proposed policy whose config carries a member beyond mode (or an origin) is accepted.
     flip: 'proposal_config_beyond_mode_accepted',
     deployment: 'hosted',
-    fails: ['proposal-refused-config-beyond-mode'],
+    fails: ['proposal-refused-config-beyond-mode', 'rev23-service-row-refused-shape'],
   },
   {
     // Rev 14: mode-only is enforced for the tightenings and not for the baseline.
@@ -1648,6 +1653,643 @@ export const MATRIX: readonly Flip[] = [
       'rev22-wildcard-ambiguous-fact-asks-under-exists',
       'rev22-value-of-another-type-is-not-absent',
     ],
+  },
+  {
+    // Rev 23: a finished approval keeps the arguments as they were sent, not as it showed them.
+    flip: 'kept_arguments_unviewed',
+    deployment: 'hosted',
+    fails: ['rev23-finished-approval-keeps-no-hidden-value'],
+  },
+  {
+    // Rev 23: the feature is listed and nothing is kept.
+    flip: 'kept_arguments_dropped',
+    deployment: 'hosted',
+    fails: [
+      'rev23-finished-approval-keeps-what-it-showed',
+      'rev23-finished-approval-keeps-no-hidden-value',
+      'rev23-expired-approval-keeps-what-it-showed',
+    ],
+  },
+  {
+    // Rev 23: turning the tool's setting off takes away what finished approvals kept.
+    flip: 'kept_arguments_follow_the_setting',
+    deployment: 'hosted',
+    fails: ['rev23-finished-approval-keeps-what-it-showed'],
+  },
+  {
+    // Rev 23: a user who could not read the arguments of an open approval reads what it kept.
+    flip: 'arguments_to_ineligible_reader',
+    deployment: 'edge',
+    fails: ['rev23-finished-approval-keeps-what-it-showed'],
+  },
+  {
+    // Rev 23: an approval whose arguments were too large to keep gives every reader their digest.
+    flip: 'too_large_to_keep_digest_real',
+    deployment: 'hosted',
+    restrictions: { approvalArgumentsMaxBytes: 512 },
+    fails: ['rev23-too-large-to-keep-gives-a-stand-in-digest'],
+  },
+  {
+    // Rev 23: an opener leaves an unconditional approver entry out by not listing it.
+    flip: 'opener_may_leave_out_an_approver',
+    deployment: 'hosted',
+    fails: ['rev23-opener-cannot-leave-out-an-approver'],
+  },
+  {
+    // Rev 23: an external person's own read says whether they are a member.
+    flip: 'requester_match_on_own_read',
+    deployment: 'hosted',
+    fails: ['rev23-external-person-is-marked-and-learns-nothing-of-a-match'],
+  },
+  {
+    // Rev 23: a member of the organisation is marked external.
+    flip: 'external_mark_on_members',
+    deployment: 'hosted',
+    fails: ['rev23-external-person-is-marked-and-learns-nothing-of-a-match'],
+  },
+  {
+    // Rev 23: an external person is shown the email of the member who answered their request.
+    flip: 'email_to_external_person',
+    deployment: 'hosted',
+    fails: ['rev23-external-person-is-marked-and-learns-nothing-of-a-match'],
+  },
+  {
+    // Rev 23: the member an external person is stated to be approves that person's request.
+    flip: 'stated_member_may_resolve',
+    deployment: 'hosted',
+    fails: ['rev23-stated-member-may-not-resolve'],
+  },
+  {
+    // Rev 23: that member approves it from the approver surface, as a creator may.
+    flip: 'stated_member_resolves_from_the_surface',
+    deployment: 'hosted',
+    fails: ['rev23-stated-member-may-not-resolve-from-the-approver-surface'],
+  },
+  {
+    // Rev 23: approvers are told that a person stated to be a member matches none.
+    flip: 'stated_member_not_matched',
+    deployment: 'hosted',
+    fails: ['rev23-stated-member-may-not-resolve'],
+  },
+  {
+    // Rev 23: the record of a consumed approval says that it was not used.
+    flip: 'unused_mark_on_a_used_approval',
+    deployment: 'hosted',
+    fails: ['rev23-unused-approval-marks-its-record'],
+  },
+  {
+    // Rev 23: a record tells a reader who does not see its approval how that approval ended.
+    flip: 'unused_mark_without_the_approval',
+    deployment: 'hosted',
+    fails: ['rev23-unused-mark-is-for-who-sees-the-approval'],
+  },
+  {
+    // Rev 23: an edge deployment that serves links shows a caller somebody else's.
+    flip: 'link_visible_to_other_user',
+    deployment: 'edge',
+    restrictions: { edgeUserLinks: true },
+    fails: ['rev23-edge-serves-its-callers-own-links'],
+  },
+  {
+    // Rev 23: a self policy counts as one that matched, so its always_allow takes the place of the default.
+    flip: 'self_policy_displaces_default',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-never-displaces-the-default'],
+  },
+  {
+    // Rev 23: a self policy that asks adds a requirement beside those of the organisation's policies.
+    flip: 'self_policy_adds_requirement',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-that-also-asks-adds-no-requirement'],
+  },
+  {
+    // Rev 23: an approval a self policy alone asks for shows a field the organisation's matching policy withholds.
+    flip: 'self_policy_drops_organisation_view',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-that-alone-asks-keeps-the-organisations-view'],
+  },
+  {
+    // Rev 23: an approval a self policy alone asks for lacks the tags of the organisation's matching policy.
+    flip: 'self_policy_drops_organisation_tags',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-that-alone-asks-keeps-the-organisations-tags'],
+  },
+  {
+    // Rev 23: a self policy holds everybody.
+    flip: 'self_policy_reaches_others',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-tightens-its-persons-calls-alone'],
+  },
+  {
+    // Rev 23: a user who is no administrator writes a policy for somebody else.
+    flip: 'self_policy_subject_unchecked',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-refusals'],
+  },
+  {
+    // Rev 23: a self policy may route approvals and change what they show.
+    flip: 'self_policy_members_unchecked',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-refusals'],
+  },
+  {
+    // Rev 23: a person replaces their self policy with one for the organisation, or one that names an approver.
+    flip: 'self_policy_limits_only_on_create',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-refusals'],
+  },
+  {
+    // Rev 23: a service principal writes a policy for itself.
+    flip: 'self_policy_by_service_accepted',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-refusals'],
+  },
+  {
+    // Rev 23: a person known only through their caller writes a policy for themselves.
+    flip: 'self_policy_by_external_person_accepted',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-is-written-by-no-external-person'],
+  },
+  {
+    // Rev 23: a self policy tells its person that a tool they cannot see exists.
+    flip: 'self_policy_reveals_hidden_tool',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-tells-nothing-of-a-hidden-tool'],
+  },
+  {
+    // Rev 23: the policies list holds self policies nobody asked for.
+    flip: 'self_policy_listed_unasked',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-is-seen-and-changed-by-whom'],
+  },
+  {
+    // Rev 23: a colleague reads a self policy.
+    flip: 'self_policy_visible_to_colleague',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-is-seen-and-changed-by-whom'],
+  },
+  {
+    // Rev 23: an administrator writes somebody's self policy.
+    flip: 'self_policy_written_by_administrator',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-is-seen-and-changed-by-whom'],
+  },
+  {
+    // Rev 23: a self policy meets a conflict in a policy of the organisation.
+    flip: 'self_policy_conflicts_with_organisation',
+    deployment: 'hosted',
+    fails: ['rev23-self-policy-is-seen-and-changed-by-whom'],
+  },
+  {
+    // Rev 23: a self policy, an availability policy or a call limit is exported as if it were an organisation's rule
+    // on calls.
+    flip: 'inexpressible_policy_exported',
+    deployment: 'hosted',
+    fails: [
+      'rev23-self-policy-is-seen-and-changed-by-whom',
+      'rev23-availability-is-written-both-ways',
+      'rev23-call-limit-is-not-exported',
+      'rev23-spending-limit-is-not-exported',
+    ],
+  },
+  {
+    // Rev 23: the feature is listed and the ceiling is not stated.
+    flip: 'call_ceiling_missing',
+    deployment: 'hosted',
+    fails: ['rev23-call-limits-are-written-published-read-and-retired'],
+  },
+  {
+    // Rev 23: a ceiling is stated where the feature is not listed.
+    flip: 'call_ceiling_unlisted',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-is-refused-without-the-feature'],
+    restrictions: { callLimits: false },
+  },
+  {
+    // Rev 23: a limit is taken where the feature is not listed.
+    flip: 'call_limit_taken_unlisted',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-is-refused-without-the-feature'],
+    restrictions: { callLimits: false },
+  },
+  {
+    // Rev 23: two limits on the same caller and tool conflict.
+    flip: 'call_limit_conflicts',
+    deployment: 'hosted',
+    fails: ['rev23-call-limits-never-conflict'],
+  },
+  {
+    // Rev 23: a limit takes a group as a subject.
+    flip: 'call_limit_group_subject_taken',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-subjects-are-checked'],
+  },
+  {
+    // Rev 23: a limit excepts a group.
+    flip: 'call_limit_group_exception_taken',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-subjects-are-checked'],
+  },
+  {
+    // Rev 23: a limit excepts the organisation.
+    flip: 'call_limit_organization_exception_taken',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-subjects-are-checked'],
+  },
+  {
+    // Rev 23: a limit does not except the role `everyone`.
+    flip: 'call_limit_everyone_exception_refused',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-subjects-are-checked'],
+  },
+  {
+    // Rev 23: a limit is taken whatever its configuration says.
+    flip: 'call_limit_config_unchecked',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-config-is-checked'],
+  },
+  {
+    // Rev 23: a limit is checked when it is created and not when it is replaced.
+    flip: 'call_limit_checked_only_on_create',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-is-checked-when-it-is-replaced'],
+  },
+  {
+    // Rev 23: a person writes a limit on themselves.
+    flip: 'self_policy_call_limit_taken',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-is-not-a-self-policy'],
+  },
+  {
+    // Rev 23: a policy-set proposal carries a limit.
+    flip: 'proposal_call_limit_taken',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-is-not-proposed'],
+  },
+  {
+    // Rev 23: a decision is refused for a limit.
+    flip: 'call_limit_holds_decisions',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-applies-to-no-decision'],
+  },
+  {
+    // Rev 23: only a decision of a batch is refused for a limit.
+    flip: 'call_limit_holds_batch_decisions',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-applies-to-no-decision'],
+  },
+  {
+    // Rev 23: only an AuthZEN evaluation is refused for a limit.
+    flip: 'call_limit_holds_authzen',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-applies-to-no-decision'],
+  },
+  {
+    // Rev 23: a simulation considers a limit.
+    flip: 'call_limit_listed_by_simulation',
+    deployment: 'hosted',
+    fails: ['rev23-call-limit-applies-to-no-decision'],
+  },
+  {
+    // Rev 23: a spending limit is taken where the feature is not listed.
+    flip: 'spending_taken_unlisted',
+    deployment: 'hosted',
+    fails: ['rev23-spending-is-refused-without-the-feature'],
+    restrictions: { spendingLimits: false },
+  },
+  {
+    // Rev 23: `spend` is taken where the feature is not listed.
+    flip: 'spend_taken_unlisted',
+    deployment: 'hosted',
+    fails: ['rev23-spending-is-refused-without-the-feature'],
+    restrictions: { spendingLimits: false },
+  },
+  {
+    // Rev 23: a spending limit is taken whatever its configuration says.
+    flip: 'spending_config_unchecked',
+    deployment: 'hosted',
+    fails: [
+      'rev23-spending-limit-config-is-checked',
+      'rev23-spending-limit-is-checked-when-it-is-replaced',
+    ],
+  },
+  {
+    // Rev 23: a limit is in a currency that does not exist.
+    flip: 'spending_currency_unknown_taken',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-config-is-checked'],
+  },
+  {
+    // Rev 23: a limit has more decimals than its currency.
+    flip: 'spending_decimals_unchecked',
+    deployment: 'hosted',
+    fails: [
+      'rev23-spending-limit-config-is-checked',
+      'rev23-spending-limit-is-checked-when-it-is-replaced',
+    ],
+  },
+  {
+    // Rev 23: a limit is in a time zone that does not exist.
+    flip: 'spending_time_zone_unchecked',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-config-is-checked'],
+  },
+  {
+    // Rev 23: a tool spends a currency that does not exist.
+    flip: 'spend_currency_unknown_taken',
+    deployment: 'hosted',
+    fails: ['rev23-tool-spend-is-written-read-and-removed'],
+  },
+  {
+    // Rev 23: a spending limit takes a group as a subject.
+    flip: 'spending_group_subject_taken',
+    deployment: 'hosted',
+    fails: [
+      'rev23-spending-limit-subjects-are-checked',
+      'rev23-spending-limit-is-checked-when-it-is-replaced',
+    ],
+  },
+  {
+    // Rev 23: a spending limit excepts a group.
+    flip: 'spending_group_exception_taken',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-subjects-are-checked'],
+  },
+  {
+    // Rev 23: a spending limit excepts the organisation.
+    flip: 'spending_organization_exception_taken',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-subjects-are-checked'],
+  },
+  {
+    // Rev 23: a spending limit is checked when it is created and not when it is replaced.
+    flip: 'spending_checked_only_on_create',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-is-checked-when-it-is-replaced'],
+  },
+  {
+    // Rev 23: a limit is published on a tool that does not say what it spends.
+    flip: 'spending_published_without_spend',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-is-published-only-on-tools-that-say-what-they-spend'],
+  },
+  {
+    // Rev 23: two spending limits on the same caller and tool conflict.
+    flip: 'spending_conflicts',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limits-never-conflict'],
+  },
+  {
+    // Rev 23: a person writes a spending limit on themselves.
+    flip: 'self_policy_spending_taken',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-is-not-a-self-policy'],
+  },
+  {
+    // Rev 23: a policy-set proposal carries a spending limit.
+    flip: 'proposal_spending_taken',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-is-not-proposed'],
+  },
+  {
+    // Rev 23: a tool of a policy-set proposal carries `spend`.
+    flip: 'proposal_spend_taken',
+    deployment: 'hosted',
+    fails: ['rev23-tool-spend-is-not-proposed'],
+  },
+  {
+    // Rev 23: a registration forgets `spend`, so no limit can name the tool.
+    flip: 'spend_not_kept',
+    deployment: 'hosted',
+    fails: [
+      'rev23-spending-limits-are-written-published-read-and-retired',
+      'rev23-spending-limits-never-conflict',
+      'rev23-spending-limit-is-checked-when-it-is-replaced',
+      'rev23-spending-limit-applies-to-no-decision',
+      'rev23-tool-spend-is-written-read-and-removed',
+    ],
+  },
+  {
+    // Rev 23: `spend: null` removes nothing.
+    flip: 'spend_removal_ignored',
+    deployment: 'hosted',
+    fails: ['rev23-tool-spend-is-written-read-and-removed'],
+  },
+  {
+    // Rev 23: a refresh takes `spend` off the tools it registers again.
+    flip: 'spend_dropped_by_refresh',
+    deployment: 'hosted',
+    fails: ['rev23-tool-spend-outlasts-a-refresh-and-a-new-registration'],
+  },
+  {
+    // Rev 23: deleting a connection takes `spend` off the tools it withdraws.
+    flip: 'spend_dropped_by_withdrawal',
+    deployment: 'hosted',
+    fails: ['rev23-tool-spend-outlasts-a-refresh-and-a-new-registration'],
+  },
+  {
+    // Rev 23: a tool that declares `spend` is marked as one that does not.
+    flip: 'spend_missing_with_spend',
+    deployment: 'hosted',
+    fails: ['rev23-tool-spend-is-written-read-and-removed'],
+  },
+  {
+    // Rev 23: somebody who is no administrator says how a tool spends.
+    flip: 'spend_written_by_anyone',
+    deployment: 'hosted',
+    fails: ['rev23-tool-spend-is-an-administrators-to-say'],
+  },
+  {
+    // Rev 23: a decision is refused for a spending limit.
+    flip: 'spending_holds_decisions',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-applies-to-no-decision'],
+  },
+  {
+    // Rev 23: a simulation considers a spending limit.
+    flip: 'spending_listed_by_simulation',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limit-applies-to-no-decision'],
+  },
+  {
+    // Rev 23: a draft and a policy of another kind are read as limits with nothing used.
+    flip: 'spending_read_of_any_policy',
+    deployment: 'hosted',
+    fails: [
+      'rev23-spending-limits-are-written-published-read-and-retired',
+      'rev23-spending-read-is-a-spending-limits',
+    ],
+  },
+  {
+    // Rev 23: anyone reads what a limit has used.
+    flip: 'spending_read_unguarded',
+    deployment: 'hosted',
+    fails: ['rev23-spending-read-is-an-administrators'],
+  },
+  {
+    // Rev 23: a `together` limit is read as an `each` one, and the other way round.
+    flip: 'spending_read_total_swapped',
+    deployment: 'hosted',
+    fails: ['rev23-spending-limits-are-written-published-read-and-retired'],
+  },
+  {
+    // Rev 23: a built-in tool is listed without being asked for.
+    flip: 'built_in_listed_unasked',
+    deployment: 'hosted',
+    fails: ['rev23-built-in-tools-are-listed-when-asked-for-and-read-only'],
+  },
+  {
+    // Rev 23: a built-in tool does not say it is one.
+    flip: 'built_in_unmarked',
+    deployment: 'hosted',
+    fails: ['rev23-built-in-tools-are-listed-when-asked-for-and-read-only'],
+  },
+  {
+    // Rev 23: a built-in tool is changed.
+    flip: 'built_in_change_taken',
+    deployment: 'hosted',
+    fails: ['rev23-built-in-tools-are-listed-when-asked-for-and-read-only'],
+  },
+  {
+    // Rev 23: how far over a limit a call is, is told to every reader.
+    flip: 'over_by_shown_to_all',
+    deployment: 'hosted',
+    fails: ['rev23-over-limit-approval-says-how-far-to-whoever-may-resolve-it'],
+  },
+  {
+    // Rev 23: a list does not name the limit an approval is over.
+    flip: 'over_limits_left_off_lists',
+    deployment: 'hosted',
+    fails: ['rev23-over-limit-approval-says-how-far-to-whoever-may-resolve-it'],
+  },
+  {
+    // Rev 23: how far over is told to an eligible approver whose token may not resolve.
+    flip: 'over_by_ignores_resolve_scope',
+    deployment: 'hosted',
+    fails: ['rev23-over-by-is-not-for-an-approver-whose-token-may-not-resolve'],
+  },
+  {
+    // Rev 23: one availability policy that permits a person outweighs one that leaves them out.
+    flip: 'availability_one_permit_suffices',
+    deployment: 'hosted',
+    fails: ['rev23-availability-every-policy-must-permit'],
+  },
+  {
+    // Rev 23: an administrator connects whatever the availability policies say.
+    flip: 'availability_spares_administrators',
+    deployment: 'hosted',
+    fails: ['rev23-availability-every-policy-must-permit'],
+  },
+  {
+    // Rev 23: an availability policy covers providers it does not name.
+    flip: 'availability_ignores_providers',
+    deployment: 'hosted',
+    fails: ['rev23-availability-every-policy-must-permit'],
+  },
+  {
+    // Rev 23: a link a person already has stops working when a policy leaves them out.
+    flip: 'availability_disables_links',
+    deployment: 'hosted',
+    fails: ['rev23-availability-every-policy-must-permit'],
+  },
+  {
+    // Rev 23: an availability policy takes any subject, and tools for connect.
+    flip: 'availability_write_unchecked',
+    deployment: 'hosted',
+    fails: ['rev23-availability-is-written-both-ways'],
+  },
+  {
+    // Rev 23: roles that cannot be read are taken as the ones a policy asks for.
+    flip: 'availability_allows_without_roles',
+    deployment: 'hosted',
+    fails: ['rev23-availability-without-roles-is-503'],
+  },
+  {
+    // Rev 23: an authorization under way completes for a person a policy has left out since.
+    flip: 'availability_unchecked_on_return',
+    deployment: 'hosted',
+    fails: ['rev23-availability-is-asked-again-when-an-authorization-returns'],
+  },
+  {
+    // Rev 23: registering a server again gives it another provider.
+    flip: 'provider_ref_changes_on_registration',
+    deployment: 'hosted',
+    fails: ['rev23-provider-ref-survives-a-new-registration'],
+  },
+  {
+    // Rev 23: a service row may have a subject of another type.
+    flip: 'proposal_service_subject_type_unchecked',
+    deployment: 'hosted',
+    fails: ['rev23-service-row-refused-shape'],
+  },
+  {
+    // Rev 23: a service row may name a service principal the organisation does not have.
+    flip: 'proposal_unknown_service_accepted',
+    deployment: 'hosted',
+    fails: ['rev23-service-row-refused-shape'],
+  },
+  {
+    // Rev 23: a service row may name a user, as only that the principal exists is checked.
+    flip: 'proposal_service_user_id_accepted',
+    deployment: 'hosted',
+    fails: ['rev23-service-row-refused-shape'],
+  },
+  {
+    // Rev 23: a service row is taken only for the principal in agent.principal_id, so never without an agent.
+    flip: 'proposal_service_only_the_agents_own',
+    deployment: 'hosted',
+    fails: [
+      'rev23-service-row-applied-without-an-agent',
+      'rev23-preview-names-a-loosening-service-row',
+    ],
+  },
+  {
+    // Rev 23: a service row needs the entitlement of a role row.
+    flip: 'proposal_service_needs_entitlement',
+    deployment: 'hosted',
+    fails: ['rev23-service-row-applied-without-an-agent'],
+  },
+  {
+    // Rev 23: the preview leaves out the service rows that loosen a tool for their service principal.
+    flip: 'preview_service_loosening_missing',
+    deployment: 'hosted',
+    fails: ['rev23-preview-names-a-loosening-service-row'],
+  },
+  {
+    // Rev 23: the preview leaves out the service rows a policy of everyone shadows.
+    flip: 'preview_service_ineffective_missing',
+    deployment: 'hosted',
+    fails: ['rev23-preview-names-a-shadowed-service-row'],
+  },
+  {
+    // Rev 23: the preview of a service row leaves out the binding the proposal makes.
+    flip: 'preview_service_ignores_binding',
+    deployment: 'hosted',
+    fails: ['rev23-preview-of-a-service-row-counts-the-binding'],
+  },
+  {
+    // Rev 23: the preview keeps the policies of the bound agent, though the proposal gives it another principal.
+    flip: 'preview_service_ignores_unbinding',
+    deployment: 'hosted',
+    fails: ['rev23-preview-of-a-service-row-counts-the-unbinding'],
+  },
+  {
+    // Rev 23: what the service principal gets today leaves out the policies of the agent it is bound to.
+    flip: 'preview_service_from_without_agent',
+    deployment: 'hosted',
+    fails: ['rev23-preview-of-a-service-row-counts-the-unbinding'],
+  },
+  {
+    // Rev 23: the preview's entry for the view of a service row does not say whose it is.
+    flip: 'preview_service_view_unnamed',
+    deployment: 'hosted',
+    fails: ['rev23-proposed-view-of-a-service-row-names-it'],
+  },
+  {
+    // Rev 23: the view of a service row is compared without the policies of the agent its principal is bound to.
+    flip: 'preview_service_view_ignores_binding',
+    deployment: 'hosted',
+    fails: ['rev23-proposed-view-of-a-service-row-counts-the-bound-agent'],
   },
 ];
 

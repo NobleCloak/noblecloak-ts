@@ -1026,6 +1026,21 @@ describe('runScenario', () => {
     expect(ran.failures.join()).toMatch(/no steps/);
   });
 
+  it('skips a `without_features` scenario where the deployment lists the feature, runs it elsewhere, and refuses an unknown name (rev 23)', async () => {
+    const scenario = { ...base, without_features: ['approvals.arguments_kept' as const] };
+    const listed = { ...deps, features: new Set(['approvals.arguments_kept']) };
+    expect(await runScenario(scenario, listed)).toMatchObject({
+      outcome: 'skipped',
+      skipKind: 'capability',
+      skipReason: 'the deployment advertises approvals.arguments_kept',
+    });
+    const ran = await runScenario(scenario, deps);
+    expect(ran.failures.join()).toMatch(/no steps/);
+    const typo = await runScenario({ ...base, without_features: ['nope' as never] }, deps);
+    expect(typo.outcome).toBe('failed');
+    expect(typo.failures.join()).toMatch(/without_features \["nope"\]/);
+  });
+
   it('runs a scenario whose family is advertised, and every scenario with no requires', async () => {
     const advertised = await runScenario({ ...base, requires: 'approvals' }, deps);
     expect(advertised.outcome).toBe('failed');

@@ -79,6 +79,14 @@ export function usePolicies(options: UsePoliciesOptions): PoliciesController {
     [store]
   );
   const create = useCallback<PoliciesStore['create']>((write) => store.create(write), [store]);
+  const update = useCallback<PoliciesStore['update']>(
+    (id, seen, write) => store.update(id, seen, write),
+    [store]
+  );
+  const spendingUsage = useCallback<PoliciesStore['spendingUsage']>(
+    (id, cursor) => store.spendingUsage(id, cursor),
+    [store]
+  );
   const publish = useCallback<PoliciesStore['publish']>(
     (id, shown) => store.publish(id, shown),
     [store]
@@ -112,6 +120,8 @@ export function usePolicies(options: UsePoliciesOptions): PoliciesController {
       refresh,
       setCell,
       create,
+      update,
+      spendingUsage,
       publish,
       retire,
       discardDraft,
@@ -128,6 +138,8 @@ export function usePolicies(options: UsePoliciesOptions): PoliciesController {
       refresh,
       setCell,
       create,
+      update,
+      spendingUsage,
       publish,
       retire,
       discardDraft,

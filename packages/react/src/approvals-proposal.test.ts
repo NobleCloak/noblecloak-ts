@@ -73,7 +73,7 @@ describe('readProposal', () => {
     expect(proposal.preview?.grants).toEqual(['ext:g:1']);
   });
 
-  it('groups rows by subject: everyone, then roles, then agents, each in first-seen order', () => {
+  it('groups rows by subject: everyone, then roles, then agents, then service principals, each in first-seen order', () => {
     const proposal = proposalOf(
       readProposal(
         PROPOSE_POLICY_SET_TOOL,
@@ -85,6 +85,7 @@ describe('readProposal', () => {
             entry('baseline', everyone, 'ext:a:one', 'ask'),
             entry('baseline', everyone, 'ext:a:two', 'always_allow'),
             entry('role', { type: 'user', id: 'user_1' }, 'ext:a:one', 'deny'),
+            entry('service', { type: 'service', id: 'agent_1' }, 'ext:a:one', 'deny'),
             entry('role', { type: 'organization' }, 'ext:a:one', 'deny'),
           ],
         },
@@ -97,6 +98,7 @@ describe('readProposal', () => {
       { kind: 'role', key: 'auditor' },
       { kind: 'organization' },
       { kind: 'agent', id: 'agent_1' },
+      { kind: 'service', id: 'agent_1' },
       { kind: 'other', type: 'user', id: 'user_1' },
     ]);
     expect(proposal.groups?.[0]?.rows.map((r) => r.toolRef)).toEqual(['ext:a:one', 'ext:a:two']);

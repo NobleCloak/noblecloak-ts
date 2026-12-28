@@ -4,11 +4,13 @@
  * the policies family the store is `unavailable` and calls no policy route; without `policies.author` it writes
  * nothing; without `policies.publish` it publishes nothing. Then it reads the `tool_invocation` policies, the tools,
  * the policies of every other kind, and (each only when advertised or asked for) the directory's roles, the
- * connections' names and the suggested policies. Every list is read page by page following `meta.next`.
+ * connections' names, the suggested policies and, for the limit screens, the tools the deployment provides. Every list
+ * is read page by page following `meta.next`.
  *
  * A pending draft of a published policy is visible only through its versions, so the store reads versions lazily: for
- * an editor, before a cell's write and before a publish. A write refused with 403 turns authoring off for the life of
- * the store. No React.
+ * an editor, before a cell's write and before a publish. A write refused with 403, or saved as the writer's own rule
+ * (rev 23), turns authoring off for the life of the store; a 403 `entitlement_required` for a `call_limit`, `spending`
+ * or `availability` policy does not. No React.
  */
 import type { components } from '@noblecloak/client';
 
@@ -23,11 +25,16 @@ import {
   isWriteForbidden,
   malformedBody,
   precondition,
+  writtenAsOwnRule,
 } from './permissions-errors.js';
 import { isSoleCell, subjectKey } from './permissions-matrix.js';
 import {
   connectionNameOf,
   currentRoutingPolicy,
+  isEditablePolicy,
+  isLimitKind,
+  isOrganisationPolicy,
+  isWrittenPolicy,
   otherViewOf,
   pageOf,
   policyCapabilitiesOf,
@@ -35,6 +42,7 @@ import {
   policyOf,
   principalRoleOf,
   simulationOf,
+  spendingUsageOf,
   toolOf,
 } from './permissions-parse.js';
 import type {
@@ -57,9 +65,11 @@ import type {
   PolicySubject,
   PolicyWorkingCopy,
   PolicyWriteResult,
+  ProviderOption,
   RoleOption,
   SimulationInput,
   SimulationOutcome,
+  SpendingUsageResult,
   SuggestedState,
   ToolInfo,
   UsePoliciesOptions,
@@ -118,6 +128,26 @@ const coversTool = (policy: PolicyInfo, toolRef: string): boolean =>
 const subjectOnWire = (s: PolicySubject): PolicySubject =>
   s.id === undefined ? { type: s.type } : { type: s.type, id: s.id };
 
+/** The refusal of a kind the service does not list, or `undefined`. */
+function kindRefusal(
+  facts: PolicyCapabilityFacts | undefined,
+  kind: string
+): PermissionsError | undefined {
+  const offered =
+    kind === 'call_limit'
+      ? facts?.callLimits
+      : kind === 'spending'
+        ? facts?.spendingLimits
+        : facts?.availability;
+  return offered === true ? undefined : precondition('kind_not_offered');
+}
+
+/** An `availability` policy whose actions lack `attach` names no tool (`AvailabilityConfig`). */
+const namesNoTool = (copy: PolicyWorkingCopy): boolean =>
+  copy.kind === 'availability' &&
+  Array.isArray(copy.config.actions) &&
+  !copy.config.actions.includes('attach');
+
 /** The body of a write. */
 function writeOf(copy: PolicyWorkingCopy, origin?: PolicyOrigin): PolicyWrite {
   const body = {
@@ -127,7 +157,9 @@ function writeOf(copy: PolicyWorkingCopy, origin?: PolicyOrigin): PolicyWrite {
     ...(copy.name === undefined || copy.name === '' ? {} : { name: copy.name }),
     ...(copy.description === undefined ? {} : { description: copy.description }),
     subjects: copy.subjects.map(subjectOnWire),
-    targets: { tools: copy.targets === 'all' ? 'all' : [...copy.targets] },
+    ...(namesNoTool(copy)
+      ? {}
+      : { targets: { tools: copy.targets === 'all' ? 'all' : [...copy.targets] } }),
     config: { ...copy.config },
   };
   // The service validates the body; the module's own types keep open values (a subject type, a kind) as strings.
@@ -162,7 +194,7 @@ function canonical(value: unknown): string {
  */
 export function sameDraft(found: PolicyInfo, shown: PolicyInfo): boolean {
   const content = (p: PolicyInfo): string =>
-    canonical([p.kind, p.name, p.description, p.subjects, p.targets, p.config]);
+    canonical([p.kind, p.name, p.description, p.subjects, p.targets, p.unknownScope, p.config]);
   return (
     found.version === shown.version &&
     found.updatedAt === shown.updatedAt &&
@@ -198,6 +230,8 @@ interface Data {
   readonly suggested: SuggestedState;
   readonly directoryRoles: readonly RoleOption[];
   readonly connectionNames: Readonly<Record<string, string>>;
+  readonly builtInTools?: readonly ToolInfo[];
+  readonly providers?: readonly ProviderOption[];
   readonly sideErrors: PoliciesSnapshot['sideErrors'];
 }
 
@@ -294,9 +328,14 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
     return { readOnly: false, canPublish: facts.publish, canRetire: facts.retire };
   }
 
+  /** Every draft the store knows of. `build` splits them into the Drafts tray's and those of the limit kinds. */
   function draftsOf(): DraftEntry[] {
     const entries: DraftEntry[] = [];
-    for (const p of data.policies)
+    // Those never published: the tool policies', and the limit kinds' from the list of every kind.
+    const limits = data.others.policies
+      .map((o) => o.policy)
+      .filter((p) => isLimitKind(p.kind) && isOrganisationPolicy(p));
+    for (const p of [...data.policies, ...limits])
       if (p.state === 'draft')
         entries.push({
           policyId: p.id,
@@ -331,9 +370,11 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
   let snapshot: PoliciesSnapshot = build();
 
   function build(): PoliciesSnapshot {
+    const drafts = draftsOf();
     return Object.freeze({
       ...data,
-      drafts: draftsOf(),
+      drafts: drafts.filter((d) => !isLimitKind(d.policy.kind)),
+      limitDrafts: drafts.filter((d) => isLimitKind(d.policy.kind)),
       authoring: authoringOf(),
       busy: new Set(busy.keys()),
     });
@@ -440,11 +481,16 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
       'the versions of a policy'
     );
 
-  /** Keeps what a versions read says about the pending draft of a published policy. */
+  /**
+   * Keeps what a versions read says about the pending draft of a published policy. The Drafts tray offers to publish
+   * what is kept here, so the draft of a policy the module does not write (see `isWrittenPolicy`) is not. A routing
+   * draft is: `setApprovalRouting` refuses to write over somebody else's, and the tray is where it is then settled.
+   */
   function notePending(id: string, versions: readonly PolicyInfo[]): void {
     const newest = versions[0];
     const anyPublished = versions.some((v) => v.state === 'published');
-    if (newest?.state === 'draft' && anyPublished) pending.set(id, newest);
+    if (newest?.state === 'draft' && anyPublished && isWrittenPolicy(newest))
+      pending.set(id, newest);
     else pending.delete(id);
   }
 
@@ -460,11 +506,16 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
   ): Promise<boolean> {
     listSeq += 1;
     const seq = listSeq;
-    const [toolInvocation, all] = await Promise.all([
+    const [calls, all] = await Promise.all([
       listPolicies(signal, { kind: 'tool_invocation' }),
       listPolicies(signal, {}),
     ]);
     if (mine !== generation || seq !== listSeq || disposed) return false;
+    // Rev 23: the list leaves a person's own rules out, and one that comes all the same is not the organisation's: on
+    // the grid it would govern a pair, or conflict with the policy that does. It is shown with the others, read-only.
+    const toolInvocation = calls.ok
+      ? { ok: true as const, value: calls.value.filter(isOrganisationPolicy) }
+      : calls;
     if (!toolInvocation.ok) {
       if ('error' in toolInvocation)
         commit(
@@ -492,11 +543,24 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
       if (own !== undefined && p.state === 'published' && p.version >= own.version)
         ownWrites.delete(p.id);
     }
+    // The same for the limit kinds, whose list is the one of every kind. The break-glass setting's policy is left be.
+    if (all.ok) {
+      const limits = all.value.filter((p) => isLimitKind(p.kind));
+      const nowListed = new Set(limits.map((p) => p.id));
+      for (const { policy } of data.others.policies)
+        if (isLimitKind(policy.kind) && !nowListed.has(policy.id)) pending.delete(policy.id);
+      for (const p of limits) {
+        written.delete(p.id);
+        const known = pending.get(p.id);
+        if (known !== undefined && p.state === 'published' && p.version >= known.version)
+          pending.delete(p.id);
+      }
+    }
     const others: OtherPoliciesState = all.ok
       ? {
           status: 'ready',
           policies: all.value
-            .filter((p) => p.kind !== 'tool_invocation')
+            .filter((p) => !isEditablePolicy(p))
             .map((policy) => ({ policy, view: otherViewOf(policy) })),
         }
       : 'error' in all
@@ -604,15 +668,45 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
     if (wantSuggested) commit({ suggested: { status: 'loading', policies: [] } });
     const suggested = wantSuggested ? listPolicies(signal, { source: 'suggested' }) : undefined;
 
-    const [r, c, s] = await Promise.all([roles, connections, suggested]);
+    // The tools the deployment provides are listed only on request, and only the limit screens offer them.
+    const builtIn =
+      facts.builtInTools === true &&
+      (facts.callLimits === true || facts.spendingLimits === true || facts.availability === true)
+        ? readAll(
+            signal,
+            (cursor) => (c) =>
+              c.GET('/v1/tools', {
+                params: {
+                  query: { include: 'built_in', limit: PAGE_LIMIT, ...cursorOf(cursor) },
+                },
+                parseAs: 'text',
+                signal,
+              }),
+            toolOf,
+            'a tool list'
+          )
+        : undefined;
+
+    const [r, c, s, b] = await Promise.all([roles, connections, suggested, builtIn]);
     if (mine !== generation || disposed) return;
     const patch: Patch<Data> = {};
     // A directory or a connection list that fails leaves the grid with the host's roles and the connection ids, and
     // says so in `sideErrors`.
-    const sideErrors: { roles?: PermissionsError; connections?: PermissionsError } = {};
+    const sideErrors: {
+      roles?: PermissionsError;
+      connections?: PermissionsError;
+      builtInTools?: PermissionsError;
+    } = {};
+    if (b?.ok === true) patch.builtInTools = b.value.filter((tool) => tool.builtIn === true);
+    else if (b !== undefined && 'error' in b) sideErrors.builtInTools = b.error;
+    if (c?.ok === true)
+      patch.providers = c.value.flatMap((row) =>
+        row.providerRef === undefined ? [] : [{ ref: row.providerRef, name: row.name }]
+      );
     if (r?.ok === true) patch.directoryRoles = r.value;
     else if (r !== undefined && 'error' in r) sideErrors.roles = r.error;
-    if (c?.ok === true) patch.connectionNames = Object.fromEntries(c.value);
+    if (c?.ok === true)
+      patch.connectionNames = Object.fromEntries(c.value.map((row) => [row.id, row.name]));
     else if (c !== undefined && 'error' in c) sideErrors.connections = c.error;
     patch.sideErrors = sideErrors;
     if (s !== undefined) {
@@ -638,9 +732,11 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
     return authoringOf().readOnly ? precondition('read_only') : undefined;
   }
 
-  /** A write's failure: a 403 turns authoring off for the life of the store. */
-  function writeFailed(error: PermissionsError): PermissionsError {
-    if (isWriteForbidden(error) && !forbidden) {
+  /** A write's failure: one that says the caller is no administrator turns authoring off for the life of the store. */
+  function writeFailed(error: PermissionsError, kind?: string): PermissionsError {
+    // A limit the plan lacks is refused for the organisation, not for the writer, who may still write what it has.
+    const plan = error.code === 'entitlement_required' && kind !== undefined && isLimitKind(kind);
+    if (isWriteForbidden(error) && !plan && !forbidden) {
       forbidden = true;
       commit();
     }
@@ -696,12 +792,19 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
     );
     if (!result.ok)
       return 'error' in result
-        ? { ok: false, error: writeFailed(result.error) }
+        ? { ok: false, error: writeFailed(result.error, copy.kind) }
         : { ok: false, error: precondition('not_loaded') };
     const draft = result.value;
+    // Rev 23: a write that names its writer alone, by someone who is no administrator, is kept as a rule for their own
+    // calls. This module neither asks for nor publishes one, so it is no success here; and it says what a 403 says, that
+    // the caller does not author the organisation's policies.
+    if (!isOrganisationPolicy(draft))
+      return { ok: false, error: writeFailed(writtenAsOwnRule(draft.id)) };
     if (draft.state === 'draft') {
       // A draft written after a publish is the policy's pending draft; otherwise the policy was never published.
-      const listed = data.policies.find((p) => p.id === draft.id);
+      const listed =
+        data.policies.find((p) => p.id === draft.id) ??
+        (isLimitKind(draft.kind) ? listedOther(draft.id) : undefined);
       if (listed?.state === 'published' || pending.has(draft.id)) pending.set(draft.id, draft);
       else written.set(draft.id, draft);
       ownWrites.set(draft.id, draft);
@@ -712,12 +815,58 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
     return { ok: true, policy: draft };
   }
 
+  /** The list row of a policy of another kind. */
+  const listedOther = (id: string): PolicyInfo | undefined =>
+    data.others.policies.find((o) => o.policy.id === id)?.policy;
+
   async function create(copy: PolicyWorkingCopy): Promise<PolicyWriteResult> {
-    const refused = writeRefusal();
+    const refused =
+      writeRefusal() ??
+      (copy.kind === 'tool_invocation'
+        ? undefined
+        : isLimitKind(copy.kind)
+          ? kindRefusal(data.facts, copy.kind)
+          : precondition('kind_not_editable'));
     if (refused !== undefined) return { ok: false, error: refused };
-    if (copy.kind !== 'tool_invocation')
-      return { ok: false, error: precondition('kind_not_editable') };
     return withBusy('new', () => sendWrite('POST', undefined, copy));
+  }
+
+  async function update(
+    id: string,
+    seen: PolicyInfo,
+    write: PolicyWorkingCopy
+  ): Promise<PolicyWriteResult> {
+    const refused =
+      writeRefusal() ??
+      (!isLimitKind(write.kind) || write.kind !== seen.kind
+        ? precondition('kind_not_editable')
+        : !isOrganisationPolicy(seen)
+          ? precondition('authority_not_editable')
+          : // What the module cannot read in full it never writes back: the member it does not know would be lost.
+            (kindRefusal(data.facts, write.kind) ??
+            (otherViewOf(seen).kind === 'opaque' ? precondition('config_not_known') : undefined)));
+    if (refused !== undefined) return { ok: false, error: refused };
+    const result = await writeNext(id, seen, () => write);
+    return result === 'changed' ? { ok: false, error: precondition('draft_changed') } : result;
+  }
+
+  async function spendingUsage(id: string, cursor?: string): Promise<SpendingUsageResult> {
+    if (data.facts?.spendingLimits !== true)
+      return { ok: false, error: precondition('kind_not_offered') };
+    const signal = life.signal;
+    const result = await request(
+      signal,
+      (c) =>
+        c.GET('/v1/policies/{id}/spending', {
+          params: { path: { id }, query: cursorOf(cursor) },
+          parseAs: 'text',
+          signal,
+        }),
+      spendingUsageOf,
+      'what a limit has used'
+    );
+    if (result.ok) return { ok: true, usage: result.value };
+    return { ok: false, error: 'error' in result ? result.error : precondition('not_loaded') };
   }
 
   /**
@@ -742,11 +891,18 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
       const newest = versions.value[0];
       if (newest === undefined)
         return { ok: false, error: malformedBody(200, 'the versions of a policy') };
+      if (!isOrganisationPolicy(newest))
+        return { ok: false, error: precondition('authority_not_editable') };
       if (!sameDraft(newest, seen)) {
         commit();
         return 'changed';
       }
-      const copy = workingOf(newest);
+      // A policy that only says who may connect names no tool, and its whole write replaces what was read.
+      const copy = workingOf(
+        newest.kind === 'availability' && newest.targets === undefined
+          ? { ...newest, targets: 'all' }
+          : newest
+      );
       if (copy === undefined) return { ok: false, error: precondition('targets_not_stated') };
       return sendWrite('PUT', id, change(copy), undefined, origin);
     });
@@ -899,6 +1055,8 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
     const refused = writeRefusal();
     if (refused !== undefined) return { ok: false, error: refused };
     if (!authoringOf().canPublish) return { ok: false, error: precondition('publish_not_offered') };
+    if (!isOrganisationPolicy(shown))
+      return { ok: false, error: precondition('authority_not_editable') };
     const busyNow = inFlight(id);
     if (busyNow !== undefined) return { ok: false, error: busyNow };
     return withBusy(id, async () => {
@@ -932,7 +1090,7 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
       );
       if (!result.ok)
         return 'error' in result
-          ? { ok: false, error: writeFailed(result.error) }
+          ? { ok: false, error: writeFailed(result.error, shown.kind) }
           : { ok: false, error: precondition('not_loaded') };
       pending.delete(id);
       written.delete(id);
@@ -965,13 +1123,18 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
       return;
     }
     // The published policy stays, without the draft its list row named.
+    const without = (p: PolicyInfo): PolicyInfo => {
+      if (p.id !== id || p.draftVersion === undefined) return p;
+      const rest: { -readonly [K in keyof PolicyInfo]?: PolicyInfo[K] } = { ...p };
+      Reflect.deleteProperty(rest, 'draftVersion');
+      return rest as PolicyInfo;
+    };
     commit({
-      policies: data.policies.map((p) => {
-        if (p.id !== id || p.draftVersion === undefined) return p;
-        const rest: { -readonly [K in keyof PolicyInfo]?: PolicyInfo[K] } = { ...p };
-        Reflect.deleteProperty(rest, 'draftVersion');
-        return rest as PolicyInfo;
-      }),
+      policies: data.policies.map(without),
+      others: {
+        ...data.others,
+        policies: data.others.policies.map((o) => ({ ...o, policy: without(o.policy) })),
+      },
     });
   }
 
@@ -1006,7 +1169,7 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
           forget(id, true);
           afterWrite();
         }
-        return { ok: false, error: writeFailed(result.error) };
+        return { ok: false, error: writeFailed(result.error, listedOther(id)?.kind) };
       }
       // Out of the lists from the answer on, its pending draft with it.
       forget(id, true);
@@ -1037,6 +1200,10 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
         commit();
         return { ok: false, error: precondition('no_pending_draft') };
       }
+      if (!isOrganisationPolicy(draft)) {
+        commit();
+        return { ok: false, error: precondition('authority_not_editable') };
+      }
       // Only the draft the caller showed is discarded: another version, or the same one rewritten, is refused.
       if (shown !== undefined && !sameDraft(draft, shown)) {
         commit();
@@ -1060,7 +1227,8 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
           forget(id, neverPublished);
           afterWrite();
         }
-        return { ok: false, error: writeFailed(result.error) };
+        // The draft says its kind, which the lists may not have shown yet.
+        return { ok: false, error: writeFailed(result.error, draft.kind) };
       }
       forget(id, neverPublished);
       reloadEditor(id);
@@ -1249,12 +1417,14 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
               ? precondition('targets_not_stated')
               : working.kind !== 'tool_invocation'
                 ? precondition('kind_not_editable')
-                : state.stale
-                  ? precondition('draft_changed')
-                  : checkRules(working.config, factCatalogOf(data.tools, working.targets)).problems
-                        .length > 0
-                    ? precondition('rules_invalid')
-                    : inFlight(id));
+                : state.current !== undefined && !isOrganisationPolicy(state.current)
+                  ? precondition('authority_not_editable')
+                  : state.stale
+                    ? precondition('draft_changed')
+                    : checkRules(working.config, factCatalogOf(data.tools, working.targets))
+                          .problems.length > 0
+                      ? precondition('rules_invalid')
+                      : inFlight(id));
         if (error !== undefined || working === undefined) {
           const e = error ?? precondition('not_loaded');
           set({ error: e });
@@ -1477,6 +1647,8 @@ export function createPoliciesStore(options: UsePoliciesOptions): PoliciesStore 
     refresh: () => (enabled && !disposed ? load() : Promise.resolve()),
     setCell,
     create,
+    update,
+    spendingUsage,
     publish,
     retire,
     discardDraft,

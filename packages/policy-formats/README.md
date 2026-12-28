@@ -48,7 +48,8 @@ const agt = exportAgt(policies, tools, { agtVersion: '5.0' }); // tools: the too
 Each export returns the file and its report. `lossy` lists what was exported but is not enforced as
 NobleCloak enforces it; `unsupported` lists what was not exported at all; `notes` holds file-wide
 statements. The text opens with a comment block that says the same, so the file itself records what it
-lost. A policy that is not a valid `tool_invocation` policy is not exported. A subject the format has no
+lost. A policy that is not a valid `tool_invocation` policy is not exported, and neither is one a person wrote for
+their own calls (`authority: self`, contract rev 23). A subject the format has no
 principal for (in AGT: `user`, `role`, `group`, `service`) is dropped and reported in `unsupported`, and
 the policy is exported for its other subjects. A narrower `permit` allows less; a narrower `forbid` still
 denies its other subjects, where leaving the policy out would deny none of them (a dropped subject is then
@@ -169,7 +170,11 @@ is unsupported: it is an organisation setting for who may satisfy approvals, not
 | `approvals_needed` (rev 19; a rule's rides in `rules`) | `@noblecloak_approvals_needed` annotation                                                     | lossy: unmappable, Cedar has no approval count                    |
 | `tags` (rev 21; a rule's rides in `rules`)             | `@noblecloak_tags` annotation                                                                 | lossy: kept in the annotation, a Cedar engine does not enforce it |
 | `approval_view` (rev 22)                               | `@noblecloak_approval_view` annotation                                                        | lossy: kept in the annotation, a Cedar engine does not apply it   |
-| `approval_routing`, `duplicate_requests`, `spending`   | none                                                                                          | unsupported                                                       |
+| `approval_routing`, `duplicate_requests`               | none                                                                                          | unsupported                                                       |
+| `spending` (rev 23)                                    | none                                                                                          | unsupported: how much may be spent, not what a call gets          |
+| `availability` (rev 23)                                | none                                                                                          | unsupported: who may connect or attach, not what a call gets      |
+| `call_limit` (rev 23)                                  | none                                                                                          | unsupported: how often a caller may call, not what a call gets    |
+| a policy with `authority: self` (rev 23)               | none                                                                                          | unsupported: it would become a policy of the organisation         |
 
 ### AGT
 
@@ -189,7 +194,11 @@ is unsupported: it is an organisation setting for who may satisfy approvals, not
 | `approvals_needed` (rev 19; a rule's rides in `rules`)     | `@noblecloak_approvals_needed` annotation                                                                             | lossy: unmappable, AGT has no approval count                               |
 | `tags` (rev 21; a rule's rides in `rules`)                 | `@noblecloak_tags` annotation                                                                                         | lossy: kept in the annotation, an AGT engine does not enforce it           |
 | `approval_view` (rev 22)                                   | `@noblecloak_approval_view` annotation                                                                                | lossy: kept in the annotation, an AGT engine does not apply it             |
-| `approval_routing`, `duplicate_requests`, `spending`       | none                                                                                                                  | unsupported                                                                |
+| `approval_routing`, `duplicate_requests`                   | none                                                                                                                  | unsupported                                                                |
+| `spending` (rev 23)                                        | none                                                                                                                  | unsupported: how much may be spent, not what a call gets                   |
+| `availability` (rev 23)                                    | none                                                                                                                  | unsupported: who may connect or attach, not what a call gets               |
+| `call_limit` (rev 23)                                      | none                                                                                                                  | unsupported: how often a caller may call, not what a call gets             |
+| a policy with `authority: self` (rev 23)                   | none                                                                                                                  | unsupported: it would become a policy of the organisation                  |
 
 On import, AGT `rego`, `custom` and `test` policies, intervention points other than `pre_tool_call`,
 `extends`, `annotators`, `policy_path`, conditions on `context`, and `@advice` `warn` or `transform` are

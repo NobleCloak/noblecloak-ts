@@ -18,6 +18,7 @@ import { clipText, formatAge } from './format.js';
 import type { Translate } from './labels.js';
 import { ProposalSection } from './proposal.js';
 import { RawApproval } from './raw-approval.js';
+import { OverLimits } from './over-limits.js';
 import { ViewNotes, hasArgumentsView } from './view-notes.js';
 import { escapeInvisible } from './format-json.js';
 import { principalName, requestTitle, requestVia } from './request-title.js';
@@ -254,6 +255,7 @@ export function ApprovalCard({
             expandLabel={deciding ? 'cardReadFullToApprove' : 'callShowAll'}
           />
           <ViewNotes approval={read.approval} t={t} />
+          <OverLimits approval={read.approval} t={t} />
           {showActions ? (
             <Actions
               controller={controller}

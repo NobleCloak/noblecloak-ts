@@ -1,0 +1,461 @@
+# Contract revision 23: who may connect or attach (policies.availability). Every scenario registers its own server and
+# names that server's provider in its policies, so it restricts nobody elsewhere, and retires them at its end. This
+# document has no operation that attaches a tool, so what is checked of `attach` is that a policy can say it.
+- id: rev23-availability-is-written-both-ways
+  title: That only Finance may connect, and that everyone but interns may attach, are each written and read back with targets, never conflict, and are not exported
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.availability, policies.publish, policies.retire, policies.import_export]
+  needs: [admin]
+  steps:
+    - name: only Finance may connect
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          config: { actions: [connect], providers: ['none-${uniq}'], only: [{ role: finance }] }
+      expect:
+        status: 201
+        body:
+          - { path: data.kind, equals: availability }
+          - { path: data.targets, equals: { tools: all } }
+      save: { connect_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${connect_id}/publish' }
+      expect: { status: 200 }
+    - name: everyone but interns may attach
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:none:${uniq}'] }
+          config: { actions: [attach], except: [{ role: intern }] }
+      expect: { status: 201 }
+      save: { attach_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${attach_id}/publish' }
+      expect:
+        status: 200
+        body:
+          - { path: data.targets, equals: { tools: ['ext:none:${uniq}'] } }
+          - {
+              path: data.config,
+              equals_canonical: { actions: [attach], except: [{ role: intern }] },
+            }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${attach_id}/export?format=agt' }
+      expect: { status: 400, problem: invalid_request }
+    - name: people are in the setting, so another subject is refused
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: role, id: finance }]
+          config: { actions: [connect], only: [{ role: finance }] }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'subjects[0].type' }]
+    - name: tools without attach
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:none:${uniq}'] }
+          config: { actions: [connect], only: [{ role: finance }] }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: targets.tools }]
+    - name: providers without connect
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          config: { actions: [attach], providers: ['none-${uniq}'], only: [{ role: finance }] }
+      expect: { status: 400, problem: invalid_request }
+    - name: both lists at once
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          config: { actions: [attach], only: [{ role: finance }], except: [{ role: intern }] }
+      expect: { status: 400, problem: invalid_request }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${connect_id}/retire' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${attach_id}/retire' }
+      expect: { status: 200 }
+- id: rev23-availability-every-policy-must-permit
+  title: A person any matching policy leaves out is refused a new connection, an administrator too, while a link they have goes on working and another provider is untouched
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, connections, approvals]
+  features: [policies.availability, policies.publish, policies.retire, connections.user_links]
+  serves_connection_owner_kind: org
+  serves_connection_transport: mcp
+  needs: [admin, creator_user, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'availability ${uniq}'
+          url: 'https://availability-${uniq}.example.com/mcp'
+          transport: mcp
+          owner_kind: org
+          auth: { kind: bearer }
+          credential_tier: per_user
+      expect: { status: 201, body: [{ path: data.provider_ref, exists: true }] }
+      save: { connection_id: data.id, provider: data.provider_ref }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'availability other ${uniq}'
+          url: 'https://availability-other-${uniq}.example.com/mcp'
+          transport: mcp
+          owner_kind: org
+          auth: { kind: bearer }
+          credential_tier: per_user
+      expect: { status: 201 }
+      save: { other_id: data.id }
+    - name: before any policy, anyone may
+      as: member
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'before-${uniq}' }
+      expect: { status: 200, body: [{ path: data.my_link.status, equals: linked }] }
+    - name: a tool to read the id of creator_user from an approval of
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23q:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23q:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approval_id: data.id }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect: { status: 200 }
+      save: { person: data.requester.id }
+    - name: only this person may connect
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          config: { actions: [connect], providers: ['${provider}'], only: [{ user: '${person}' }] }
+      expect: { status: 201 }
+      save: { only_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${only_id}/publish' }
+      expect: { status: 200 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'only-${uniq}' }
+      expect: { status: 200 }
+    - name: an administrator is not exempt
+      as: admin
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'admin-${uniq}' }
+      expect: { status: 403, problem: forbidden }
+    - name: nor told whether the server is registered
+      as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'again ${uniq}'
+          url: 'https://availability-${uniq}.example.com/mcp'
+          transport: mcp
+          owner_kind: org
+      expect: { status: 403, problem: forbidden, body: [{ path: connection_id, exists: false }] }
+    - name: another provider is not covered
+      as: member
+      request:
+        method: POST
+        path: /v1/connections/${other_id}/link
+        body: { consent: true, token: 'other-${uniq}' }
+      expect: { status: 200 }
+    - name: the link the member had goes on working, though a new one is refused
+      as: member
+      request: { method: GET, path: '/v1/connections/${connection_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.my_link.status, equals: linked }
+          - { path: data.my_link.consent, equals: given }
+    - as: member
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'after-${uniq}' }
+      expect: { status: 403, problem: forbidden }
+    - name: and is still theirs to remove
+      as: member
+      request: { method: DELETE, path: '/v1/connections/${connection_id}/link' }
+      expect: { status: 204 }
+    - name: a second policy that leaves the same person out
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          config:
+            { actions: [connect], providers: ['${provider}'], except: [{ user: '${person}' }] }
+      expect: { status: 201 }
+      save: { except_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${except_id}/publish' }
+      expect: { status: 200 }
+    - name: one permit is not enough
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'both-${uniq}' }
+      expect: { status: 403, problem: forbidden }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${only_id}/retire' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${except_id}/retire' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${connection_id}' }
+      expect: { status: 204 }
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${other_id}' }
+      expect: { status: 204 }
+- id: rev23-provider-ref-survives-a-new-registration
+  title: A server removed and registered again has the same provider_ref, so a policy that names its provider still covers it
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, connections]
+  features: [policies.availability]
+  serves_connection_owner_kind: org
+  serves_connection_transport: mcp
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'provider ${uniq}'
+          url: 'https://provider-${uniq}.example.com/mcp'
+          transport: mcp
+          owner_kind: org
+      expect: { status: 201 }
+      save: { first_id: data.id, provider: data.provider_ref }
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${first_id}' }
+      expect: { status: 204 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'provider again ${uniq}'
+          url: 'https://provider-${uniq}.example.com/mcp'
+          transport: mcp
+          owner_kind: org
+      expect: { status: 201, body: [{ path: data.provider_ref, equals: '${provider}' }] }
+      save: { second_id: data.id }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${second_id}' }
+      expect: { status: 204 }
+- id: rev23-availability-without-roles-is-503
+  title: Where a policy names a role and the deployment cannot read the caller's roles, connecting is a 503 to retry, never allowed
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, connections]
+  features: [policies.availability, policies.publish, policies.retire, connections.user_links]
+  serves_connection_owner_kind: org
+  serves_connection_transport: mcp
+  fixtures: [admin_role]
+  needs: [admin, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'roles ${uniq}'
+          url: 'https://roles-${uniq}.example.com/mcp'
+          transport: mcp
+          owner_kind: org
+          auth: { kind: bearer }
+          credential_tier: per_user
+      expect: { status: 201 }
+      save: { connection_id: data.id, provider: data.provider_ref }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          config:
+            { actions: [connect], providers: ['${provider}'], only: [{ role: '${admin_role}' }] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a role is enough to be let
+      as: admin
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'role-${uniq}' }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'member-${uniq}' }
+      expect: { status: 403, problem: forbidden }
+    - control: { role_lookup_down: true }
+    - as: member
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'down-${uniq}' }
+      expect:
+        status: 503
+        problem: service_unavailable
+        body: [{ path: reason, equals: role_lookup }]
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${connection_id}' }
+      expect: { status: 204 }
+- id: rev23-availability-is-asked-again-when-an-authorization-returns
+  title: A person left out while their authorization is under way is refused when it returns, and starts no other
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, connections]
+  features:
+    [
+      policies.availability,
+      policies.publish,
+      policies.retire,
+      connections.user_links,
+      connections.oauth,
+    ]
+  serves_connection_owner_kind: org
+  serves_connection_transport: mcp
+  fixtures: [oauth_return_to]
+  needs: [admin, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'return ${uniq}'
+          url: 'https://return-${uniq}.example.com/mcp'
+          transport: mcp
+          owner_kind: org
+          auth: { kind: oauth }
+          credential_tier: per_user
+      expect: { status: 201 }
+      save: { connection_id: data.id, provider: data.provider_ref }
+    - as: member
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true }
+      expect: { status: 200 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/authorize
+        body: { return_to: '${oauth_return_to}' }
+      expect: { status: 200 }
+      save: { authorization_url: data.authorization_url }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: availability
+          subjects: [{ type: organization }]
+          config:
+            { actions: [connect], providers: ['${provider}'], only: [{ role: 'nobody-${uniq}' }] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - control: { consent: { authorization_url: '${authorization_url}' } }
+      expect_body:
+        - { path: location, matches: 'nc_result=error' }
+        - { path: location, matches: 'nc_error=exchange_failed' }
+    - as: member
+      request: { method: GET, path: '/v1/connections/${connection_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.my_link.status, equals: pending_authorization }]
+    - as: member
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/authorize
+        body: { return_to: '${oauth_return_to}' }
+      expect: { status: 403, problem: forbidden }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${connection_id}' }
+      expect: { status: 204 }

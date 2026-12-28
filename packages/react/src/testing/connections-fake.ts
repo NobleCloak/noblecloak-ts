@@ -143,6 +143,11 @@ export function fakeConnectionsController(
           emptyUpstreamSuppressed: false,
         },
       }),
+    updateToolSpend: () =>
+      Promise.resolve({
+        ok: false,
+        error: { kind: 'precondition', code: 'read_only', title: 'fixture', local: true },
+      }),
     updateToolFacts: (toolId, facts) => {
       const found = Object.values(FAKE_TOOLS)
         .flat()

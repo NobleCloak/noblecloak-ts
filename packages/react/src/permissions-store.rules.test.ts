@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
+import { buildPermissionsMatrix } from './permissions-matrix.js';
 import type { PolicyRule } from './permissions-rules.js';
 import type { PoliciesStore, PolicyEditorStore } from './permissions-types.js';
 import {
@@ -482,12 +483,18 @@ describe('the organisation’s break-glass setting', () => {
       })
     ).json()) as { data: readonly Json[] };
     expect(versions.data[0]).toMatchObject({ state: 'draft', description: 'pending review' });
-    // The tests share one organisation: the other administrator withdraws their draft.
-    const withdrawn = await inProcessFetch(h.mock)(`${h.baseUrl}/v1/policies/${id}/draft`, {
-      method: 'DELETE',
-      headers: { authorization: `Bearer ${h.tokens.admin}` },
-    });
-    expect(withdrawn.ok).toBe(true);
+    // The refused draft is in the tray, the one place it can be published or discarded; then the setting is written.
+    const listed = live.store.getSnapshot().drafts.find((d) => d.policyId === id);
+    expect(listed).toMatchObject({ neverPublished: false, policy: { kind: 'approval_routing' } });
+    // It targets every tool, and is still no tool's policy: no cell of the grid shows it as pending.
+    const cells = buildPermissionsMatrix(live.store.getSnapshot()).groups.flatMap((g) =>
+      g.rows.flatMap((r) => r.cells)
+    );
+    expect(cells.some((c) => c.columnKey === 'organization')).toBe(true);
+    expect(cells.filter((c) => c.pending.some((p) => p.policyId === id))).toEqual([]);
+    expect(await live.store.discardDraft(id, listed?.policy)).toMatchObject({ ok: true });
+    expect(live.store.getSnapshot().drafts.filter((d) => d.policyId === id)).toEqual([]);
+    expect(await live.store.setApprovalRouting(true)).toMatchObject({ ok: true });
   });
 
   it('discards the draft it wrote when it cannot publish it, so none is left in the Drafts tray', async () => {

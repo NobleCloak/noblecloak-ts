@@ -270,6 +270,16 @@ export function fakePoliciesController(options: FakePoliciesOptions = {}): Polic
         ok: false,
         error: { kind: 'precondition', code: 'read_only', title: 'fixture', local: true },
       }),
+    update: () =>
+      Promise.resolve({
+        ok: false,
+        error: { kind: 'precondition', code: 'read_only', title: 'fixture', local: true },
+      }),
+    spendingUsage: () =>
+      Promise.resolve({
+        ok: false,
+        error: { kind: 'precondition', code: 'read_only', title: 'fixture', local: true },
+      }),
     publish: () =>
       Promise.resolve({
         ok: false,

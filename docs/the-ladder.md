@@ -66,6 +66,11 @@ never selects a policy. An agent's policies are held under the same composition 
 tighten what the organisation allows. (`Agent.principal_id`, `ActorHint`; the API description, "Agent identity" and
 "Reserved roles".)
 
+From revision 23, on a deployment that lists `policies.self_tightening`, a person who is not an administrator may write
+policies for their own calls. Such a policy (`authority: self`) is compared with what the call would have got without it,
+the default included, and applies only where it is tighter. So a person's own `always_allow` on a write tool nothing else
+covers leaves the call asking. (The API description, "Rules a person sets for themselves".)
+
 ## `on_deny`, expiry and approver groups
 
 Three settings apply only to the modes that wait for an approval, `ask` and `escalate`; with `always_allow`, `deny`

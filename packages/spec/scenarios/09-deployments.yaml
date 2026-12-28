@@ -166,8 +166,8 @@
           - { path: data.features, lacks: policies.author }
           - { path: data.features, lacks: policies.import_export }
           - { path: data.features, lacks: policies.retire }
+          # connections.user_links is not here: an edge deployment may list it since rev 23.
           - { path: data.features, lacks: connections.oauth }
-          - { path: data.features, lacks: connections.user_links }
           - { path: data.features, lacks: records.checkpoints }
           - { path: data.features, lacks: records.verify }
           - { path: data.features, lacks: evidence }

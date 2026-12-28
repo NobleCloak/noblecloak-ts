@@ -177,17 +177,34 @@ describe('model.arguments-or-link', () => {
   const call = (over: Partial<Approval>, blockCallInChat = false) =>
     toApprovalCard(full(over), OTHER_VIEWER, options({ blockCallInChat })).facts.call;
 
-  it('shows the arguments only when pending, present and not blocked', () => {
+  it('shows the arguments of a pending request only when present and not blocked', () => {
     expect(call({})).toEqual({ kind: 'arguments', arguments: { amount: 42, ticket: 'T-9' } });
   });
 
   it('gives a link with the matching reason for each failing condition', () => {
     expect(call({}, true)).toEqual({ kind: 'link', why: 'blocked' });
     expect(call({ arguments: undefined as never })).toEqual({ kind: 'link', why: 'not_on_read' });
+  });
+
+  it('shows what the read of a closed request carries, and a link when it carries none or it is blocked', () => {
     for (const state of ['approved', 'consumed', 'rejected', 'expired', 'withdrawn'] as const) {
-      expect(call({ state })).toEqual({ kind: 'link', why: 'final' });
-      expect(call({ state }, true)).toEqual({ kind: 'link', why: 'final' });
+      expect(call({ state })).toEqual({
+        kind: 'arguments',
+        why: 'final',
+        arguments: { amount: 42, ticket: 'T-9' },
+      });
+      const link = { kind: 'link', why: 'final' };
+      expect(call({ state }, true)).toEqual(link);
+      expect(call({ state, arguments: undefined as never })).toEqual(link);
+      expect(call({ state, arguments: [] as never })).toEqual({ ...link, unreadable: true });
+      expect(call({ state, arguments: [] as never }, true)).toEqual(link);
     }
+    // A state the model does not know says nothing of whether the call may still be shown.
+    for (const args of [{ amount: 42 }, 'a string'])
+      expect(call({ state: 'paused' as never, arguments: args as never })).toEqual({
+        kind: 'link',
+        why: 'final',
+      });
   });
 
   it('blocks the call unless the options say false', () => {
@@ -218,10 +235,10 @@ describe('model.final', () => {
   ];
 
   it.each(FINAL_CASES)(
-    'renders %s (%s) as a digest-only card for the viewer',
+    'renders %s (%s), read without arguments, as a digest-only card for the viewer',
     (state, resolution, note, viewer, line) => {
       const card = toApprovalCard(
-        full(priyaResolved(state, resolution, note)),
+        full({ ...priyaResolved(state, resolution, note), arguments: undefined as never }),
         { principalId: viewer },
         options()
       );

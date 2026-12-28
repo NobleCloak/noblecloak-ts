@@ -2,7 +2,8 @@ import { useEffect, useId, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 
 import { cellsGovernedBy, isSoleCell } from '../permissions-matrix.js';
-import { breakGlassOf } from '../permissions-parse.js';
+import { breakGlassOf, isOrganisationPolicy } from '../permissions-parse.js';
+import { Availability } from './Availability.js';
 import type {
   CellPolicy,
   DraftEntry,
@@ -21,6 +22,8 @@ import { useEffectivePolicies } from '../use-effective-policies.js';
 import { RenderBoundary } from './boundary.js';
 import { EffectiveBody } from './EffectiveAccess.js';
 import { escapeInvisible } from './format-json.js';
+import { availabilityText, callLimitText } from './limit-sentences.js';
+import { Limits, limitKinds } from './Limits.js';
 import { ModeLegendBody } from './ModeLegend.js';
 import { createPermissionsTranslate } from './permissions-labels.js';
 import type { PermissionsLabels, PermissionsTranslate } from './permissions-labels.js';
@@ -73,6 +76,11 @@ export interface PermissionsProps {
    * effective view, whose subjects are the table's roles and the organisation). Return `undefined` for none.
    */
   readonly subjectLabel?: SubjectLabel;
+  /**
+   * Opens a tool where the host edits it (its connection). The Limits section names the tools that can move money and
+   * do not say how much; with this each name is a button, and without it the section says where that is set.
+   */
+  readonly onOpenTool?: (tool: ToolInfo) => void;
 }
 
 /** What `renderSubjects` is given. */
@@ -86,7 +94,8 @@ export interface SubjectSlotContext {
 
 /**
  * The role × tool table of tool policies, and around it the policies it cannot place in a cell, the drafts, the
- * policies of other kinds and, when read, the suggested ones; an open policy shows its editor and a dry run.
+ * sections for limits and for who may connect or attach (each where the service lists its feature), the policies of
+ * other kinds and, when read, the suggested ones; an open policy shows its editor and a dry run.
  *
  * A cell shows the published policy that governs the pair, which the contract makes unique, with its mode, name,
  * version and author; or "No policy" and that the deployment's default applies. A cell never shows what a person
@@ -135,6 +144,7 @@ function PermissionsView({
   roundTrip,
   renderSubjects,
   subjectLabel,
+  onOpenTool,
 }: Omit<PermissionsProps, 'components'>) {
   const t = createPermissionsTranslate(labels);
   const subjectText = subjectTextWith(t, subjectLabel);
@@ -149,6 +159,8 @@ function PermissionsView({
   /** The authored policies, or what a holder of each role would get (sends nothing until shown). */
   const [view, setView] = useState<'authored' | 'effective'>('authored');
   const effective = useEffectivePolicies(controller);
+  /** Whether the module has been shown ready. */
+  const [wasReady, setWasReady] = useState(false);
   const rootClass = ['nc-root', 'nc-permissions', className].filter(Boolean).join(' ');
 
   const header = (
@@ -158,11 +170,42 @@ function PermissionsView({
     </header>
   );
 
+  // The limit and availability sections hold their forms' fields. Once the module has been ready, they stay mounted and
+  // hidden while the controller reads, or fails to, so that `refresh()` loses nothing typed. An open confirmation is
+  // closed then.
+  const sectioned = limitKinds(controller).length > 0 || controller.facts?.availability === true;
+  const sections = (hidden: boolean) =>
+    sectioned ? (
+      <div key="sections" className="nc-perm-sections" hidden={hidden}>
+        <RenderBoundary>
+          <Limits
+            controller={controller}
+            t={t}
+            subjectText={subjectText}
+            onOpenTool={onOpenTool}
+            onSignIn={onSignIn}
+            hidden={hidden}
+          />
+        </RenderBoundary>
+        <RenderBoundary>
+          <Availability
+            controller={controller}
+            t={t}
+            subjectText={subjectText}
+            onSignIn={onSignIn}
+            hidden={hidden}
+          />
+        </RenderBoundary>
+      </div>
+    ) : null;
+  const kept = wasReady ? sections(true) : null;
+
   if (controller.status === 'idle' || controller.status === 'loading')
     return (
       <section className={rootClass} aria-labelledby={headingId} aria-busy="true">
         {header}
         <p>{t('loading')}</p>
+        {kept}
       </section>
     );
   if (controller.status === 'unavailable')
@@ -184,9 +227,11 @@ function PermissionsView({
         <Button type="button" variant="secondary" onClick={() => void controller.refresh()}>
           {t('retry')}
         </Button>
+        {kept}
       </section>
     );
 
+  if (!wasReady) setWasReady(true);
   const matrix = controller.matrix;
   const highlighted = new Set(
     openId === undefined
@@ -349,6 +394,11 @@ function PermissionsView({
           {t('connectionsError')} {permissionsErrorText(controller.sideErrors.connections, t)}
         </p>
       )}
+      {controller.sideErrors.builtInTools === undefined ? null : (
+        <p className="nc-muted" role="status">
+          {t('builtInToolsError')} {permissionsErrorText(controller.sideErrors.builtInTools, t)}
+        </p>
+      )}
       {cellError === undefined ? null : (
         <PermissionsErrorAlert
           error={cellError.error}
@@ -417,7 +467,8 @@ function PermissionsView({
         }}
       />
       <ApprovalRouting controller={controller} t={t} onSignIn={onSignIn} />
-      <OtherPolicies controller={controller} t={t} />
+      {sections(false)}
+      <OtherPolicies controller={controller} t={t} subjectText={subjectText} />
       <Suggested controller={controller} t={t} subjectText={subjectText} />
       {openId === undefined ? null : (
         <div className="nc-perm-open">
@@ -1030,11 +1081,21 @@ function ApprovalRouting({
 function OtherPolicies({
   controller,
   t,
+  subjectText,
 }: {
   readonly controller: PoliciesController;
   readonly t: PermissionsTranslate;
+  readonly subjectText: (subject: PolicySubject) => string;
 }) {
   const others = controller.others;
+  // The organisation's policies of a kind that has a section of its own are listed there.
+  const sections: readonly string[] = [
+    ...limitKinds(controller),
+    ...(controller.facts?.availability === true ? ['availability'] : []),
+  ];
+  const rest = others.policies.filter(
+    ({ policy }) => !(sections.includes(policy.kind) && isOrganisationPolicy(policy))
+  );
   return (
     <section className="nc-perm-panel">
       <h3>{t('otherPoliciesHeading')}</h3>
@@ -1045,13 +1106,15 @@ function OtherPolicies({
         </p>
       ) : others.status !== 'ready' ? (
         <p aria-busy="true">{t('loading')}</p>
-      ) : others.policies.length === 0 ? (
+      ) : rest.length === 0 ? (
         <p className="nc-muted">{t('otherPoliciesEmpty')}</p>
       ) : (
         <ul className="nc-perm-list">
-          {others.policies.map(({ policy, view }) => (
+          {rest.map(({ policy, view }) => (
             <li key={policy.id}>
               <strong>{policyName(policy, t)}</strong> ·{' '}
+              {/* A row is a draft only when the policy was never published: what it says is not in force. */}
+              {policy.state === 'draft' ? `${t('otherPolicyDraft')} · ` : null}
               {view.kind === 'approval_routing' ? (
                 t(view.breakGlass ? 'routingSummaryOn' : 'routingSummaryOff')
               ) : view.kind === 'duplicate_requests' ? (
@@ -1066,13 +1129,23 @@ function OtherPolicies({
                     ? ''
                     : ` ${t('duplicateMaxReasks', { count: view.maxReasks })}`}
                 </>
+              ) : view.kind === 'availability' ? (
+                availabilityText(view, policy, t, subjectText)
+              ) : view.kind === 'call_limit' ? (
+                callLimitText(view, policy, t, subjectText)
               ) : (
                 <>
-                  {t('cannotEvaluate', { kind: escapeInvisible(policy.kind) })}
+                  {view.kind === 'self_policy'
+                    ? t('selfPolicy', { person: policy.subjects.map(subjectText).join(', ') })
+                    : t('cannotEvaluate', { kind: escapeInvisible(policy.kind) })}
                   <pre className="nc-perm-json">
                     {escapeInvisible(JSON.stringify(policy.config, null, 2))}
                   </pre>
                 </>
+              )}
+              {/* A tool the service says it cannot enforce the policy on: the line above must not read as held there. */}
+              {policy.unenforcedTargets.map(
+                (tool) => ` · ${t('unenforcedTarget', { tool: escapeInvisible(tool) })}`
               )}
             </li>
           ))}

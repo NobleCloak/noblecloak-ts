@@ -51,11 +51,15 @@ export type {
   SimulationInput,
   SimulationOutcome,
   SimulationResult,
+  ProviderOption,
+  SpendingUsage,
+  SpendingUsageResult,
   SuggestedState,
   ToolInfo,
   UnplacedPolicy,
   UsePoliciesOptions,
 } from './permissions-types.js';
+export type { ToolSpend } from './tool-spend.js';
 export type {
   ConditionOp,
   KnownPolicyMode,

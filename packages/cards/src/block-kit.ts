@@ -1,7 +1,7 @@
 import { OPEN_ACTION_ID, SLACK_LIMITS } from './limits.js';
 import type { ApprovalCard } from './model.js';
 import { payloadFor } from './payload.js';
-import { formatCall, renderText, utf8Length } from './sanitize.js';
+import { formatCall, renderText, slackChar, utf8Length } from './sanitize.js';
 import { CARD_TEXT } from './text.js';
 import type { CardDegradation } from './model.js';
 import {
@@ -10,6 +10,8 @@ import {
   distinctInputs,
   factRows,
   historyLines,
+  isFinal,
+  messageOf,
   requirementsLine,
   resolveActions,
   safeUrl,
@@ -34,13 +36,6 @@ export interface RenderOptions {
    * carries no reference to the sent message could not be handled.
    */
   readonly sentMessageId?: string;
-}
-
-const SLACK_ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
-
-/** `&`, `<` and `>` are Slack's control characters: every one of a server string is escaped, in every object. */
-function slackChar(char: string): string {
-  return SLACK_ESCAPES[char] ?? char;
 }
 
 /** In a code block a backtick would end it, so it is shown as the look-alike U+02CB. */
@@ -71,11 +66,6 @@ function openButton(url: string): Record<string, unknown> {
     action_id: OPEN_ACTION_ID,
     url,
   };
-}
-
-/** A card for a request that is closed: it has no inputs and no actions block, only a link on the call's section. */
-function isFinal(card: ApprovalCard): boolean {
-  return card.facts.call.kind === 'link' && card.facts.call.why === 'final';
 }
 
 /** `lines` joined by line breaks into as few texts of at most `max` characters as keep each line whole. */
@@ -142,7 +132,7 @@ export function renderBlockKit(
     built.message.blocks.length <= SLACK_LIMITS.maxBlocks &&
     utf8Length(JSON.stringify(built.message)) <= SLACK_LIMITS.messageBytes;
   const actions = actionDegradations(
-    card,
+    fits ? built.offered : card,
     options.sentMessageId,
     SLACK_LIMITS.maxActions,
     SLACK_LIMITS.inputs
@@ -185,6 +175,7 @@ function buildFull(
 ): {
   message: { text: string; blocks: readonly SlackBlock[] };
   degraded: readonly CardDegradation[];
+  offered: ApprovalCard;
 } {
   const url = safeUrl(card.links.open);
   const blocks: SlackBlock[] = [
@@ -206,13 +197,12 @@ function buildFull(
   const call = callBlocks(card, url);
   blocks.push(...call.blocks);
 
-  if (card.notes !== undefined) {
-    const notes = card.notes.map((line) =>
-      renderText(line, SLACK_LIMITS.historyLineChars, slackChar)
-    );
-    for (const text of packLines(notes, SLACK_LIMITS.sectionText)) {
-      blocks.push({ type: 'section', text: { type: 'plain_text', text, emoji: false } });
-    }
+  const shown = messageOf(card, call);
+  const notes = shown.lines.map((line) =>
+    renderText(line, SLACK_LIMITS.historyLineChars, slackChar)
+  );
+  for (const text of packLines(notes, SLACK_LIMITS.sectionText)) {
+    blocks.push({ type: 'section', text: { type: 'plain_text', text, emoji: false } });
   }
 
   // Each line is escaped on its own and the lines are joined after, so the only line breaks are these joins.
@@ -238,7 +228,7 @@ function buildFull(
 
   const payload =
     options.sentMessageId === undefined ? undefined : payloadFor(card, options.sentMessageId);
-  const actions = payload === undefined ? [] : resolveActions(card, SLACK_LIMITS.maxActions);
+  const actions = payload === undefined ? [] : resolveActions(shown.card, SLACK_LIMITS.maxActions);
   for (const row of distinctInputs(actions, SLACK_LIMITS.inputs)) {
     blocks.push({
       type: 'input',
@@ -268,31 +258,34 @@ function buildFull(
     SLACK_LIMITS.fallbackText,
     fallbackChar
   );
-  return { message: { text, blocks }, degraded: call.degraded };
+  return { message: { text, blocks }, degraded: shown.degraded, offered: shown.card };
 }
 
 function callBlocks(
   card: ApprovalCard,
   url: string | undefined
-): { blocks: SlackBlock[]; degraded: CardDegradation[] } {
+): { blocks: SlackBlock[]; shown: boolean; degraded: CardDegradation[] } {
   const call = card.facts.call;
+  const final = isFinal(card);
+  // A closed request has no actions block, so its link rides on the first section about the call as the accessory.
+  const lead = (sentence: string): SlackBlock =>
+    url !== undefined && final
+      ? { ...section(sentence), accessory: openButton(url) }
+      : section(sentence);
   if (call.kind === 'link') {
     const sentence =
-      url === undefined ? whyText(call.why) : `${whyText(call.why)} ${CARD_TEXT.viewFullCall}`;
-    const block = section(sentence);
-    // A closed request has no actions block, so its link rides on the section as the accessory.
-    return {
-      blocks: [
-        url !== undefined && isFinal(card) ? { ...block, accessory: openButton(url) } : block,
-      ],
-      degraded: [],
-    };
+      url === undefined ? whyText(call) : `${whyText(call)} ${CARD_TEXT.viewFullCall}`;
+    return { blocks: [lead(sentence)], shown: false, degraded: [] };
   }
   const printed = formatCall(call.arguments);
   // The printed call has structural line breaks; each line is escaped on its own, so a break inside a value
   // (which the printer has already written as an escape) cannot become one.
   if (printed.unreadable) {
-    return { blocks: [section(CARD_TEXT.callUnreadable)], degraded: ['call_unreadable'] };
+    return {
+      blocks: [lead(CARD_TEXT.callUnreadable)],
+      shown: false,
+      degraded: ['call_unreadable'],
+    };
   }
   const body = printed.tooLarge
     ? undefined
@@ -301,10 +294,15 @@ function callBlocks(
         .map((line) => renderText(line, Infinity, codeChar))
         .join('\n');
   if (body === undefined || body.length > SLACK_LIMITS.callChars) {
-    return { blocks: [section(CARD_TEXT.viewFullCall)], degraded: ['call_too_large'] };
+    return { blocks: [lead(CARD_TEXT.viewFullCall)], shown: false, degraded: ['call_too_large'] };
   }
   return {
-    blocks: [codeSection(body), ...(printed.shortened ? [shortenedNote()] : [])],
+    shown: true,
+    blocks: [
+      ...(final ? [lead(CARD_TEXT.callKept)] : []),
+      codeSection(body),
+      ...(printed.shortened ? [shortenedNote()] : []),
+    ],
     degraded: printed.shortened ? ['call_shortened'] : [],
   };
 }
