@@ -177,6 +177,38 @@ describe('buildPermissionsMatrix', () => {
     });
   });
 
+  it('leaves a draft of the break-glass setting off the grid: it is no tool policy, though it targets every tool', () => {
+    const setting = (id: string, extra: Record<string, unknown>): PolicyInfo =>
+      policy(id, {
+        kind: 'approval_routing',
+        state: 'draft',
+        published_at: null,
+        config: { org_admin_break_glass: false },
+        ...extra,
+      });
+    const everyTool = setting('pol_r1', {
+      subjects: [{ type: 'organization' }],
+      targets: { tools: 'all' },
+    });
+    // A subject with no column and a target with no row, which a tool policy's draft would be listed for.
+    const elsewhere = setting('pol_r2', {
+      subjects: [{ type: 'user', id: 'user_1' }],
+      targets: { tools: ['t:gone'] },
+    });
+    const m = buildPermissionsMatrix(
+      input({
+        drafts: [
+          { policyId: 'pol_r1', version: 3, neverPublished: false, policy: everyTool },
+          { policyId: 'pol_r2', version: 3, neverPublished: true, policy: elsewhere },
+        ],
+      })
+    );
+    expect(cell(m, 'organization', 't:a').pending).toEqual([]);
+    expect(cell(m, 'organization', 't:b').pending).toEqual([]);
+    expect(m.otherSubjects).toEqual([]);
+    expect(m.unplaced).toEqual([]);
+  });
+
   it('keeps an unknown mode flagged, never a decision', () => {
     const m = buildPermissionsMatrix(
       input({ policies: [policy('pol_x', { config: { mode: 'observe' } })] })

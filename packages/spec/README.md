@@ -79,7 +79,8 @@ nc-conform --base-url https://govern.example.com \
   [--dpop-bound-token ...] [--no-org-token ...] [--no-scope-token ...] [--other-service-token ...] \
   [--approver-surface-token ...] [--approver-token-without-resolve-scope ...] \
   [--service-owner-token ...] [--owned-service-token ...] [--revoked-owned-approval-id <id>] [--approver-owned-approval-id <id>] \
-  [--opener-token ...] \
+  [--built-in-tool-id <id>] [--over-limit-approval-id <id>] \
+  [--opener-token ...] [--external-approver-token ...] [--approver-from-surface-token ...] \
   [--reserved-tool-ref <ref>] [--system-tool-ref <ref>] [--tool-ref-in-use <ref>] [--on-deny-tool-ref <ref>] [--on-deny-silent-tool-ref <ref>] [--no-on-deny] \
   [--admin-role <key>] [--connection-server-url <url>] [--oauth-return-to <url>] \
   [--clock-control <url>] [--mock-control <url>] \
@@ -122,14 +123,23 @@ approver surface (the approvals module's own client). The two scenarios about th
 `GET /v1/capabilities` says `self_approval_from_approver_surface: true`; elsewhere they are capability skips,
 and with the capability but without the token they are `unconfigured` skips, as for `--member-token`.
 `--approver-token-without-resolve-scope` (rev 8) is the same user as `--approver-token`, with a token minted without the
-scope `GET /v1/capabilities` names in `user_resolve_scope`. The two scenarios about it
-(`user-token-without-resolve-scope-is-insufficient-scope` and `available-actions-hidden-without-resolve-scope`) run only where that member is advertised; elsewhere it is a
-capability skip, and with the member but without the token it is an `unconfigured` skip, as for `--member-token`.
+scope `GET /v1/capabilities` names in `user_resolve_scope`. The three scenarios about it
+(`user-token-without-resolve-scope-is-insufficient-scope`, `available-actions-hidden-without-resolve-scope` and
+`rev23-over-by-is-not-for-an-approver-whose-token-may-not-resolve`) run only where that member is advertised; elsewhere
+it is a capability skip, and with the member but without the token it is an `unconfigured` skip, as for
+`--member-token`. The third also needs `policies.spending_limits` and `--over-limit-approval-id`.
 `--opener-token` (rev 22) is a caller the deployment allows to send `opener`; the scenarios of
 `approvals.opener_view` need it, and without it they are `unconfigured` skips. One of them sends `opener` as
 `--member-token` and expects 403 `forbidden`, so that user must not be allowed to. The rev 22 scenarios use the
 features `approvals.argument_views`, `approvals.opener_view` and `tools.facts_wildcard`; a deployment that lists none
 of them skips them all.
+`--external-approver-token` (rev 23) is a caller that may send `opener` too, acting for a person the organisation does
+not know and stating that they are the user of `--approver-token`. `rev23-stated-member-may-not-resolve` needs it (that
+user may not answer the person's request), and `rev23-self-policy-is-written-by-no-external-person`. Without it they are
+`unconfigured` skips. `--approver-from-surface-token` (rev 23) is the user of `--approver-token` with a token issued to
+the approver surface; `rev23-stated-member-may-not-resolve-from-the-approver-surface` needs both, and shows that the
+surface makes no exception for that user. It runs only where `self_approval_from_approver_surface` is `true`, as for
+`--approver-surface-token`.
 
 `--member-token` is a user of the organisation that is neither the creator nor eligible to approve (on a
 deployment that restricts approving to some users, a user outside them): the scenarios that show such a user
@@ -149,7 +159,10 @@ with `created_by=owned&state=pending`, and is an `unconfigured` skip without it.
 is the id of a pending approval opened by a service principal that the `--approver-token` user created, of a tool that
 user could otherwise approve; `rev21-owner-cannot-approve-their-service-principals-approval` checks that the owner
 counts as the requester (its approve is 403 `not_eligible` and `waiting_on` does not name it), and is an
-`unconfigured` skip without it.
+`unconfigured` skip without it. `--built-in-tool-id` (rev 23) is the id of a tool the deployment provides itself, and
+`--over-limit-approval-id` (rev 23) the id of a pending approval that carries `over_limits`, opened by the
+`--creator-user-token` user, that the `--approver-token` user may resolve and the `--member-token` user may not. This
+document cannot make either, so each scenario that reads one is an `unconfigured` skip without it.
 `--entitled-token` is a user whose organisation holds the paid entitlements (`hosted-paid-routes` calls the paid routes with it).
 The rev 18 scenarios that open a `role` row as `entitled` and approve it as `admin` need it to be a user of the
 organisation of `--token` and `--admin-token`, an organisation that holds `policies.role_subjects`, and the rev 18 refusal
@@ -312,10 +325,13 @@ reader; a tool registered through the API names no policy and carries none.
 The mock's policies (rev 10) keep their versions: `POST /v1/policies` writes a draft (version 1), a `PUT` replaces a
 draft or, on a published policy, writes a draft of the next version, which the read leaves aside until it is published,
 and `GET /v1/policies/{id}/versions` lists every version, the draft included. Only a user holding the mock's own role `policy_admin`
-authors (the `admin` dev token does; who is an administrator is each deployment's own rule); anyone else is 403 `forbidden`, after the 404 for a policy the caller cannot see.
+authors the organisation's policies (the `admin` dev token does; who is an administrator is each deployment's own rule); anyone else is 403 `forbidden`, after the 404 for a policy the caller cannot see.
+The exception (rev 23) is a self policy: a user of the organisation who is not an administrator writes one for their
+own calls, and only that person replaces it, publishes it or discards its draft (an administrator is 403 `forbidden`).
 The mock refuses with 422 `unsupported_policy_form` (rev 13: with `member` naming the place; `detail` keeps its rev 12 prefix) a kind it does not implement, `not_granted`, and a
 `duplicate_requests` policy whose subject is not the organisation or whose targets are not every tool, and answers 409
-`policy_conflict` when a publish would govern a (tool, subject) pair another published tool policy governs. Simulate
+`policy_conflict` when a publish would govern a (tool, subject) pair another published tool policy governs (rev 23: of
+the organisation's policies among themselves, and of one person's self policies among themselves). Simulate
 lists in `considered` every policy in force (the simulated version standing in for its own) whose targets cover the
 tool and a subject of which matches the caller, composes them tightest-wins (rev 11: `deny` and `not_granted` over
 `ask` and `escalate` over `always_allow`, whoever the subject), marks each entry of the winning mode `contributed`,
@@ -377,7 +393,7 @@ The suite is data: YAML files in `scenarios/` (each file is a scenario or a list
 - `tags` say where it runs (`both`, `hosted`, `edge`) and what it is (`negative`, `floor`, `needs-mock-control`). A
   scenario with no `requires` (as above) is part of the floor and always runs; one that declares
   `requires: approvals`, say, runs only where the deployment advertises that family.
-- `requires`, `unless`, `features`, `limits`, `advertises`, `dpop` and similar members select scenarios by what
+- `requires`, `unless`, `features`, `without_features`, `limits`, `advertises`, `dpop` and similar members select scenarios by what
   `GET /v1/capabilities` advertises; a scenario whose condition is not met is a capability skip, which does not
   affect the exit code. `needs` and `fixtures` name tokens and fixtures the run must be given; without them the
   scenario is an unconfigured skip, which does.
@@ -700,11 +716,13 @@ and is never `everyone` in any form (a policy of `everyone` is a `baseline`), on
 role row whose mode is looser than a policy of `everyone` gives the same tool (published, or a baseline of the same set),
 because tightest-wins makes it change nothing while that policy stands, and `Approval.preview.loosening` gains an entry with
 `subject` for a role row that loosens what its role gets (where no published policy the role holds governs the tool, against
-the default), so an empty `loosening` still says that approving loosens nothing. A role row needs the entitlement
+the default), so an empty `loosening` says that no row of the proposal loosens what it is compared with. A changed binding can still
+loosen what a service principal gets for a tool; the list reports that only in the entry of a `service` row (rev 23) for the same
+service principal and tool. A role row needs the entitlement
 `policies.role_subjects`: without it the proposal is refused `proposal_refused` with the new code `not_entitled` (naming the
 first role row), at open and again at approval (`proposal_refused:not_entitled`). The entitlement keys are now documented as
-known values of `Capabilities.entitlements`. **`agent` is optional**: a proposal without it carries `baseline` and `role` rows
-(and `tools`) only, and its preview simulates as `{ type: role, id: everyone }`; a tightening or `tool_grants` without an agent is
+known values of `Capabilities.entitlements`. **`agent` is optional**: a proposal without it carries `baseline`, `role` and
+(rev 23) `service` rows (and `tools`) only, and its preview simulates as `{ type: role, id: everyone }`; a tightening or `tool_grants` without an agent is
 `shape`. **`tool_grants`** lists tools the organisation already owns, granted on approval to the service principal in
 `agent.principal_id` (required for them) in the same all-or-nothing step, after the binding and before the policies; a reference
 that is no tool the organisation owns (a tool a principal owns included), or a withdrawn one, is `target_unknown`, and one of the proposal's own `tools` or in the
@@ -777,9 +795,124 @@ write is accepted whatever the role holds, one holder's approve leaves it unmet,
 `quorum_same_approver_counts_twice`, `quorum_write_unchecked`) fail them. `@noblecloak/policy-formats` carries the count in an
 annotation and reports it lossy.
 
+## Finished approvals, self policies, availability and call limits (rev 23)
+
+A deployment that lists none of the six features of rev 23 (the two of
+[spending limits and built-in tools](#spending-limits-and-built-in-tools-rev-23) among them), and no `service` rows,
+passes the suite as a rev 22 one: their scenarios are capability skips, and `rev23-prior-deployment.test.ts` runs the
+whole corpus against the mock started so. One that lists the others and not `policies.call_limits`, or the others and
+neither `policies.spending_limits` nor `tools.built_in`, passes the rest of the rev 23 scenarios, which the same file
+shows.
+
+**What a finished approval keeps (`approvals.arguments_kept`).** In every final state the approval keeps what it showed,
+after its view, for whoever could read it while it was open; the original is deleted in the same step.
+`arguments_state` is then `shown`, and `final` says that nothing was kept. It is what the approval showed, never a
+statement that somebody saw it, and it is not promised: handle `final`. Without the feature the arguments are cleared.
+
+**Rules a person sets for themselves (`policies.self_tightening`).** A user who is no administrator writes a
+`tool_invocation` policy whose one subject is themselves, with a `mode` (`always_allow`, `ask`, `deny`) and `rules` alone.
+The server sets `authority: self`. The call is decided without it first, defaults included, and it applies only where it
+is tighter. Where it alone asks, the approval keeps the views and tags of the organisation's policies that matched.
+`GET /v1/policies` leaves such policies out unless `authority=self` asks for them.
+
+**Who may connect or attach (`policies.availability`).** A policy of kind `availability` has the organisation as its
+subject and the people in `config`:
+
+```json
+{
+  "kind": "availability",
+  "subjects": [{ "type": "organization" }],
+  "config": {
+    "actions": ["connect"],
+    "providers": ["<provider_ref>"],
+    "only": [{ "role": "finance" }]
+  }
+}
+```
+
+`except` in place of `only` lets everyone but those listed. Every policy that covers the action must permit the person,
+administrators included. A link that exists goes on working. Where a role cannot be read the answer is 503 with `reason`
+`role_lookup`. This document has no operation that attaches a tool, so no scenario checks that `attach` is enforced.
+
+**A policy for one service principal in a proposal (`service` rows).** A deployment that lists `service` in
+`Capabilities.proposals.row_kinds` takes a row of that kind in a `PolicySetProposal`: a `tool_invocation` policy with the
+one subject `{ type: service, id }`, one tool, and the `config` a `role` row may have. The id is any service principal of
+the organisation, and one that names none is `shape`. The row needs no `agent` and no entitlement. It may be looser or
+tighter than the others: `Approval.preview.loosening` lists it, with `subject`, where the service principal gets a looser
+mode once the proposal is applied (its binding and tightening counted), and `ineffective` where a policy of `everyone` is
+tighter. A policy of the bound agent that is tighter is not reported in `ineffective`. Under tightest-wins the row
+loosens no other policy. That the checks run again at approval for a service principal that has left has no scenario:
+`src/mock/rev23-service-rows.test.ts` shows it.
+
+**How often a caller may call (`policies.call_limits`).** A policy of kind `call_limit` has `{ calls, per, except? }` in
+`config`, where `per` is `minute`, `hour` or `day`:
+
+```json
+{
+  "kind": "call_limit",
+  "subjects": [{ "type": "organization" }],
+  "config": {
+    "calls": 500,
+    "per": "minute",
+    "except": [{ "type": "service", "id": "<principal_id>" }]
+  }
+}
+```
+
+Its subjects are the organisation, users, roles, agents and services; `targets` names all tools or some, and named tools
+share one count. Each caller has their own count, every limit that covers a call must have room, and limits never
+conflict. The built-in ceiling is in `Capabilities.limits.call_ceiling`, and a published limit on all tools by the minute
+replaces it for those it covers. A call over a limit is refused with `rate_limited`. No limit holds for a decision or an
+AuthZEN evaluation, a simulation or an edge proxy. The mock states a ceiling of 300 a minute and holds no call to a limit.
+No operation of this document carries a call, so no scenario checks that a limit is enforced.
+
+The mock serves all of it on `hosted` (`MockOptions.argumentsKept`, `selfTightening`, `availability` and `callLimits` set to
+`false` start it without one, `rev23Members: false` without the members no feature gates, `proposals` with the row kinds it
+lists) and the first on `edge`.
+`edgeUserLinks: true` makes an edge mock serve each user's own links. The `external_person` dev token is a person known
+only through their caller, and `external_approver` one whose caller states that they are the `approver` user;
+`approver_from_surface` is the `approver` user with a token of the approver surface. Two control steps are new: `role_lookup_down`, and `gateway_call`, a call that reaches the mock
+through a gateway, where arguments over the bound are dropped and not refused. The scenarios are files 42 to 46.
+
+## Spending limits and built-in tools (rev 23)
+
+**How much may be spent (`policies.spending_limits`).** A policy of kind `spending` has
+`{ limit: { amount, currency }, per, total, over?, time_zone?, except? }` in `config`: `amount` in whole units of the
+currency, `per` `day` or `month`, `total` `each` or `together`, and `over` `deny` (when absent) or `ask`:
+
+```json
+{
+  "kind": "spending",
+  "subjects": [{ "type": "role", "id": "support" }],
+  "targets": { "tools": ["<tool_ref>"] },
+  "config": {
+    "limit": { "amount": 5000, "currency": "USD" },
+    "per": "day",
+    "total": "together",
+    "over": "ask"
+  }
+}
+```
+
+A tool says how a call to it spends money in `spend`, which only an administrator writes:
+`{ amount: { path, unit }, currency: { path } | { fixed } }`, with `unit` `major` or `minor`. A tool keeps it through a
+refresh of its connection, a withdrawal and registering the server again. Publishing a limit that
+names a tool without `spend` is 422. An approval over a limit with `over: ask` carries `over_limits`, with `over_by` for
+an administrator or a reader who may resolve it. `GET /v1/policies/{id}/spending` reads what a limit has used. A limit
+holds for no decision or AuthZEN evaluation, simulation or edge proxy. No operation of this document carries a call, so
+no scenario checks that a limit is enforced or counted.
+
+**Built-in tools (`tools.built_in`).** `GET /v1/tools?include=built_in` adds the tools the deployment provides, each with
+`built_in: true`. They are read-only.
+
+The mock serves both (`MockOptions.spendingLimits` and `builtInTools` set to `false` start it without one). It seeds a
+built-in refund tool whose amount is in cents, a payment tool that carries `spend_missing`, two published limits with
+something spent against them and one pending approval that is over one. It holds no call to a limit and counts none. The
+scenarios are file 47.
+
 ## Versioning
 
-The document here is **contract revision 22**, not yet released; the last release is `contract-v1-rev21`, which the CHANGELOG head names. Rev 22 adds argument views (`ToolInvocationConfig.approval_view`, `Approval.arguments_view`, `SimulateResult.approver_arguments`, `ApprovalPreview.views`; feature `approvals.argument_views`), a view the opener applies (`opener` beside `action.arg_digest`; problem `policy_changed`; feature `approvals.opener_view`), `[*]` in `FactBinding.path` (feature `tools.facts_wildcard`), and the optional `Approval.requester_match` and `Approval.act_as_self`, which need no feature. The mock serves the three features (`MockOptions.argumentViews`, `openerView` and `factsWildcard` set to `false` start it without one) and neither of the two members; `41-rev22-argument-views.yaml` holds the scenarios. The mock's pattern check is a stand-in for RE2: it refuses lookarounds and backreferences, and also some patterns RE2 takes. Rev 21 adds approval tags (`Approval.tags`; `tags` on `POST /v1/approvals`, on a decision, on `ToolInvocationConfig` and on `PolicyRule`; the `tag` filter on the list and the stream; feature `approvals.tags`), `created_by=owned` with owner visibility (feature `approvals.created_by_owned`), and three optional members that need no feature: `PolicyRef.name` on an approval's `policy` and its `requirements[].policies[]` (`NamedPolicyRef`; records and the Resumption keep the bare `PolicyRef`), `NamedPrincipalRef.email` and `Approval.tool_display_name`. Rev 20 adds one optional member, `Problem.approval_id` (on a 409 `continuation_conflict` with a stored obligation, the open approval whose continuation differs, for a caller that may read it), the feature `continuations.conflict_approval_id`, and the rule that a batch whose elements offer different continuations for one identity is refused whole with 409 `continuation_conflict` and no `approval_id`. The mock advertises the feature where it serves approvals (`MockOptions.conflictApprovalId: false` starts it without), and `37-rev20-conflict-approval-id.yaml` has three scenarios gated on it; two breaks (`conflict_approval_id_omitted`, `batch_conflict_not_prescanned`) fail them. Rev 19 adds the
+The document here is **contract revision 23**, not yet released; the last release is revision 22, which the CHANGELOG head names. Rev 23 adds six features: `approvals.arguments_kept` (a finished approval keeps the arguments it showed), `policies.self_tightening` (a person writes policies that only tighten what their own calls get: `Policy.authority`, the `authority` filter of `GET /v1/policies`), `policies.availability` (the policy kind `availability`, `AvailabilityConfig`: who may connect or attach), `policies.call_limits` (the policy kind `call_limit`, `CallLimitConfig`, and `Capabilities.limits.call_ceiling`: how often a caller may call), `policies.spending_limits` (the policy kind `spending`, `SpendingConfig`, `Tool.spend` and `spend_missing`, `Approval.over_limits` and `GET /v1/policies/{id}/spending`: how much may be spent) and `tools.built_in` (`include=built_in` on `GET /v1/tools`). An edge deployment may list `connections.user_links`, which was hosted only. Four optional members need no feature: `external` on a principal reference, `Record.approval_unused`, `Policy.authority` and `Connection.provider_ref`. The closed `PolicySetEntry.role` enum gains `service`, which a deployment lists in `Capabilities.proposals.row_kinds`. See [Finished approvals, self policies, availability and call limits](#finished-approvals-self-policies-availability-and-call-limits-rev-23). Rev 22 adds argument views (`ToolInvocationConfig.approval_view`, `Approval.arguments_view`, `SimulateResult.approver_arguments`, `ApprovalPreview.views`; feature `approvals.argument_views`), a view the opener applies (`opener` beside `action.arg_digest`; problem `policy_changed`; feature `approvals.opener_view`), `[*]` in `FactBinding.path` (feature `tools.facts_wildcard`), and the optional `Approval.requester_match` and `Approval.act_as_self`, which need no feature. The mock serves the three features (`MockOptions.argumentViews`, `openerView` and `factsWildcard` set to `false` start it without one) and, since rev 23, `requester_match` for an external person; it never sets `act_as_self`. `41-rev22-argument-views.yaml` holds the scenarios. The mock's pattern check is a stand-in for RE2: it refuses lookarounds and backreferences, and also some patterns RE2 takes. Rev 21 adds approval tags (`Approval.tags`; `tags` on `POST /v1/approvals`, on a decision, on `ToolInvocationConfig` and on `PolicyRule`; the `tag` filter on the list and the stream; feature `approvals.tags`), `created_by=owned` with owner visibility (feature `approvals.created_by_owned`), and three optional members that need no feature: `PolicyRef.name` on an approval's `policy` and its `requirements[].policies[]` (`NamedPolicyRef`; records and the Resumption keep the bare `PolicyRef`), `NamedPrincipalRef.email` and `Approval.tool_display_name`. Rev 20 adds one optional member, `Problem.approval_id` (on a 409 `continuation_conflict` with a stored obligation, the open approval whose continuation differs, for a caller that may read it), the feature `continuations.conflict_approval_id`, and the rule that a batch whose elements offer different continuations for one identity is refused whole with 409 `continuation_conflict` and no `approval_id`. The mock advertises the feature where it serves approvals (`MockOptions.conflictApprovalId: false` starts it without), and `37-rev20-conflict-approval-id.yaml` has three scenarios gated on it; two breaks (`conflict_approval_id_omitted`, `batch_conflict_not_prescanned`) fail them. Rev 19 adds the
 optional members `ToolInvocationConfig.approvals_needed`, `PolicyRule.approvals_needed` and `ApprovalRequirement.eligible_count`,
 the feature `approvals.quorum`, and lifts "always 1" from `ApprovalRequirement.needed`: a reader that assumed 1 meets a
 larger count only from a deployment that lists the feature. Rev 18 adds a
@@ -791,6 +924,11 @@ widens what a request may send: a reader of a proposal's `arguments` may now fin
 agent. Rev 17 adds one value to the closed `Continuation.kind` enum (`claude_agent_sdk`) and one optional member, `Capabilities.continuation_kinds`. The widening keeps a rev 16 server's responses valid: the full `continuation` is read only by the creating principal, and every other reader sees `continuation_kind`, a free string. Rev 16 added optional members only (tool facts, policy rules, approvers and `exclude`, the `approval_routing` kind, `Approval.requirements`, and the features `tools.facts`, `policies.rules` and `approvals.requirements`), as rev 15 did (`Approval.available_actions` and the feature `approvals.available_actions`). Rev 14 made a narrowing, which still holds, and added optional members; its CHANGELOG entry names both. The narrowing: a tool registration or a policy target in the namespace `tool:noblecloak:` is refused (422 `reserved_tool_ref`, 422 `policy_immutable`). The behaviour rev 13 changed still holds: `actor.agent_id` does not select an agent's policies (the binding does), and so do the narrowings rev 12 made: `Webhook.secret` is removed, a registered origin must be exact, and origin writes and the webhook routes are administrator-only. The
 revision is the contract's. `info.version` in the document (1.0.0) is **not** the revision. A revision only adds optional members, or values to a closed enum, unless its CHANGELOG entry names a narrowing, as rev 6 does
 for the listing of a tool owned by a principal.
+
+An added read-only member still reaches a client that writes back what it read, since the write schemas are closed. From
+rev 23 such a client drops `authority` from a policy it read, beside `id`, `version`, `state` and the other read-only
+members, or its `PUT /v1/policies/{id}` is 400 `invalid_request`. A client that builds the write from the members of
+`PolicyWrite` needs no change.
 
 ## License
 

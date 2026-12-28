@@ -3,6 +3,7 @@ import type { Break } from './breaks.js';
 import type { Principal } from './auth.js';
 import type { Proposal } from './proposal.js';
 import type { ApproverRef, FactBindings, Segment } from './rules.js';
+import type { LimitSpending } from './spending.js';
 import type { ApprovalView, ArgumentsView } from './views.js';
 
 /** A JSON object whose members are checked where they are read. */
@@ -126,6 +127,20 @@ export interface Obligation {
    * cut down to what every join showed too.
    */
   openerView?: ArgumentsView;
+  /**
+   * Rev 23: what the approval showed when it reached a final state, after its view; `arguments` is cleared in the same
+   * step. Undefined while it is open, where it had nothing to show, and where `approvals.arguments_kept` is not served.
+   */
+  kept?: { readonly arguments: Obj; readonly arguments_view?: ArgumentsView };
+  /**
+   * Rev 23: the approval would have kept its arguments and they were over the bound, so it was opened without them
+   * (the control step `gateway_call`): its digest is a stand-in for every reader but its creator (and owner).
+   */
+  tooLargeToKeep?: true;
+  /** Rev 23: the `spending` limits with `over: ask` that were full when it was opened (`Approval.over_limits`). */
+  overLimits?: Obj[];
+  /** Rev 23: the creating principal is known only through its caller (`Principal.external`), as it was when it opened this. */
+  external?: { readonly member?: string };
 }
 
 /** A resolver's rejection of an identity (rev 10): the rejected approval and when it was resolved. */
@@ -191,6 +206,15 @@ export interface ToolRow {
   status?: 'active' | 'withdrawn';
   /** Mock-only (rev 11): the server identity a tool registered from a connection belongs to (see `serverKeyOf`). */
   server_key?: string;
+  /** Rev 23: how a call to the tool spends money (`Tool.spend`). */
+  spend?: Obj;
+  /**
+   * Mock-only (rev 23): the deployment knows the tool as one that can move money. While it declares no `spend`, a read
+   * of it carries `spend_missing`.
+   */
+  moves_money?: true;
+  /** Rev 23: a tool the deployment provides itself: read-only, and listed only with `include=built_in`. */
+  built_in?: true;
 }
 
 export interface RecordRow {
@@ -198,7 +222,7 @@ export interface RecordRow {
   org: string;
   ts: string;
   /** Id and kind only; the `names_leak_into_records` defect adds a name. */
-  actor: { id: string; kind: string; display_name?: string };
+  actor: { id: string; kind: string; external?: true; display_name?: string };
   tool_ref: string;
   /** Absent when no policy matched explicitly and the default applied. */
   policy?: { id: string; version: number } | null;
@@ -240,6 +264,8 @@ export interface PendingAuthorization {
   readonly org: string;
   /** The principal whose link it completes; undefined for an `org_shared` registration's credential. */
   readonly sub: string | undefined;
+  /** Rev 23: the principal that started it, whom the `availability` policies must still permit when it completes. */
+  readonly startedBy: string;
   readonly returnTo: string;
   readonly expiresAt: Date;
 }
@@ -261,6 +287,8 @@ export class MockState {
   readonly obligations = new Map<string, Obligation>();
   readonly open = new Map<string, string>();
   readonly tools = new Map<string, ToolRow>();
+  /** Rev 23: what the callers of a `spending` limit have used, by the policy's id. */
+  readonly spending = new Map<string, LimitSpending>();
   readonly records: RecordRow[] = [];
   readonly runs = new Map<string, RunRow>();
   readonly agents = new Map<string, Obj>();
@@ -276,6 +304,8 @@ export class MockState {
   readonly policies = new Map<string, Obj>();
   /** Every version of each policy, oldest first, the pending draft last (rev 10). */
   readonly policyVersions = new Map<string, PolicyVersion[]>();
+  /** Rev 23: the person each self policy holds (`authority: self`), by policy id; any other policy is the organisation's. */
+  readonly selfPolicies = new Map<string, string>();
   /** A resolver's rejections of each identity, oldest first (rev 10). */
   readonly rejections = new Map<string, Rejection[]>();
   /** When each identity's last approval was consumed: a consumed approval resets the rejection count (rev 10). */

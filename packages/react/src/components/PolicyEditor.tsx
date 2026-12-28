@@ -10,6 +10,7 @@ import type {
 } from '../permissions-types.js';
 import { POLICY_MODES, PROVISIONAL_MODES, takesConditions } from '../permissions-vocabulary.js';
 import { MAY_BE_REFUSED } from './ModeLegend.js';
+import { isOrganisationPolicy } from '../permissions-parse.js';
 import { readRules } from '../permissions-rules.js';
 import { usePolicyEditor } from '../use-policy-editor.js';
 import { escapeInvisible } from './format-json.js';
@@ -163,6 +164,9 @@ function EditorView({
 
   const working = editor.working;
   const readOnly = editor.authoring.readOnly || working === undefined;
+  // Not written here whoever reads it: a person's own rule (rev 23), and a kind this form has no fields for.
+  const ownRule = editor.current !== undefined && !isOrganisationPolicy(editor.current);
+  const otherKind = editor.current?.kind === 'tool_invocation' ? undefined : editor.current?.kind;
   const config = working?.config ?? {};
   const mode = typeof config.mode === 'string' ? config.mode : undefined;
   // A refusal is shown next to the member it names only when that member is on screen; otherwise at the top, so
@@ -279,7 +283,15 @@ function EditorView({
           </Badge>
         </p>
       )}
-      {editor.authoring.readOnly ? <p className="nc-muted">{t('readOnlyEditor')}</p> : null}
+      {ownRule ? (
+        <p className="nc-muted">{t('readOnlyAuthority')}</p>
+      ) : otherKind === undefined ? (
+        editor.authoring.readOnly ? (
+          <p className="nc-muted">{t('readOnlyEditor')}</p>
+        ) : null
+      ) : (
+        <p className="nc-muted">{t('readOnlyKind', { kind: escapeInvisible(otherKind) })}</p>
+      )}
       {editor.notes.includes('targets_not_stated') ? <p>{t('noteTargetsNotStated')}</p> : null}
       {editor.stale ? (
         <div role="alert" className="nc-perm-note">
@@ -457,22 +469,30 @@ function EditorView({
           {fieldError('targets')}
         </fieldset>
 
-        <Label htmlFor={ids.mode}>{rulesPresent ? t('fieldModeFallback') : t('fieldMode')}</Label>
-        <Select
-          id={ids.mode}
-          value={mode ?? ''}
-          disabled={readOnly}
-          onValueChange={(value) => {
-            setGroupsText(undefined);
-            editor.setMode(value);
-          }}
-          options={[
-            ...(mode === undefined || (POLICY_MODES as readonly string[]).includes(mode)
-              ? []
-              : [{ value: mode, label: modeName(mode, t) }]),
-            ...POLICY_MODES.map((m) => ({ value: m, label: modeOptionLabel(m, t) })),
-          ]}
-        />
+        {otherKind === undefined ? (
+          <>
+            <Label htmlFor={ids.mode}>
+              {rulesPresent ? t('fieldModeFallback') : t('fieldMode')}
+            </Label>
+            <Select
+              id={ids.mode}
+              value={mode ?? ''}
+              disabled={readOnly}
+              onValueChange={(value) => {
+                setGroupsText(undefined);
+                editor.setMode(value);
+              }}
+              options={[
+                ...(mode === undefined || (POLICY_MODES as readonly string[]).includes(mode)
+                  ? []
+                  : [{ value: mode, label: modeName(mode, t) }]),
+                ...POLICY_MODES.map((m) => ({ value: m, label: modeOptionLabel(m, t) })),
+              ]}
+            />
+          </>
+        ) : (
+          <pre className="nc-perm-json">{escapeInvisible(JSON.stringify(config, null, 2))}</pre>
+        )}
         {mode === undefined ? null : <ModeHint mode={mode} t={t} />}
         {fieldError('mode')}
         {editor.notes.includes('conditions_cleared') ? (
@@ -539,7 +559,7 @@ function EditorView({
           </fieldset>
         ) : null}
 
-        {working === undefined || !anySection ? null : (
+        {working === undefined || !anySection || otherKind !== undefined ? null : (
           <RulesSections
             controller={controller}
             editor={editor}

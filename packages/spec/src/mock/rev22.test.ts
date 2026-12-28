@@ -152,14 +152,15 @@ describe('a call with an opener', () => {
     expect((await m.decide(ref, m.statement({}))).data.decision).toBe('deny');
   });
 
-  it('asks for the approver entries the opener says are in force, and refuses an index past the list', async () => {
+  it('asks for the conditional entries the opener lists and every unconditional one, and refuses an index past the list', async () => {
     const m = await make();
-    const ref = await m.tool();
+    const ref = await m.tool({ facts: { n: { path: '.n', type: 'number' } } });
+    const when = [{ fact: 'n', op: 'gt', value: 1 }];
     const policy = await m.publish(ref, {
       mode: 'ask',
-      approvers: [{ role: 'a' }, { role: 'b' }, { role: 'c' }],
+      approvers: [{ role: 'a' }, { role: 'b', when }, { role: 'c', when }],
     });
-    const named = await m.decide(ref, m.statement({}, [{ policy, approvers: [0, 2] }]));
+    const named = await m.decide(ref, m.statement({}, [{ policy, approvers: [2] }]));
     expect((await m.read(named)).requirements).toMatchObject([
       { approvers: [{ role: 'a' }, { role: 'c' }] },
     ]);
@@ -189,7 +190,7 @@ describe('a call with an opener', () => {
     const a = { role: 'a' };
     expect(await asked('1', { stopped_at: 0 })).toMatchObject([{ approvers: [a], needed: 2 }]);
     expect(await asked('2', { stopped_at: 0, approvers: [1] })).toMatchObject([
-      { approvers: [{ role: 'b' }], needed: 2 },
+      { approvers: [a, { role: 'b' }], needed: 2 },
     ]);
     expect(await asked('3', { stopped_at: 1 })).toMatchObject([{ approvers: [], needed: 1 }]);
     // No list applies there, so no index of it does, the policy's own included.

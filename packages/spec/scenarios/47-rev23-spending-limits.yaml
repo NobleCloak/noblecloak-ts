@@ -1,0 +1,1292 @@
+# Contract revision 23: how much may be spent (policies.spending_limits), how a tool says what it spends, and the tools a
+# deployment provides (tools.built_in). A published limit holds whoever it covers on a real deployment, so every limit a
+# scenario publishes names a tool no other run uses, and the retires are in `cleanup`. No limit on all tools is
+# published. No operation of this document carries a call, so no scenario checks that a call over a limit is refused or
+# counted: what is checked is what can be written and read, and that a decision and a simulation apply none.
+# Neither an approval over a limit nor a built-in tool can be made over this document, so the scenarios that read them
+# need fixtures.
+# An id made up for a user, a service or a group is a uuid: a deployment may refuse one that is not with 400.
+- id: rev23-spending-limits-are-written-published-read-and-retired
+  title: A limit on named tools for a role and one for the organisation are written with every member, published, read with what they have used, and retired
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - name: a tool that says what it spends
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spw:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+          spend: { amount: { path: .amount, unit: minor }, currency: { path: .currency } }
+      expect: { status: 201 }
+    - name: together, by the day, asking when over, in a zone, but for one user
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: role, id: 'none-${uniq}' }]
+          targets: { tools: ['ext:spw:${uniq}'] }
+          config:
+            {
+              limit: { amount: 5000, currency: USD },
+              per: day,
+              total: together,
+              over: ask,
+              time_zone: America/New_York,
+              except: [{ type: user, id: '00000000-0000-4000-8000-${uniq}' }],
+            }
+      expect:
+        status: 201
+        body:
+          - { path: data.kind, equals: spending }
+          - {
+              path: data.config,
+              equals_canonical:
+                {
+                  limit: { amount: 5000, currency: USD },
+                  per: day,
+                  total: together,
+                  over: ask,
+                  time_zone: America/New_York,
+                  except: [{ type: user, id: '00000000-0000-4000-8000-${uniq}' }],
+                },
+            }
+      save: { policy_id: data.id }
+    - name: each, by the month
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:spw:${uniq}'] }
+          config: { limit: { amount: 20000, currency: JPY }, per: month, total: each }
+      expect: { status: 201 }
+      save: { each_id: data.id }
+    - name: a draft has used nothing, and has no read
+      as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/spending' }
+      expect: { status: 404 }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect:
+        status: 200
+        body: [{ path: data.state, equals: published }]
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${each_id}/publish' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.kind, equals: spending }
+          - { path: data.targets, equals: { tools: ['ext:spw:${uniq}'] } }
+          - { path: data.unenforced_targets, exists: false }
+    - name: a together limit has one total
+      as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/spending' }
+      expect:
+        status: 200
+        body:
+          - { path: data.total, equals: together }
+          - { path: data.limit, equals_canonical: { amount: 5000, currency: USD } }
+          - { path: data.period.starts_at, exists: true }
+          - { path: data.period.resets_at, exists: true }
+          - { path: data.spent, equals: 0 }
+          - { path: data.callers, exists: false }
+    - name: an each limit has a page of callers
+      as: admin
+      request: { method: GET, path: '/v1/policies/${each_id}/spending' }
+      expect:
+        status: 200
+        body:
+          - { path: data.total, equals: each }
+          - { path: data.callers, length: 0 }
+          - { path: data.spent, exists: false }
+          - { path: meta.next, equals: null }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: 200 }
+    - name: a retired limit is no more
+      as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/spending' }
+      expect: { status: 404 }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${each_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-spending-read-is-an-administrators
+  title: Nobody but an administrator reads what a limit has used
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.publish, policies.retire]
+  needs: [admin, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spa:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+          spend: { amount: { path: .amount, unit: major }, currency: { fixed: USD } }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:spa:${uniq}'] }
+          config: { limit: { amount: 5, currency: USD }, per: day, total: each }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: member
+      request: { method: GET, path: '/v1/policies/${policy_id}/spending' }
+      expect: { status: 403, problem: forbidden }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-spending-read-is-a-spending-limits
+  title: A published policy of another kind has no spending to read
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spo:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '00000000-0000-4000-8000-${uniq}' }]
+          targets: { tools: ['ext:spo:${uniq}'] }
+          config: { mode: ask }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/spending' }
+      expect: { status: 404 }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-spending-limits-never-conflict
+  title: Two limits on the same caller and tool are both published
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spn:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+          spend: { amount: { path: .amount, unit: major }, currency: { fixed: USD } }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:spn:${uniq}'] }
+          config: { limit: { amount: 500, currency: USD }, per: day, total: each }
+      expect: { status: 201 }
+      save: { first_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${first_id}/publish' }
+      expect: { status: 200 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:spn:${uniq}'] }
+          config: { limit: { amount: 9000, currency: USD }, per: month, total: together }
+      expect: { status: 201 }
+      save: { second_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${second_id}/publish' }
+      expect: { status: 200 }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${first_id}/retire' }
+      expect: { status: [200, 404] }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${second_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-spending-limit-subjects-are-checked
+  title: A group is refused as a subject and as an exception, and the organisation as an exception, where the role everyone is taken
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.retire]
+  needs: [admin]
+  steps:
+    - name: a group as a subject
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: group, id: '00000000-0000-4000-8000-${uniq}' }]
+          config: { limit: { amount: 5, currency: USD }, per: day, total: each }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'subjects[0].type' }]
+    - name: a group as an exception
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config:
+            {
+              limit: { amount: 5, currency: USD },
+              per: day,
+              total: each,
+              except: [{ type: group, id: '00000000-0000-4000-8000-${uniq}' }],
+            }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'config.except[0].type' }]
+    - name: the organisation as an exception
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config:
+            {
+              limit: { amount: 5, currency: USD },
+              per: day,
+              total: each,
+              except: [{ type: organization }],
+            }
+      expect: { status: 400, problem: invalid_request }
+    - name: the role every caller holds, as an exception, is taken
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config:
+            {
+              limit: { amount: 5, currency: USD },
+              per: day,
+              total: each,
+              except: [{ type: role, id: everyone }],
+            }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+- id: rev23-spending-limit-config-is-checked
+  title: An amount out of bounds or with too many decimals, an unknown currency, period or time zone, a missing member and an unknown one are refused
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits]
+  needs: [admin]
+  steps:
+    - name: no money at all
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 0, currency: USD }, per: day, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - name: above the bound
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 1000000000001, currency: USD }, per: day, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - name: three decimals of a dollar
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 10.001, currency: USD }, per: day, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - name: half a yen
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 0.5, currency: JPY }, per: day, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - name: a currency ISO 4217 does not have
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: ZZZ }, per: day, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - name: a currency in lower case
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: usd }, per: day, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - name: by the week
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: USD }, per: week, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - name: without a total
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: USD }, per: day }
+      expect: { status: 400, problem: invalid_request }
+    - name: an unknown time zone
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config:
+            {
+              limit: { amount: 5, currency: USD },
+              per: day,
+              total: each,
+              time_zone: Mars/Olympus_Mons,
+            }
+      expect: { status: 400, problem: invalid_request }
+    - name: an empty list of exceptions
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: USD }, per: day, total: each, except: [] }
+      expect: { status: 400, problem: invalid_request }
+    - name: a member the configuration has not got
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: USD }, per: day, total: each, mode: deny }
+      expect: { status: 400, problem: invalid_request }
+    - name: the provisional form
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: USD } }
+      expect: { status: 400, problem: invalid_request }
+- id: rev23-spending-limit-is-checked-when-it-is-replaced
+  title: A draft of a limit, and the next version of a published one, are checked as a new limit is
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spr:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+          spend: { amount: { path: .amount, unit: major }, currency: { fixed: USD } }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:spr:${uniq}'] }
+          config: { limit: { amount: 5, currency: USD }, per: day, total: each }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - name: a group as a subject of the draft
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: spending
+          subjects: [{ type: group, id: '00000000-0000-4000-8000-${uniq}' }]
+          targets: { tools: ['ext:spr:${uniq}'] }
+          config: { limit: { amount: 5, currency: USD }, per: day, total: each }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'subjects[0].type' }]
+    - name: too many decimals in the draft
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:spr:${uniq}'] }
+          config: { limit: { amount: 5.001, currency: USD }, per: day, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: no money at all, in the next version
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:spr:${uniq}'] }
+          config: { limit: { amount: 0, currency: USD }, per: day, total: each }
+      expect: { status: 400, problem: invalid_request }
+    - name: the published limit reads as it was published
+      as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.config.limit, equals_canonical: { amount: 5, currency: USD } }]
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-spending-limit-is-published-only-on-tools-that-say-what-they-spend
+  title: A draft may name a tool without spend, and publishing it is refused until the tool declares it
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:sps:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+      expect: { status: 201 }
+      save: { tool_id: data.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:sps:${uniq}'] }
+          config: { limit: { amount: 5, currency: USD }, per: day, total: together }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: targets }]
+    - as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: .amount, unit: major }, currency: { fixed: USD } } }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect:
+        status: 200
+        body: [{ path: data.state, equals: published }]
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-tool-spend-is-written-read-and-removed
+  title: What a tool spends is written on a registration, replaced, removed with null, and checked
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spt:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+          spend: { amount: { path: .amount, unit: minor }, currency: { path: .currency } }
+      expect:
+        status: 201
+        body:
+          - {
+              path: data.spend,
+              equals_canonical:
+                { amount: { path: .amount, unit: minor }, currency: { path: .currency } },
+            }
+          - { path: data.spend_missing, exists: false }
+      save: { tool_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/tools/${tool_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.spend.amount.unit, equals: minor }
+          - { path: data.spend_missing, exists: false }
+    - as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: .total, unit: major }, currency: { fixed: EUR } } }
+      expect:
+        status: 200
+        body: [{ path: data.spend.currency, equals_canonical: { fixed: EUR } }]
+    - name: a path with a wildcard
+      as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: '.lines[*].a', unit: major }, currency: { fixed: EUR } } }
+      expect: { status: 400, problem: invalid_request }
+    - name: no unit
+      as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: .total }, currency: { fixed: EUR } } }
+      expect: { status: 400, problem: invalid_request }
+    - name: both a path and a fixed currency
+      as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: .a, unit: major }, currency: { path: .c, fixed: EUR } } }
+      expect: { status: 400, problem: invalid_request }
+    - name: a fixed currency ISO 4217 does not have
+      as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: .a, unit: major }, currency: { fixed: ZZZ } } }
+      expect: { status: 400, problem: invalid_request }
+    - as: admin
+      request: { method: PATCH, path: '/v1/tools/${tool_id}', body: { spend: null } }
+      expect:
+        status: 200
+        body: [{ path: data.spend, exists: false }]
+    - as: admin
+      request: { method: GET, path: '/v1/tools/${tool_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.spend, exists: false }]
+- id: rev23-tool-spend-is-an-administrators-to-say
+  title: The owner of a tool who is no administrator writes no spend on it, and changes it as before
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits]
+  needs: [admin, member]
+  steps:
+    - name: the member registers a tool of their own
+      as: member
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spm:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: principal
+      expect: { status: [201, 403] }
+      gate:
+        status: 201
+        reason: only administrators of this deployment register tools
+        otherwise: { status: 403, problem: forbidden }
+      save: { tool_id: data.id }
+    - as: member
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spm:${uniq}:b'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: principal
+          spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } }
+      expect: { status: 403, problem: forbidden }
+    - as: member
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } } }
+      expect: { status: 403, problem: forbidden }
+    - name: an administrator declares it, and the owner cannot take it away
+      as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } } }
+      expect: { status: 200 }
+    - as: member
+      request: { method: PATCH, path: '/v1/tools/${tool_id}', body: { spend: null } }
+      expect: { status: 403, problem: forbidden }
+    - name: what the owner could change before, they still change
+      as: member
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { description: 'Pays ${uniq}.' }
+      expect:
+        status: 200
+        body:
+          - { path: data.description, equals: 'Pays ${uniq}.' }
+          - { path: data.spend.amount.unit, equals: minor }
+- id: rev23-tool-spend-outlasts-a-refresh-and-a-new-registration
+  title: What a registered server's tool spends is kept by a refresh, by the deletion that withdraws it, and by registering the server again
+  tags: [hosted, negative]
+  only: hosted
+  requires: [connections, policies]
+  features: [policies.spending_limits]
+  serves_connection_owner_kind: org
+  serves_connection_transport: mcp
+  needs: [admin]
+  fixtures: [connection_server_url]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'spend ${uniq}'
+          url: '${connection_server_url}'
+          transport: mcp
+          owner_kind: org
+      expect: { status: 201 }
+      save: { connection_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/connections/${connection_id}/refresh' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: GET, path: '/v1/tools?connection=${connection_id}&limit=200' }
+      expect: { status: 200, body: [{ path: data.0.tool_ref, exists: true }] }
+      save: { tool_id: data.0.id, tool_ref: data.0.tool_ref }
+    - as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${tool_id}'
+        body: { spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } } }
+      expect: { status: 200 }
+    - name: a refresh keeps it
+      as: admin
+      request: { method: POST, path: '/v1/connections/${connection_id}/refresh' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: GET, path: '/v1/tools?connection=${connection_id}&limit=200' }
+      expect:
+        status: 200
+        body:
+          - path: data
+            contains_members:
+              {
+                tool_ref: '${tool_ref}',
+                status: active,
+                spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } },
+              }
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${connection_id}' }
+      expect: { status: 204 }
+    - name: the withdrawn tool keeps it
+      as: admin
+      request: { method: GET, path: '/v1/tools?connection=${connection_id}&limit=200' }
+      expect:
+        status: 200
+        body:
+          - path: data
+            contains_members:
+              {
+                tool_ref: '${tool_ref}',
+                status: withdrawn,
+                spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } },
+              }
+    - name: the same server registered again
+      as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'spend again ${uniq}'
+          url: '${connection_server_url}'
+          transport: mcp
+          owner_kind: org
+      expect: { status: 201 }
+      save: { second_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/connections/${second_id}/refresh' }
+      expect: { status: 200 }
+    - name: its tool is back with it
+      as: admin
+      request: { method: GET, path: '/v1/tools?connection=${second_id}&limit=200' }
+      expect:
+        status: 200
+        body:
+          - path: data
+            contains_members:
+              {
+                tool_ref: '${tool_ref}',
+                status: active,
+                spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } },
+              }
+  cleanup:
+    # The server's tools outlast this run, so the declaration is taken off again.
+    - as: admin
+      request: { method: PATCH, path: '/v1/tools/${tool_id}', body: { spend: null } }
+      expect: { status: [200, 404] }
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${connection_id}' }
+      expect: { status: [204, 404] }
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${second_id}' }
+      expect: { status: [204, 404] }
+- id: rev23-spending-limit-is-not-exported
+  title: Neither format can say how much may be spent, so a limit is not exported
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.import_export, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: USD }, per: day, total: together }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/export?format=agt' }
+      expect: { status: 400, problem: invalid_request }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/export?format=cedar' }
+      expect: { status: 400, problem: invalid_request }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+- id: rev23-spending-limit-is-not-a-self-policy
+  title: A person who is no administrator writes no spending limit on themselves
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits]
+  needs: [admin, member]
+  steps:
+    - name: the member reads their own id
+      as: member
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'sp:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { person: data.actor.id }
+    - as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: user, id: '${person}' }]
+          config: { limit: { amount: 1, currency: USD }, per: day, total: each }
+      expect: { status: 403, problem: forbidden }
+- id: rev23-spending-limit-is-not-proposed
+  title: A policy-set proposal carries no spending limit
+  tags: [hosted, negative]
+  only: hosted
+  requires: [approvals, policies]
+  features: [policies.spending_limits]
+  advertises: [deployment_applied]
+  arguments_bytes: 4096
+  needs: [creator_user]
+  steps:
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:sp:${uniq}:refund'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: baseline
+                  rationale: A few dollars a day.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: spending
+                    subjects: [{ type: role, id: everyone }]
+                    targets: { tools: ['ext:sp:${uniq}:refund'] }
+                    config: { limit: { amount: 5, currency: USD }, per: day, total: each }
+          continuation: { kind: mcp_held, delivery: held }
+      expect:
+        status: 422
+        problem: proposal_refused
+        body:
+          - { path: code, equals: shape }
+          - { path: member, equals: 'action.arguments.policies[0].policy.kind' }
+- id: rev23-tool-spend-is-not-proposed
+  title: A tool of a policy-set proposal carries no spend
+  tags: [hosted, negative]
+  only: hosted
+  requires: [approvals, policies]
+  features: [policies.spending_limits]
+  advertises: [deployment_applied]
+  arguments_bytes: 4096
+  needs: [creator_user]
+  steps:
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:spp:${uniq}:refund'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+                  spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } }
+              policies:
+                - role: baseline
+                  rationale: Refunds ask.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: tool_invocation
+                    subjects: [{ type: role, id: everyone }]
+                    targets: { tools: ['ext:spp:${uniq}:refund'] }
+                    config: { mode: ask }
+          continuation: { kind: mcp_held, delivery: held }
+      expect:
+        status: 422
+        problem: proposal_refused
+        body:
+          - { path: code, equals: shape }
+          - { path: member, equals: 'action.arguments.tools[0].spend' }
+- id: rev23-spending-limit-applies-to-no-decision
+  title: A published limit changes neither what a decision answers nor what a simulation considers
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.spending_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spd:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+          spend: { amount: { path: .amount, unit: major }, currency: { fixed: USD } }
+      expect: { status: 201 }
+    - name: what the call gets with no limit
+      as: admin
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:spd:${uniq}', arguments: { amount: 100 } } }
+      expect: { status: 200 }
+      save: { before: data.decision }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:spd:${uniq}'] }
+          config: { limit: { amount: 1, currency: USD }, per: day, total: each }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a call over the limit
+      as: admin
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:spd:${uniq}', arguments: { amount: 101 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: '${before}' }
+          # The decision alone compares equal where the answer with no limit is already a deny.
+          - { path: data.reason, not_equals: spending_limit_reached }
+    - name: a batch gets the same answer
+      as: admin
+      request:
+        method: POST
+        path: /v1/decisions/batch
+        body:
+          requests:
+            - { action: { tool_ref: 'ext:spd:${uniq}', arguments: { amount: 102 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decisions.0.decision, equals: '${before}' }
+          - { path: data.decisions.0.reason, not_equals: spending_limit_reached }
+    - name: and so does an AuthZEN evaluation
+      as: admin
+      request:
+        method: POST
+        path: /access/v1/evaluation
+        body:
+          subject: { type: user, id: '00000000-0000-4000-8000-${uniq}' }
+          action: { name: invoke }
+          resource: { type: tool, id: 'ext:spd:${uniq}' }
+          context: { arguments: { amount: 103 } }
+      expect:
+        status: 200
+        body:
+          - { path: context.noblecloak.decision, equals: '${before}' }
+          - { path: context.noblecloak.reason, not_equals: spending_limit_reached }
+    - as: admin
+      request:
+        method: POST
+        path: '/v1/policies/${policy_id}/simulate'
+        body: { action: { tool_ref: 'ext:spd:${uniq}', arguments: { amount: 104 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: '${before}' }
+          - { path: data.reason, not_equals: spending_limit_reached }
+          - { path: data.considered.policies, lacks_where: { key: kind, equals: spending } }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-spending-is-refused-without-the-feature
+  title: A deployment that does not list policies.spending_limits refuses the kind, takes no spend and marks no tool
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  without_features: [policies.spending_limits]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: spending
+          subjects: [{ type: organization }]
+          config: { limit: { amount: 5, currency: USD }, per: day, total: each }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: kind }]
+    - name: spend is refused, as unsupported or as a member that is not known
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:spx:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: external
+          owner_kind: org
+          spend: { amount: { path: .amount, unit: minor }, currency: { fixed: USD } }
+      expect: { status: [422, 400] }
+    - name: and no tool says anything of what it spends
+      as: admin
+      request: { method: GET, path: '/v1/tools?limit=200' }
+      expect:
+        status: 200
+        follow_pages: true
+        body:
+          - { path: data, lacks_key: spend }
+          - { path: data, lacks_key: spend_missing }
+- id: rev23-built-in-tools-are-listed-when-asked-for-and-read-only
+  title: A tool the deployment provides is listed only with include=built_in, and is not changed
+  tags: [both, negative, floor]
+  features: [tools.built_in]
+  needs: [admin]
+  fixtures: [built_in_tool_id]
+  steps:
+    - name: without the parameter the list has none
+      as: admin
+      request: { method: GET, path: '/v1/tools?limit=200' }
+      expect:
+        status: 200
+        follow_pages: true
+        body:
+          - { path: data, lacks_key: built_in }
+          - { path: data, lacks_where: { key: id, equals: '${built_in_tool_id}' } }
+    - name: with it, the tool is there and says it is built in
+      as: admin
+      request: { method: GET, path: '/v1/tools?include=built_in&limit=200' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_where: { key: id, equals: '${built_in_tool_id}' } }
+          - { path: data, contains_where: { key: built_in, equals: true } }
+    - as: admin
+      request:
+        method: PATCH
+        path: '/v1/tools/${built_in_tool_id}'
+        body: { description: 'Changed ${uniq}.' }
+      expect: { status: 403, problem: forbidden }
+- id: rev23-over-limit-approval-says-how-far-to-whoever-may-resolve-it
+  title: An approval over a limit names it to every reader, and says by how much only to an administrator or a reader who may resolve it
+  tags: [hosted, negative]
+  only: hosted
+  requires: [approvals, policies]
+  features: [policies.spending_limits]
+  needs: [admin, approver, member, creator_user]
+  fixtures: [over_limit_approval_id]
+  steps:
+    - name: the eligible approver is told how far over
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${over_limit_approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.over_limits.0.policy.name, exists: true }
+          - { path: data.over_limits.0.over_by, exists: true }
+      save: { limit_name: data.over_limits.0.policy.name, limit_over: data.over_limits.0.over_by }
+    # A list is checked for the fixture on its first page of 200, newest first: seed the fixture shortly before a run.
+    - name: and in the queue the approver works from
+      as: approver
+      request: { method: GET, path: '/v1/approvals?approver=me&state=pending&limit=200' }
+      expect:
+        status: 200
+        body:
+          - path: data
+            contains_members:
+              id: '${over_limit_approval_id}'
+              over_limits.0.policy.name: '${limit_name}'
+              over_limits.0.over_by: '${limit_over}'
+    - name: and so is an administrator
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${over_limit_approval_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.over_limits.0.over_by, exists: true }]
+    - name: the requester is told of the limit and not how far
+      as: creator_user
+      request: { method: GET, path: '/v1/approvals/${over_limit_approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.over_limits.0.policy.name, exists: true }
+          - { path: data.over_limits.0.over_by, exists: false }
+    - name: the requester's own list names the limit
+      as: creator_user
+      request: { method: GET, path: '/v1/approvals?created_by=me&state=pending&limit=200' }
+      expect:
+        status: 200
+        body:
+          - path: data
+            contains_members:
+              id: '${over_limit_approval_id}'
+              over_limits.0.policy.name: '${limit_name}'
+    - name: and no row of it says how far
+      as: creator_user
+      request: { method: GET, path: '/v1/approvals?created_by=me&state=pending&limit=200' }
+      expect:
+        status: 200
+        follow_pages: true
+        body: [{ path: data, lacks_key: over_by }]
+    - name: somebody who may not resolve it is not told how far
+      as: member
+      request: { method: GET, path: '/v1/approvals/${over_limit_approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.over_limits.0.policy.name, exists: true }
+          - { path: data.over_limits.0.over_by, exists: false }
+    - name: and the list they read names the limit
+      as: member
+      request: { method: GET, path: '/v1/approvals?state=pending&limit=200' }
+      expect:
+        status: 200
+        body:
+          - path: data
+            contains_members:
+              id: '${over_limit_approval_id}'
+              over_limits.0.policy.name: '${limit_name}'
+    - name: and no row of it says how far
+      as: member
+      request: { method: GET, path: '/v1/approvals?state=pending&limit=200' }
+      expect:
+        status: 200
+        follow_pages: true
+        body: [{ path: data, lacks_key: over_by }]
+- id: rev23-over-by-is-not-for-an-approver-whose-token-may-not-resolve
+  title: An eligible approver whose token may not resolve the approval is told of the limit and not how far over
+  tags: [hosted, negative]
+  only: hosted
+  requires: [approvals, policies]
+  features: [policies.spending_limits]
+  advertises: [user_resolve_scope]
+  needs: [approver_token_without_resolve_scope]
+  fixtures: [over_limit_approval_id]
+  steps:
+    - as: approver_token_without_resolve_scope
+      request: { method: GET, path: '/v1/approvals/${over_limit_approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.over_limits.0.policy.name, exists: true }
+          - { path: data.over_limits.0.over_by, exists: false }

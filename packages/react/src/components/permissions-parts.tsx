@@ -6,6 +6,7 @@
  */
 import type { ReactNode } from 'react';
 
+import { WRITTEN_AS_OWN_RULE } from '../permissions-errors.js';
 import type { PermissionsError, PolicySubject, ToolInfo } from '../permissions-types.js';
 import { MODE_ON_THE_WIRE, isKnownMode } from '../permissions-vocabulary.js';
 import { escapeInvisible } from './format-json.js';
@@ -30,6 +31,8 @@ export function permissionsErrorText(
     case 'unauthorized':
       return t('errorUnauthorized');
     case 'forbidden':
+      if (error.code === WRITTEN_AS_OWN_RULE)
+        return t('errorWrittenAsOwnRule', { id: escapeInvisible(error.policyId ?? '') });
       return context === 'write' ? t('errorForbidden') : t('errorForbiddenRead');
     case 'not_found':
       return t('errorNotFound');

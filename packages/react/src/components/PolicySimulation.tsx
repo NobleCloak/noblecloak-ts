@@ -312,6 +312,7 @@ function ConsideredRow({
         {entry.id === null
           ? t('simDefaultEntry', { source: escapeInvisible(entry.source ?? '') })
           : policyName({ name: entry.name, id: entry.id }, t)}
+        {entry.authority === 'self' ? ` · ${t('selfPolicyEntry')}` : ''}
       </td>
       <td>{entry.version === null ? '' : `v${String(entry.version)}`}</td>
       <td>{entry.subject === undefined ? '' : subjectText(entry.subject)}</td>

@@ -73,7 +73,8 @@ const PRECONDITION_TITLES: Readonly<Record<PermissionsPreconditionCode, string>>
   no_pending_draft: 'This policy has no draft to publish.',
   unsaved_changes: 'Save the draft before publishing it.',
   pair_conflict: 'More than one published policy governs this pair.',
-  kind_not_editable: 'Only tool invocation policies are edited here.',
+  kind_not_editable: 'A policy of this kind is not edited this way.',
+  authority_not_editable: 'A policy that is not the organisation’s is not written here.',
   targets_not_stated: 'The service did not say which tools this policy governs.',
   runs_not_offered: 'A run cannot be named here.',
   not_loaded: 'The policy is not loaded yet.',
@@ -82,6 +83,8 @@ const PRECONDITION_TITLES: Readonly<Record<PermissionsPreconditionCode, string>>
     'The tool is not callable (withdrawn, or of an unknown status); its cells are read-only.',
   rules_invalid: 'The rules or approvers hold something the service would refuse.',
   approval_routing_not_offered: 'The break-glass setting is not offered here.',
+  kind_not_offered: 'This kind of policy is not offered here.',
+  config_not_known: 'This policy holds something this version cannot read, so it is not changed.',
 };
 
 /** A refusal the store gives without a request. The title is for a log; a component shows its own words. */
@@ -110,7 +113,26 @@ export function internalFault(cause: unknown): PermissionsError {
   };
 }
 
-/** Whether a write's failure was the service refusing the caller (a 403): the store then stops offering writes. */
+/** The code of `writtenAsOwnRule`. */
+export const WRITTEN_AS_OWN_RULE = 'written_as_own_rule';
+
+/**
+ * Rev 23: the service answered a write with a policy that is not the organisation's, draft `policyId`, a rule for the
+ * writer's own calls. It is stored and enforces nothing until it is published, which this module does not do.
+ */
+export function writtenAsOwnRule(policyId: string): PermissionsError {
+  return {
+    kind: 'forbidden',
+    code: WRITTEN_AS_OWN_RULE,
+    title: `The service saved draft ${policyId} as a rule for the writer's own calls, not as a policy of the organisation.`,
+    policyId,
+  };
+}
+
+/**
+ * Whether a write's failure says that the caller is no administrator (a 403, or `writtenAsOwnRule`): the store then
+ * stops offering writes.
+ */
 export function isWriteForbidden(error: PermissionsError): boolean {
   return error.kind === 'forbidden' && error.local !== true;
 }

@@ -88,6 +88,10 @@ export function useConnections(options: UseConnectionsOptions): ConnectionsContr
         toolId: string,
         facts: Parameters<ConnectionsStore['updateToolFacts']>[1]
       ) => store.updateToolFacts(toolId, facts),
+      updateToolSpend: (
+        toolId: string,
+        spend: Parameters<ConnectionsStore['updateToolSpend']>[1]
+      ) => store.updateToolSpend(toolId, spend),
       rotateOrgCredential: (id: string, token: string) => store.rotateOrgCredential(id, token),
       link: (id: string, input: Parameters<ConnectionsStore['link']>[1]) => store.link(id, input),
       unlink: (id: string) => store.unlink(id),

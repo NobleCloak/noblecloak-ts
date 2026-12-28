@@ -476,8 +476,8 @@ describe('capability families', () => {
     expect(byFamily.principals).toEqual(['listPrincipals']);
     expect(byFamily.origins).toEqual(['getOrigins', 'putOrigins']);
     expect(byFamily.webhooks).toHaveLength(3);
-    // Rev 11 adds retire and discard; rev 13 adds the simulation of a set.
-    expect(byFamily.policies).toHaveLength(12);
+    // Rev 11 adds retire and discard; rev 13 adds the simulation of a set; rev 23 the spending read.
+    expect(byFamily.policies).toHaveLength(13);
     // Rev 11 adds refresh, authorize, link, unlink and consent revocation.
     expect(byFamily.connections).toHaveLength(11);
     // The floor: decisions, records (append, batch, list, get), tools, AuthZEN, capabilities, keys.

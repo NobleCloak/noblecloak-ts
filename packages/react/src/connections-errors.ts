@@ -74,6 +74,7 @@ const PRECONDITION_TITLES: Readonly<Record<ConnectionsPreconditionCode, string>>
   write_in_flight: 'A change to this registration is already being sent.',
   cannot_navigate: 'There is no page to leave for the authorization and come back to.',
   facts_not_offered: 'Fact bindings are not offered here.',
+  spend_not_offered: 'How a tool spends cannot be changed here.',
 };
 
 /** A refusal the store gives without a request. The title is for a log; a component shows its own words. */

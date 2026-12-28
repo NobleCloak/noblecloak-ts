@@ -2,7 +2,7 @@ import { TEAMS_LIMITS } from './limits.js';
 import type { ApprovalCard } from './model.js';
 import { payloadFor } from './payload.js';
 import type { ActionPayload } from './payload.js';
-import { formatCall, renderText, utf16Length } from './sanitize.js';
+import { formatCall, markdownChar, renderText, utf16Length } from './sanitize.js';
 import { CARD_TEXT } from './text.js';
 import type { RenderOptions } from './block-kit.js';
 import type { CardDegradation } from './model.js';
@@ -12,6 +12,8 @@ import {
   distinctInputs,
   factRows,
   historyLines,
+  isFinal,
+  messageOf,
   requirementsLine,
   resolveActions,
   safeUrl,
@@ -38,29 +40,6 @@ export interface AdaptiveAction {
   readonly [member: string]: unknown;
 }
 
-/** Characters that start markdown in a Teams text block, and the angle brackets of `<at>`; each gets a backslash. */
-const MARKDOWN = new Set([
-  '\\',
-  '`',
-  '*',
-  '_',
-  '~',
-  '[',
-  ']',
-  '(',
-  ')',
-  '<',
-  '>',
-  '#',
-  '|',
-  '&',
-  '!',
-]);
-
-function markdownChar(char: string): string {
-  return MARKDOWN.has(char) ? `\\${char}` : char;
-}
-
 const PLAIN_LOOKALIKES: Readonly<Record<string, string>> = {
   '<': '\u2039',
   '>': '\u203a',
@@ -80,11 +59,6 @@ function md(raw: string, limit: number = TEAMS_LIMITS.textBlockChars): string {
 
 function plainText(raw: string, limit: number): string {
   return renderText(raw, limit, plainChar);
-}
-
-/** A card for a request that is closed: it has no `actions` member, only a link that selecting the call's text follows. */
-function isFinal(card: ApprovalCard): boolean {
-  return card.facts.call.kind === 'link' && card.facts.call.why === 'final';
 }
 
 function block(text: string, extra: Record<string, unknown> = {}): AdaptiveElement {
@@ -122,14 +96,16 @@ export function renderAdaptiveCard(
 ): { card: AdaptiveCardJson; degraded: readonly CardDegradation[] } {
   // A card that is already the minimal one (see `CardDegradation`) has nothing else to build.
   const built = card.degraded.includes('minimal') ? undefined : build(card, options);
+  const fits =
+    built !== undefined && utf16Length(JSON.stringify(built.card)) <= TEAMS_LIMITS.cardBytes;
   const actions = actionDegradations(
-    card,
+    fits ? built.offered : card,
     options.sentMessageId,
     TEAMS_LIMITS.maxActions,
     TEAMS_LIMITS.inputs
   );
   const linked = safeUrl(card.links.open) !== undefined;
-  return built !== undefined && utf16Length(JSON.stringify(built.card)) <= TEAMS_LIMITS.cardBytes
+  return fits
     ? {
         card: built.card,
         degraded: collectDegradations({
@@ -178,7 +154,7 @@ function buildMinimal(card: ApprovalCard): AdaptiveCardJson {
 function build(
   card: ApprovalCard,
   options: RenderOptions
-): { card: AdaptiveCardJson; degraded: readonly CardDegradation[] } {
+): { card: AdaptiveCardJson; degraded: readonly CardDegradation[]; offered: ApprovalCard } {
   const url = safeUrl(card.links.open);
   const body: AdaptiveElement[] = [
     block(md(CARD_TEXT.title), { weight: 'Bolder', size: 'Medium' }),
@@ -195,7 +171,8 @@ function build(
 
   const call = callElements(card, url);
   body.push(...call.elements);
-  for (const line of card.notes ?? []) body.push(block(md(line, TEAMS_LIMITS.historyLineChars)));
+  const shown = messageOf(card, call);
+  for (const line of shown.lines) body.push(block(md(line, TEAMS_LIMITS.historyLineChars)));
 
   const history = historyLines(card, TEAMS_LIMITS.historyEntries);
   if (history.length > 0) {
@@ -210,7 +187,7 @@ function build(
 
   const payload =
     options.sentMessageId === undefined ? undefined : payloadFor(card, options.sentMessageId);
-  const resolve = payload === undefined ? [] : resolveActions(card, TEAMS_LIMITS.maxActions);
+  const resolve = payload === undefined ? [] : resolveActions(shown.card, TEAMS_LIMITS.maxActions);
   for (const row of distinctInputs(resolve, TEAMS_LIMITS.inputs)) {
     body.push({
       type: 'Input.Text',
@@ -246,7 +223,8 @@ function build(
       body,
       ...(actions.length === 0 ? {} : { actions }),
     },
-    degraded: call.degraded,
+    degraded: shown.degraded,
+    offered: shown.card,
   };
 }
 
@@ -259,31 +237,34 @@ function keepIndent(line: string): string {
 function callElements(
   card: ApprovalCard,
   url: string | undefined
-): { elements: AdaptiveElement[]; degraded: CardDegradation[] } {
+): { elements: AdaptiveElement[]; shown: boolean; degraded: CardDegradation[] } {
   const call = card.facts.call;
-  if (call.kind === 'link') {
-    const sentence =
-      url === undefined ? whyText(call.why) : `${whyText(call.why)} ${CARD_TEXT.viewFullCall}`;
-    const element = block(md(sentence));
-    if (url === undefined || !isFinal(card)) return { elements: [element], degraded: [] };
-    return {
-      elements: [
-        {
+  const final = isFinal(card);
+  // A closed request has no `actions` member, so its link is followed by selecting the first text about the call.
+  const lead = (sentence: string): AdaptiveElement =>
+    url === undefined || !final
+      ? block(md(sentence))
+      : {
           type: 'Container',
-          items: [element],
+          items: [block(md(sentence))],
           selectAction: {
             type: 'Action.OpenUrl',
             title: plainText(CARD_TEXT.openInApprovals, TEAMS_LIMITS.buttonTitle),
             url,
           },
-        },
-      ],
-      degraded: [],
-    };
+        };
+  if (call.kind === 'link') {
+    const sentence =
+      url === undefined ? whyText(call) : `${whyText(call)} ${CARD_TEXT.viewFullCall}`;
+    return { elements: [lead(sentence)], shown: false, degraded: [] };
   }
   const printed = formatCall(call.arguments);
   if (printed.unreadable) {
-    return { elements: [block(md(CARD_TEXT.callUnreadable))], degraded: ['call_unreadable'] };
+    return {
+      elements: [lead(CARD_TEXT.callUnreadable)],
+      shown: false,
+      degraded: ['call_unreadable'],
+    };
   }
   const lines = printed.tooLarge
     ? undefined
@@ -294,10 +275,12 @@ function callElements(
     lines.length > TEAMS_LIMITS.callLines ||
     size > TEAMS_LIMITS.callChars
   ) {
-    return { elements: [block(md(CARD_TEXT.viewFullCall))], degraded: ['call_too_large'] };
+    return { elements: [lead(CARD_TEXT.viewFullCall)], shown: false, degraded: ['call_too_large'] };
   }
   return {
+    shown: true,
     elements: [
+      ...(final ? [lead(CARD_TEXT.callKept)] : []),
       {
         type: 'Container',
         style: 'emphasis',

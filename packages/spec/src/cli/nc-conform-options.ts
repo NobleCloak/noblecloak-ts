@@ -52,6 +52,8 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
       'service-owner-token': { type: 'string' },
       'owned-service-token': { type: 'string' },
       'opener-token': { type: 'string' },
+      'external-approver-token': { type: 'string' },
+      'approver-from-surface-token': { type: 'string' },
       face: { type: 'string' },
       deployment: { type: 'string', default: 'hosted' },
       'proxied-tool': { type: 'string', default: 'mcp:tracker:create_issue' },
@@ -68,6 +70,8 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
       'oauth-return-to': { type: 'string' },
       'revoked-owned-approval-id': { type: 'string' },
       'approver-owned-approval-id': { type: 'string' },
+      'built-in-tool-id': { type: 'string' },
+      'over-limit-approval-id': { type: 'string' },
       'no-on-deny': { type: 'boolean', default: false },
       'clock-control': { type: 'string' },
       'mock-control': { type: 'string' },
@@ -130,6 +134,12 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
     tokens.owned_service = values['owned-service-token'];
   // Rev 22: a caller the deployment allows to send `opener`.
   if (values['opener-token'] !== undefined) tokens.opener = values['opener-token'];
+  // Rev 23: such a caller, for a person it states to be the user of --approver-token.
+  if (values['external-approver-token'] !== undefined)
+    tokens.external_approver = values['external-approver-token'];
+  // Rev 23: the user of --approver-token, with a token issued to the approver surface.
+  if (values['approver-from-surface-token'] !== undefined)
+    tokens.approver_from_surface = values['approver-from-surface-token'];
 
   // The document is the contract a server is held to: an undeclared field fails unless the caller says otherwise.
   const rejectUndeclared = values['reject-undeclared'] || !values['allow-undeclared'];
@@ -175,6 +185,12 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
         ...(values['approver-owned-approval-id'] === undefined
           ? {}
           : { approver_owned_approval_id: values['approver-owned-approval-id'] }),
+        ...(values['built-in-tool-id'] === undefined
+          ? {}
+          : { built_in_tool_id: values['built-in-tool-id'] }),
+        ...(values['over-limit-approval-id'] === undefined
+          ? {}
+          : { over_limit_approval_id: values['over-limit-approval-id'] }),
       },
       ...(values['no-on-deny'] ? { noOnDeny: true as const } : {}),
       ...(rejectUndeclared ? { rejectUndeclared: true } : {}),

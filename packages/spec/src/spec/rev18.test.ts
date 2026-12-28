@@ -58,7 +58,7 @@ const capabilities = (extra: JsonObject = {}): JsonObject => ({
 describe('PolicySetProposal (rev 18)', () => {
   it('accepts a role row, and lists it after the two kinds of rev 14 in the order the conformance kit keeps', () => {
     const role = props('PolicySetEntry').role;
-    expect(role?.enum).toEqual(['baseline', 'tightening', 'role']);
+    expect((role?.enum as string[]).slice(0, 3)).toEqual(['baseline', 'tightening', 'role']);
     expect(role?.enum).toEqual([...PROPOSAL_ROW_KINDS]);
     expect(
       fits({ agent: { id: 'agent_1' }, policies: [row('role', { type: 'role', id: 'member' })] })
@@ -153,7 +153,7 @@ describe('ApprovalPreview (rev 18)', () => {
     ).toBe(false);
   });
 
-  it('gives a loosening entry an optional subject for a role row, and says that an empty list loosens nothing for any caller', () => {
+  it('gives a loosening entry an optional subject for a role row, and says what an empty list means and that it leaves out a changed binding', () => {
     const entry = { tool_ref: 'ext:crm:update', from: 'ask', to: 'always_allow' };
     expect(previewFits({ simulations: [], loosening: [entry] })).toBe(true);
     expect(
@@ -167,7 +167,9 @@ describe('ApprovalPreview (rev 18)', () => {
     ).toBe(false);
     const text = flat(props('ApprovalPreview').loosening?.description);
     expect(text).toContain('one entry, with `subject`, for each `role` row that loosens');
-    expect(text).toContain('an empty list says that approving loosens nothing for any caller');
+    expect(text).toContain(
+      'an empty list says that no `baseline`, `role` or `service` row of the proposal loosens what it is compared with. It does not say that of a changed binding'
+    );
     expect(flat(props('ApprovalPreview').simulations?.description)).toContain(
       '`loosening` and `ineffective` report the `role` rows'
     );

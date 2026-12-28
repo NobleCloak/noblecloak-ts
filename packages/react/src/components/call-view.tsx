@@ -81,7 +81,8 @@ export interface CallViewProps {
   readonly digest: string;
   /**
    * Which sentence explains missing arguments. `open`: the approver is deciding. `final`: the approval is
-   * consumed, rejected, expired or withdrawn, so its arguments are no longer returned. `unreturned`: it is
+   * consumed, rejected, expired or withdrawn, and the service kept nothing of its arguments (from contract rev 23 it
+   * may keep what the approval showed, and then returns that). `unreturned`: it is
    * resolved but not in a final state (approved, not yet consumed), where arguments may still exist, so the
    * component says only that none came back.
    */
@@ -158,7 +159,13 @@ export function CallView({
   return (
     <section aria-labelledby={headingId}>
       <h4 id={headingId} ref={headingRef} tabIndex={-1}>
-        {t(viewed ? 'callViewHeading' : 'callFullHeading')}
+        {t(
+          !viewed
+            ? 'callFullHeading'
+            : phase === 'final'
+              ? 'callViewFinalHeading'
+              : 'callViewHeading'
+        )}
       </h4>
       {tooLarge ? <p role="alert">{t('callTooLarge')}</p> : <pre className="nc-json">{text}</pre>}
       {inexact > 0 ? <p role="alert">{t('callInexactNumbers', { count: inexact })}</p> : null}

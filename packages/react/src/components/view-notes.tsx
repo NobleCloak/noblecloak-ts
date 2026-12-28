@@ -78,7 +78,12 @@ function FieldList({ fields }: { readonly fields: readonly NamedField[] }) {
 
 export function ViewNotes({ approval, t }: { readonly approval: object; readonly t: Translate }) {
   const view = readArgumentsView(approval);
-  const unmatched = (approval as { requester_match?: unknown }).requester_match === 'none';
+  const { requester_match: match, state } = approval as {
+    requester_match?: unknown;
+    state?: unknown;
+  };
+  // Advice for someone about to answer, so it is not given on a request nobody can answer any more.
+  const unmatched = match === 'none' && (state === undefined || state === 'pending');
   return (
     <>
       {unmatched ? <p role="note">{t('requesterUnmatched')}</p> : null}

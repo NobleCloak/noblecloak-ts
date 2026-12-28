@@ -7,7 +7,8 @@ import {
   RESERVED_INPUT_NAMES,
   SLACK_LIMITS,
 } from './limits.js';
-import { cardNotes } from './notes.js';
+import { cardNotes, isPolicySet, proposalOutline, viewHides } from './notes.js';
+import { overLimitLines } from './over-limits.js';
 import { CARD_TEXT, fill } from './text.js';
 
 /** The contract's `Approval`, from the same `@noblecloak/client` version that ships with this package. */
@@ -20,7 +21,7 @@ export type JsonObject = NonNullable<Approval['arguments']>;
  * what a card shows: a field, a fixed string in `CARD_TEXT`, a rule that decides whether the call or an action
  * appears.
  */
-export const CARD_MODEL_VERSION = 5 as const;
+export const CARD_MODEL_VERSION = 7 as const;
 
 /**
  * The resolutions a chat card may offer. An allowlist: every other value (any the contract adds later, and any
@@ -89,11 +90,14 @@ export type PendingCall =
   | { readonly kind: 'arguments'; readonly arguments: JsonObject }
   | { readonly kind: 'link'; readonly why: 'blocked' | 'not_on_read' | 'unreadable' };
 
-/** The call of a final card: never shown. */
-export interface FinalCall {
-  readonly kind: 'link';
-  readonly why: 'final';
-}
+/**
+ * The call of a final card: the arguments the read carries (contract rev 23: a service may keep what the approval
+ * showed), or a link when it carries none or they are kept out of chat. `why` is `final` on both, and on no pending card.
+ * `unreadable` marks a link given because the arguments the read carries are not an object.
+ */
+export type FinalCall =
+  | { readonly kind: 'arguments'; readonly why: 'final'; readonly arguments: JsonObject }
+  | { readonly kind: 'link'; readonly why: 'final'; readonly unreadable?: true };
 
 /** Layer 2. An object so that declared facts can join later. */
 export interface CardFacts {
@@ -188,10 +192,12 @@ export interface CardLinks {
  *   does not (`escalated`), is left out by design and not counted.
  * - `actions_withheld`: the deployment lists `approvals.available_actions` in `capabilities.features` and the
  *   pending read has no `available_actions`, so the card has no actions rather than the derived approve and deny.
+ * - `approve_withheld`: the message does not show the whole call of a policy-set proposal, or (rev 23) cannot say in
+ *   full which spending limits the call is over, so of the resolve actions it has only a rejection, and says so.
  * - `call_unreadable`: the arguments are not an object, or the printer could not read them; the message says so.
  * - `call_too_large`: the arguments are over the call's budget for the surface (or the printer's), so the message
  *   shows the link to the full call instead.
- * - `call_shortened`: the message shows the call with a part of it cut, and says so.
+ * - `call_shortened`: the message shows the call with a part of it cut, or a value it could not print, and says so.
  * - `no_link`: the Approvals URL is not one `safeUrl` accepts, so the message has no link to Approvals.
  */
 export const CARD_DEGRADATIONS = [
@@ -201,6 +207,7 @@ export const CARD_DEGRADATIONS = [
   'minimal',
   'actions_dropped',
   'actions_withheld',
+  'approve_withheld',
   'call_unreadable',
   'call_too_large',
   'call_shortened',
@@ -228,6 +235,24 @@ interface CardBase {
   readonly selfApproval: boolean;
   /** Rev 22: the lines shown beside the call (see `cardNotes`); absent when there are none. */
   readonly notes?: readonly string[];
+  /**
+   * On a pending policy-set proposal whose read carries the arguments: an outline of it (see `proposalOutline`). A
+   * renderer shows these lines above `notes` in a message that does not show the whole call. Absent when
+   * `blockCallInChat` keeps the call out, as they are read from the arguments.
+   */
+  readonly proposed?: readonly string[];
+  /**
+   * When a message may offer an action other than a rejection: `whole_call`, only when it shows the call with no part
+   * cut (a pending policy-set proposal); `never`, on such a proposal whose card has no call or whose read hides a part
+   * of it, and (rev 23) on a pending approval whose `over_limits` cannot be said in full (see `notes`). Absent on every
+   * other card, which has no such limit. A renderer of your own keeps to it (see `messageOf`).
+   */
+  readonly approveWith?: 'whole_call' | 'never';
+  /**
+   * Rev 23: present where `approveWith` is `never` because the message cannot say in full which spending limits the
+   * call is over, so that the message gives that as the reason rather than a call it does not show.
+   */
+  readonly limitsUnsaid?: true;
   readonly notice?: 'already_handled';
   /** The degradations the model knows of; a renderer adds its own (see `CardDegradation`). */
   readonly degraded: readonly CardDegradation[];
@@ -239,7 +264,7 @@ export interface PendingCard extends CardBase {
   readonly actions: readonly CardAction[];
 }
 
-/** A card for a request that is not pending: its facts, status and history, and no call, no inputs and no resolve actions. */
+/** A card for a request that is not pending: its facts, status, history and the call where the read carries it, and no inputs and no resolve actions. */
 export interface FinalCard extends CardBase {
   readonly facts: { readonly call: FinalCall };
   readonly actions: readonly [];
@@ -252,7 +277,15 @@ export interface CardViewer {
 }
 
 export interface ApprovalCardOptions {
-  /** True when the organisation keeps the call out of chat. Anything but `false` blocks it. */
+  /**
+   * True when the organisation keeps the call out of chat. Anything but `false` blocks it, and the
+   * `proposed` lines with it. The `notes` of a pending policy-set proposal still name what its preview reports.
+   *
+   * Rev 23: nor does it keep out the lines about `over_limits` (also in `notes`), which are not read from the
+   * arguments. Their `over_by` is what the read gave the reader the card was made for, and with the limit and the call's
+   * amount it gives away what others have spent: send such a card only where everyone who sees the message is an
+   * administrator of the organisation or may resolve the approval.
+   */
   readonly blockCallInChat: boolean;
   /** The caller's deep link to `/approvals/{id}`. */
   readonly approvalsUrl: string;
@@ -584,11 +617,12 @@ function seal<T extends ApprovalCard>(card: Omit<T, typeof CARD_BRAND>): T {
  * Pure, and it never throws. A malformed optional member of the read is treated as absent. Anything that does
  * throw while reading (a throwing getter, a revoked proxy, options without `capabilities`) gives the minimal
  * link-only card, `degraded: ['minimal']`, made from the approval id alone if need be.
- * - The call is in the card only when the read carries it, `options.blockCallInChat` is `false` and the
- *   approval is pending. Otherwise `facts.call` is a link, with the reason. Arguments that are present and not
- *   an object are `unreadable`, not `not_on_read`.
- * - A state other than `pending` gives a `FinalCard`: no actions and no call. A state the model does not know
- *   has the requirement state `unknown` and the status line "Status unknown".
+ * - The call is in the card only when the read carries it, `options.blockCallInChat` is `false` and the model
+ *   knows the state. Otherwise `facts.call` is a link, with the reason. On a pending card, arguments that are
+ *   present and not an object are `unreadable`, not `not_on_read`.
+ * - A state other than `pending` gives a `FinalCard`: no actions, and `final` as the reason of a link, with
+ *   `unreadable: true` where the arguments are present and not an object. Either card is then degraded
+ *   `call_unreadable`. A state the model does not know has the requirement state `unknown` and the status line "Status unknown".
  * - Actions come from `available_actions` when the read has it. When it does not, they come from the
  *   capabilities (approve and deny for the resolutions listed), unless `capabilities.features` lists
  *   `approvals.available_actions`: then there are none (`actions_withheld`). Only `CHAT_RESOLUTIONS` are ever
@@ -727,7 +761,6 @@ function buildCard(
     } else {
       actions = derivedActions(Array.isArray(capabilityResolutions) ? capabilityResolutions : []);
     }
-    if (call.kind === 'link' && call.why === 'unreadable') degraded.push('call_unreadable');
   }
 
   const selfApproval = pending && requester?.id === viewer.principalId;
@@ -792,15 +825,41 @@ function buildCard(
     ...(options.notice === 'already_handled' ? { notice: 'already_handled' as const } : {}),
     degraded,
   };
-  const notes = pending ? cardNotes(approval, call.kind === 'arguments') : [];
+  // What the read of a closed request carries is what the service still shows this reader. A state the model does not
+  // know says nothing of that, so its call stays out, and nothing is said of arguments it may carry.
+  const known = requirementStateOf !== 'unknown';
+  const unreadable = known && call.kind === 'link' && call.why === 'unreadable';
+  if (unreadable) degraded.push('call_unreadable');
+  const finalCall: FinalCall =
+    call.kind === 'arguments' && known
+      ? { kind: 'arguments', why: 'final', arguments: call.arguments }
+      : { kind: 'link', why: 'final', ...(unreadable ? { unreadable } : {}) };
+  const notes = cardNotes(approval, {
+    pending,
+    showsCall: (pending ? call : finalCall).kind === 'arguments',
+  });
+  // The lines are read from the arguments, so they stay out of chat with the call.
+  const proposed = pending && callAllowed ? proposalOutline(approval) : [];
+  const callHidden = call.kind !== 'arguments' || viewHides(approval.arguments_view);
+  // Rev 23: a limit the call is over that the message cannot say in full keeps it from offering to approve.
+  const limitsSaid = !pending || overLimitLines(approval.over_limits).complete;
+  const approveWith = !limitsSaid
+    ? ('never' as const)
+    : pending && isPolicySet(approval)
+      ? callHidden
+        ? ('never' as const)
+        : ('whole_call' as const)
+      : undefined;
+  const noted = {
+    ...common,
+    ...(notes.length === 0 ? {} : { notes }),
+    ...(proposed.length === 0 ? {} : { proposed }),
+    ...(approveWith === undefined ? {} : { approveWith }),
+    ...(limitsSaid ? {} : { limitsUnsaid: true as const }),
+  };
   return pending
-    ? seal<PendingCard>({
-        ...common,
-        ...(notes.length === 0 ? {} : { notes }),
-        facts: { call },
-        actions,
-      })
-    : seal<FinalCard>({ ...common, facts: { call: { kind: 'link', why: 'final' } }, actions: [] });
+    ? seal<PendingCard>({ ...noted, facts: { call }, actions })
+    : seal<FinalCard>({ ...noted, facts: { call: finalCall }, actions: [] });
 }
 
 interface StatusInput {

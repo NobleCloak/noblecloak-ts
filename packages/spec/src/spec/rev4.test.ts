@@ -308,12 +308,14 @@ describe('problems, server failures and batch limits', () => {
       .limits as JsonObject;
     expect(limits.additionalProperties).toBe(false);
     expect(limits.required).toBeUndefined();
-    // The three batch limits (rev 6 added resolutions) and, since rev 6, the bound on stored arguments.
+    // The three batch limits (rev 6 added resolutions), since rev 6 the bound on stored arguments, and since rev 23
+    // the ceiling on calls.
     expect(Object.keys(limits.properties as JsonObject)).toEqual([
       'decisions_batch_max_items',
       'records_batch_max_items',
       'resolutions_batch_max_items',
       'approval_arguments_max_bytes',
+      'call_ceiling',
     ]);
     const members = limits.properties as Record<string, JsonObject>;
     for (const name of [
@@ -342,6 +344,8 @@ describe('problems, server failures and batch limits', () => {
       'reserved_tool_ref',
       'system_tool_ref',
       'tool_ref_in_use',
+      // Rev 23: `spend` where the deployment does not list `policies.spending_limits`.
+      'unsupported_policy_form',
     ]);
     expect(responses.ConflictToolLevel?.['x-noblecloak-problem-types']).toEqual([
       'side_effect_level_downgrade',

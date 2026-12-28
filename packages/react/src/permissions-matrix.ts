@@ -103,9 +103,9 @@ function columnsOf(
 }
 
 /**
- * Builds the grid. `roles` are the host's columns. Only published policies govern a cell; drafts (never published,
- * or the pending draft of a published policy once the store has read it) are listed as pending on the pairs they
- * cover.
+ * Builds the grid. `roles` are the host's columns. Only published policies govern a cell; `tool_invocation` drafts
+ * (never published, or the pending draft of a published policy once the store has read it) are listed as pending on
+ * the pairs they cover.
  */
 export function buildPermissionsMatrix(
   input: MatrixInput,
@@ -121,10 +121,12 @@ export function buildPermissionsMatrix(
     else drafts.push(policy);
   }
   // A pending draft of a published policy is known only once read. A never-published draft is a list row, unless the
-  // store wrote it after the list was read.
+  // store wrote it after the list was read. The tray also holds drafts of the break-glass setting (`approval_routing`):
+  // one targets every tool and is no tool's policy, so the grid leaves it out.
   const listed = new Set(input.policies.map((p) => p.id));
   for (const entry of input.drafts)
     if (
+      entry.policy.kind === 'tool_invocation' &&
       (!entry.neverPublished || !listed.has(entry.policyId)) &&
       entry.policy.targets !== undefined
     )

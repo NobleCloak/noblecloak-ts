@@ -121,6 +121,30 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
     expect(same).toContain('shows nothing more than today');
   });
 
+  it('names the role or service principal of a proposed view, so two of one tool are told apart', () => {
+    const view = (subject: unknown, shows_more: boolean) => ({
+      tool_ref: EXT,
+      view: {},
+      shows_more,
+      subject,
+    });
+    show(
+      detailOf(ARGUMENTS, {
+        ...PREVIEW,
+        views: [
+          view({ type: 'service', id: 'svc_a' }, true),
+          view({ type: 'service', id: 'svc_b' }, false),
+          view({ type: 'role', id: 'member' }, true),
+        ],
+      })
+    );
+    expect(items(sectionOf('What approvers will see'))).toEqual([
+      `Service principal svc_a on ${iso(EXT)}: approvers will see more of the arguments than today.`,
+      `Service principal svc_b on ${iso(EXT)}: changes what approvers see, and shows nothing more than today.`,
+      `Role member on ${iso(EXT)}: approvers will see more of the arguments than today.`,
+    ]);
+  });
+
   it('groups the policies by subject, with the mode in words and the row kind visible', () => {
     show(detailOf(ARGUMENTS, PREVIEW));
     const policies = sectionOf('Policies');
@@ -161,7 +185,9 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
       `Everyone on ${SEND}: Denied → Ask first`,
       `Role member on ${iso(EXT)}: Ask first → Allowed`,
     ]);
-    expect(within(proposal()).queryByText('Approving loosens no policy.')).toBeNull();
+    expect(
+      within(proposal()).queryByText('None of the proposed policies loosens anything.')
+    ).toBeNull();
   });
 
   it('lists the rows with no effect, the grants under the agent, the tools to register and the binding', () => {
@@ -179,14 +205,57 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
     expect(section.getByText('Agent agent_1 is bound to service principal sp_1.')).toBeDefined();
   });
 
+  it('shows a service row under its service principal, and names it in what changes and what has no effect', () => {
+    const args = {
+      policies: [
+        entry('service', { type: 'service', id: 'svc_billing' }, EXT, 'always_allow'),
+        entry('service', { type: 'service', id: 'svc_mail' }, MCP, 'ask'),
+        entry('baseline', EVERYONE, MCP, 'deny'),
+      ],
+    } as unknown as JsonObject;
+    show(
+      detailOf(args, {
+        simulations: [],
+        loosening: [
+          {
+            tool_ref: EXT,
+            from: 'ask',
+            to: 'always_allow',
+            subject: { type: 'service', id: 'svc_billing' },
+          },
+        ],
+        ineffective: [{ tool_ref: MCP, subject: { type: 'service', id: 'svc_mail' } }],
+      })
+    );
+    const policies = sectionOf('Policies');
+    expect([...policies.querySelectorAll('strong')].map((node) => node.textContent)).toEqual([
+      'Everyone',
+      'Service principal svc_billing',
+      'Service principal svc_mail',
+    ]);
+    expect(items(policies)).toEqual([
+      `${SEND}: Denied (baseline)`,
+      `${iso(EXT)}: Allowed (service row)`,
+      `${SEND}: Ask first (service row)`,
+    ]);
+    expect(items(sectionOf('What changes'))).toEqual([
+      `Service principal svc_billing on ${iso(EXT)}: Ask first → Allowed`,
+    ]);
+    expect(items(sectionOf('Has no effect'))).toEqual([
+      `Service principal svc_mail on ${SEND}: a tighter policy for everyone already applies.`,
+    ]);
+  });
+
   it('says an agent without a principal keeps its binding', () => {
     show(detailOf({ ...ARGUMENTS, agent: { id: 'agent_1' } }, PREVIEW));
     expect(within(proposal()).getByText('Agent agent_1 keeps its current binding.')).toBeDefined();
   });
 
-  it('says approving loosens no policy when the preview lists no loosening', () => {
+  it('says none of the proposed policies loosens anything when the preview lists no loosening', () => {
     show(detailOf(ARGUMENTS, { simulations: [], loosening: [] }));
-    expect(within(proposal()).getByText('Approving loosens no policy.')).toBeDefined();
+    expect(
+      within(proposal()).getByText('None of the proposed policies loosens anything.')
+    ).toBeDefined();
     expect(within(proposal()).queryByRole('heading', { name: 'Has no effect' })).toBeNull();
   });
 
@@ -212,7 +281,7 @@ describe('SP-R1: a policy-set proposal in the approval detail', () => {
     expect(section.getByRole('heading', { name: 'Policies' })).toBeDefined();
     expect(section.queryByRole('heading', { name: 'What changes' })).toBeNull();
     expect(section.queryByRole('heading', { name: 'Has no effect' })).toBeNull();
-    expect(section.queryByText(/loosens no policy/)).toBeNull();
+    expect(section.queryByText(/loosens anything/)).toBeNull();
     // The grants of the call itself are still shown.
     expect(items(sectionOf('Tools granted'))).toEqual([iso('ext:crm:report')]);
   });

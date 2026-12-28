@@ -42,8 +42,9 @@ export interface MockRun {
   /**
    * What a deployment restricts, as the `nc-mock` flags say it (`--approval-arguments-max-bytes`,
    * `--deliveries`, `--restrict-tool-registration`, `--max-body-bytes`, `--resolutions`; `restrictPolicyTargets`, rev 18's
-   * `proposals`, rev 19's `quorum`, rev 20's `conflictApprovalId`, rev 21's `tags`, `owned` and `names` and rev 22's
-   * `argumentViews`, `openerView` and `factsWildcard` have no flag). Every
+   * `proposals`, rev 19's `quorum`, rev 20's `conflictApprovalId`, rev 21's `tags`, `owned` and `names`, rev 22's
+   * `argumentViews`, `openerView` and `factsWildcard` and rev 23's `argumentsKept`, `selfTightening`, `availability`,
+   * `callLimits`, `spendingLimits`, `builtInTools`, `rev23Members` and `edgeUserLinks` have no flag). Every
    * run is given the administrator's token, as a real run is by `--admin-token`.
    */
   readonly restrictions?: Pick<
@@ -66,6 +67,14 @@ export interface MockRun {
     | 'argumentViews'
     | 'openerView'
     | 'factsWildcard'
+    | 'argumentsKept'
+    | 'selfTightening'
+    | 'availability'
+    | 'callLimits'
+    | 'spendingLimits'
+    | 'builtInTools'
+    | 'rev23Members'
+    | 'edgeUserLinks'
   >;
   /** Serve every echoed continuation with its object members in reverse order (same value, other bytes). */
   readonly reorderContinuation?: boolean;
@@ -184,6 +193,46 @@ export async function seedApproverOwnedApproval(mock: RunningMock): Promise<stri
   return openSeededApproval(mock, tokens.approver_owned_service, 'ext:mock:approver-owned');
 }
 
+/**
+ * Rev 23: what an operator passes as `--built-in-tool-id` and `--over-limit-approval-id`, read from what the mock seeds:
+ * its built-in tool, and its pending approval that carries `over_limits`. A mock without either leaves it unset.
+ */
+export async function seededSpendingFixtures(
+  mock: RunningMock
+): Promise<{ built_in_tool_id?: string; over_limit_approval_id?: string }> {
+  const tokens = await mock.tokens();
+  const read = async (path: string): Promise<unknown> => {
+    const response = await fetch(`${mock.baseUrl}${path}`, {
+      headers: { authorization: `Bearer ${tokens.approver}` },
+    });
+    return ((await response.json()) as { data?: unknown }).data;
+  };
+  // A broken mock may answer anything here: whatever is no list leaves the fixture unset.
+  const rows = async (path: string): Promise<Record<string, unknown>[]> => {
+    const data = await read(path);
+    return Array.isArray(data) ? (data as Record<string, unknown>[]) : [];
+  };
+  // The tool that says it is built in, else the one that only `include=built_in` adds: a broken mock that leaves the
+  // marker off, or lists the tool unasked, still names it.
+  const plain = new Set((await rows('/v1/tools?limit=200')).map((tool) => tool.id));
+  const included = await rows('/v1/tools?include=built_in&limit=200');
+  const builtIn =
+    included.find((tool) => tool.built_in === true) ?? included.find((tool) => !plain.has(tool.id));
+  // Found by the single read of each, so that a broken mock whose list names no limit still has the fixture.
+  let over: Record<string, unknown> | undefined;
+  for (const row of await rows('/v1/approvals?state=pending&limit=200')) {
+    const single = (await read(`/v1/approvals/${String(row.id)}`)) as
+      Record<string, unknown> | undefined;
+    if (single?.over_limits === undefined) continue;
+    over = single;
+    break;
+  }
+  return {
+    ...(builtIn === undefined ? {} : { built_in_tool_id: String(builtIn.id) }),
+    ...(over === undefined ? {} : { over_limit_approval_id: String(over.id) }),
+  };
+}
+
 /** Rev 21: both owned-approval fixtures of a mock run, seeded (see the two seed functions). */
 export async function seedOwnedFixtures(
   mock: RunningMock
@@ -236,6 +285,7 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
   try {
     const tokens = await mock.tokens();
     const ownedFixtures = await seedOwnedFixtures(mock);
+    const spendingFixtures = await seededSpendingFixtures(mock);
     const target: Target = {
       baseUrl: mock.baseUrl,
       deployment: run.deployment,
@@ -259,12 +309,16 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
         approver_token_without_resolve_scope: tokens.approver_token_without_resolve_scope,
         service_owner: tokens.service_owner,
         owned_service: tokens.owned_service,
-        // Rev 22: the mock takes `opener` from a service principal; the creator's is one.
-        opener: tokens.creator,
+        // Rev 22: the mock takes `opener` from a person known only through their caller (rev 23), as from a service
+        // principal.
+        opener: tokens.external_person,
+        external_approver: tokens.external_approver,
+        approver_from_surface: tokens.approver_from_surface,
       },
       fixtures: {
         ...MOCK_FIXTURES,
         ...ownedFixtures,
+        ...spendingFixtures,
       },
       clockControl: `${mock.baseUrl}/__mock/advance`,
       mockControl: `${mock.baseUrl}/__mock/control`,

@@ -3,6 +3,7 @@ import type {
   ApprovalCard,
   CardAction,
   CardDegradation,
+  CardFacts,
   CardInput,
   CardPrincipal,
   CardRequirement,
@@ -17,6 +18,12 @@ import { CARD_TEXT, fill } from './text.js';
 export interface FactRow {
   readonly label: string;
   readonly value: string;
+}
+
+/** Whether the card is for a request that is no longer pending: it has no inputs and no actions, and its link rides on the call. */
+export function isFinal(card: ApprovalCard): boolean {
+  const { call } = card.facts;
+  return 'why' in call && call.why === 'final';
 }
 
 function agentText(agent: CardPrincipal): string {
@@ -106,7 +113,7 @@ function requirementNotes(requirement: CardRequirement): string {
 export function requirementsLine(card: ApprovalCard): string | undefined {
   const { requirements } = card.status;
   if (!requirements.some((requirement) => requirement.approvers !== undefined)) return undefined;
-  const pending = !(card.facts.call.kind === 'link' && card.facts.call.why === 'final');
+  const pending = !isFinal(card);
   const parts = requirements.map((requirement) => {
     const label =
       requirement.approvers === undefined || requirement.approvers.length === 0
@@ -216,8 +223,8 @@ export function safeUrl(url: string, max: number = SLACK_LIMITS.buttonUrl): stri
 }
 
 /** The reason a card shows no call, as its fixed sentence. */
-export function whyText(why: 'blocked' | 'not_on_read' | 'unreadable' | 'final'): string {
-  switch (why) {
+export function whyText(call: Extract<CardFacts['call'], { kind: 'link' }>): string {
+  switch (call.why) {
     case 'unreadable':
       return CARD_TEXT.callUnreadable;
     case 'blocked':
@@ -225,8 +232,41 @@ export function whyText(why: 'blocked' | 'not_on_read' | 'unreadable' | 'final')
     case 'not_on_read':
       return CARD_TEXT.callNotOnRead;
     case 'final':
-      return CARD_TEXT.callFinal;
+      return call.unreadable === true ? CARD_TEXT.callUnreadable : CARD_TEXT.callFinal;
   }
+}
+
+/** What a message shows below its call, and the card with the actions the message may offer. */
+export interface MessageParts {
+  readonly card: ApprovalCard;
+  readonly lines: readonly string[];
+  readonly degraded: readonly CardDegradation[];
+}
+
+/**
+ * The lines below the call, and the actions, for a message whose call was rendered as `call`. A message that does not
+ * show the whole call has the card's `proposed` lines, if any, above its `notes`. Where `approveWith` does not let it
+ * offer to approve, it keeps only a rejection and says so: no line stands in for the call.
+ */
+export function messageOf(
+  card: ApprovalCard,
+  call: { readonly shown: boolean; readonly degraded: readonly CardDegradation[] }
+): MessageParts {
+  const whole = call.shown && !call.degraded.includes('call_shortened');
+  const lines = [...(whole ? [] : (card.proposed ?? [])), ...(card.notes ?? [])];
+  const all: readonly CardAction[] = card.actions;
+  const kept = all.filter((action) => !isResolveAction(action) || action.resolution === 'rejected');
+  const allowed = card.approveWith === undefined || (card.approveWith === 'whole_call' && whole);
+  return allowed || kept.length === all.length
+    ? { card, lines, degraded: call.degraded }
+    : {
+        card: { ...card, actions: kept } as ApprovalCard,
+        lines: [
+          card.limitsUnsaid === true ? CARD_TEXT.approveWithheldLimits : CARD_TEXT.approveWithheld,
+          ...lines,
+        ],
+        degraded: ['approve_withheld', ...call.degraded],
+      };
 }
 
 /**

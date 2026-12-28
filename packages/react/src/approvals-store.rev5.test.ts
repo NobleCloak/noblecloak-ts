@@ -21,7 +21,8 @@ import type { Harness, Live } from './testing/approvals-harness.js';
 
 let h: Harness;
 beforeAll(async () => {
-  h = await startHarness();
+  // A deployment that clears the arguments of a finished approval, as every one did before rev 23.
+  h = await startHarness({ argumentsKept: false });
 });
 afterAll(async () => {
   await h.stop();

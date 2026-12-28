@@ -107,7 +107,7 @@ describe('formatCall', () => {
     expect(out.tooLarge).toBe(false);
     expect(out.text).toContain('"big": 10');
     expect(out.text).toContain('[unsupported value]');
-    expect(out.text).toContain('"n": null');
+    expect(out.text).toContain('"n": "[unsupported value]"');
   });
 
   it('is unreadable, not too large and not thrown, when a getter throws', () => {

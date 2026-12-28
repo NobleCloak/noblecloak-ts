@@ -49,6 +49,8 @@ export const KNOWN_POLICY_KINDS = Object.freeze([
   'spending',
   'duplicate_requests',
   'approval_routing',
+  'availability',
+  'call_limit',
 ] as const);
 
 /** Whether `value` is one of the five documented modes. */

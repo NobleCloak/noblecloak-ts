@@ -203,6 +203,10 @@ describe('registering tools as an administrator', () => {
       'tools-principal-owned-seen-by-administrator-users-only',
       'negative-service-principal-does-not-see-a-users-private-tool',
       'rev18-tool-grant-unknown-tool',
+      // Rev 23: what a self policy says of a tool its person cannot see.
+      'rev23-self-policy-tells-nothing-of-a-hidden-tool',
+      // Rev 23: who may say what a tool spends, on a tool a person owns.
+      'rev23-tool-spend-is-an-administrators-to-say',
     ]);
     const missing: string[] = [];
     for (const scenario of scenarios) {

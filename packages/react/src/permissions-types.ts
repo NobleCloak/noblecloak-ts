@@ -8,6 +8,7 @@
  * advertises how policies compose.
  */
 import type { ToolFacts } from './connections-facts.js';
+import type { ToolSpend } from './tool-spend.js';
 import type { EffectiveStore } from './permissions-effective.js';
 import type { PolicyApprover, PolicyRule } from './permissions-rules.js';
 
@@ -35,6 +36,11 @@ export interface PolicyInfo {
   readonly kind: string;
   /** False for a kind the contract does not document: a policy this module cannot evaluate. */
   readonly kindKnown: boolean;
+  /**
+   * Whose policy it is (rev 23 `authority`), as sent: `organization`, or `self` for one a person wrote for their own
+   * calls. Absent, it is the organisation's. Any value but `organization` is shown and never written here.
+   */
+  readonly authority?: string;
   readonly name?: string;
   readonly description?: string;
   /**
@@ -47,6 +53,11 @@ export interface PolicyInfo {
   readonly targets?: 'all' | readonly string[];
   /** The `tool_ref`s of `targets` the service says it cannot enforce the policy on now. */
   readonly unenforcedTargets: readonly string[];
+  /**
+   * For `call_limit`, `spending` and `availability`: `subjects` and `targets` as sent, when one of them holds a member
+   * the module does not know. Such a policy is shown and not edited, since a write would leave that member out.
+   */
+  readonly unknownScope?: { readonly subjects: unknown; readonly targets?: unknown };
   /** The configuration as sent; opaque for a kind the module does not know. */
   readonly config: Readonly<Record<string, unknown>>;
   /** For a `tool_invocation` policy: `config.mode` as sent. */
@@ -101,6 +112,14 @@ export interface ToolInfo {
   readonly facts?: ToolFacts;
   /** Rev 16: true when a `facts` member was sent that this module cannot read in full, so `facts` is left out. */
   readonly factsUnreadable?: true;
+  /** Rev 23: how a call to the tool spends money. Absent: it declares none, or the member could not be read. */
+  readonly spend?: ToolSpend;
+  /** Rev 23: true when a `spend` member was sent that this module cannot read in full, so `spend` is left out. */
+  readonly spendUnreadable?: true;
+  /** Rev 23: the service knows the tool can move money, and it declares no `spend`. */
+  readonly spendMissing?: true;
+  /** Rev 23: a tool the deployment provides itself; nobody changes its registration. */
+  readonly builtIn?: true;
 }
 
 /** The members of `GET /v1/capabilities` this module reads. Never the deployment: only what is advertised. */
@@ -133,11 +152,35 @@ export interface PolicyCapabilityFacts {
   readonly policyForms?: PolicyFormsFacts;
   /** `policies.retire`: a published policy may be retired, and a draft discarded. */
   readonly retire: boolean;
+  /** Rev 23 `policies.call_limits`: policies of kind `call_limit` are taken. Absent: not listed. */
+  readonly callLimits?: true;
+  /** Rev 23 `limits.call_ceiling`: the built-in ceiling on each caller's calls, where call limits are served. */
+  readonly callCeiling?: { readonly calls: number; readonly per: 'minute' };
+  /** Rev 23 `policies.spending_limits`: policies of kind `spending` are taken, and tools say how they spend. */
+  readonly spendingLimits?: true;
+  /** Rev 23 `policies.availability`: policies of kind `availability` are taken. */
+  readonly availability?: true;
+  /** Rev 23 `tools.built_in`: the tools the deployment provides are listed on request. */
+  readonly builtInTools?: true;
+}
+
+/** What a published `spending` policy has used in its current period (`GET /v1/policies/{id}/spending`). */
+export interface SpendingUsage {
+  /** When the period ends and the total starts again. */
+  readonly resetsAt: string;
+  readonly limit: { readonly amount: number; readonly currency: string };
+  readonly total: 'each' | 'together';
+  /** `together` only: what everyone the policy covers has used. */
+  readonly spent?: number;
+  /** `each` only: a page of the callers that have used some, highest first; empty for `together`. */
+  readonly callers: readonly { readonly caller: PolicySubject; readonly spent: number }[];
+  /** `each` only: the cursor of the next page of callers. */
+  readonly next?: string;
 }
 
 /** The codes of a refusal the store gives without a request. */
 export type PermissionsPreconditionCode =
-  /** Authoring is off: not advertised, turned off by the host, or refused once with 403. */
+  /** Authoring is off: not advertised, turned off by the host, or off since a write showed that the caller is no administrator. */
   | 'read_only'
   /** Publishing is not advertised. */
   | 'publish_not_offered'
@@ -151,8 +194,14 @@ export type PermissionsPreconditionCode =
   | 'unsaved_changes'
   /** Two published policies govern the pair: the cell is not editable. */
   | 'pair_conflict'
-  /** The module edits `tool_invocation` policies only. */
+  /**
+   * This write does not take a policy of this kind. `create` takes `tool_invocation`, `call_limit`, `spending` and
+   * `availability`; `update` takes the last three, unchanged in kind; the editor, the cells and an import take
+   * `tool_invocation`.
+   */
   | 'kind_not_editable'
+  /** The policy is not the organisation's (rev 23 `authority`): a person wrote it for their own calls, and only they write it. */
+  | 'authority_not_editable'
   /** The policy's targets were not stated by the service, and a write without them would mean every tool. */
   | 'targets_not_stated'
   /** A simulation named a run where `runs` is not advertised. */
@@ -166,7 +215,22 @@ export type PermissionsPreconditionCode =
   /** The working copy holds rules or approvers the contract refuses (`checkRules` names them): nothing is sent. */
   | 'rules_invalid'
   /** The organisation's break-glass setting is not served here (`approval_routing` is not in `policy_forms`). */
-  | 'approval_routing_not_offered';
+  | 'approval_routing_not_offered'
+  /** The service does not list the feature of this kind of policy. */
+  | 'kind_not_offered'
+  /** The policy's configuration holds something this module cannot read, which a write would drop. */
+  | 'config_not_known';
+
+/** A provider an `availability` policy can name: `ref` is a registration's `provider_ref`, `name` its own name. */
+export interface ProviderOption {
+  readonly ref: string;
+  readonly name: string;
+}
+
+/** What `spendingUsage` answers. */
+export type SpendingUsageResult =
+  | { readonly ok: true; readonly usage: SpendingUsage }
+  | { readonly ok: false; readonly error: PermissionsError };
 
 /**
  * What went wrong, derived from the status and the problem code and never from prose. API problems are returned, never
@@ -218,7 +282,17 @@ export type PermissionsError = {
       readonly local?: true;
     }
   | { readonly kind: 'unauthorized'; readonly code: string; readonly local?: true }
-  | { readonly kind: 'forbidden'; readonly code: string; readonly local?: true }
+  | {
+      /**
+       * A 403, or `written_as_own_rule` (rev 23, no `status`): the service took the write and saved it as a rule for the
+       * writer's own calls, a draft that is not in force and that this module neither lists nor publishes.
+       */
+      readonly kind: 'forbidden';
+      readonly code: string;
+      readonly local?: true;
+      /** On `written_as_own_rule`: the draft the service saved. */
+      readonly policyId?: string;
+    }
   | { readonly kind: 'not_found'; readonly code: string; readonly local?: true }
   | { readonly kind: 'invalid_request'; readonly code: string; readonly local?: true }
   | { readonly kind: 'rate_limited'; readonly code: string; readonly local?: true }
@@ -260,9 +334,48 @@ export interface UsePoliciesOptions {
  */
 export type PoliciesStatus = 'idle' | 'loading' | 'ready' | 'unavailable' | 'error';
 
-/** How a policy of another kind is shown: a `duplicate_requests` setting, or a policy the module cannot evaluate. */
+/** Someone an `availability` policy lists: a role by its bare key, or a user by id. */
+export type AvailabilityEntry = { readonly role: string } | { readonly user: string };
+
+/**
+ * How a policy the grid does not hold is shown: a setting of another kind, a person's own rule (`self_policy`), or a
+ * policy the module cannot evaluate.
+ */
 export type OtherPolicyView =
   | { readonly kind: 'approval_routing'; readonly breakGlass: boolean }
+  | {
+      /** Rev 23: who may connect to a provider (`connect`) or attach a tool (`attach`). */
+      readonly kind: 'availability';
+      readonly actions: readonly string[];
+      /** The providers `connect` covers; absent for every one. */
+      readonly providers?: readonly string[];
+      /** `only`: those listed may. `except`: everyone but those listed may. */
+      readonly list: 'only' | 'except';
+      readonly people: readonly AvailabilityEntry[];
+    }
+  | {
+      /** Rev 23: how many calls each caller the policy covers may make in one `per`. */
+      readonly kind: 'call_limit';
+      readonly calls: number;
+      readonly per: 'minute' | 'hour' | 'day';
+      /** Those the limit does not cover; empty where it excepts nobody. */
+      readonly except: readonly PolicySubject[];
+    }
+  | {
+      /** Rev 23: how much may be spent. */
+      readonly kind: 'spending';
+      /** In whole units of `currency`. */
+      readonly amount: number;
+      readonly currency: string;
+      readonly per: 'day' | 'month';
+      readonly total: 'each' | 'together';
+      /** What a call that would pass the limit gets; `deny` where the policy does not say. */
+      readonly over: 'deny' | 'ask';
+      /** The IANA zone whose calendar the period follows; `UTC` where the policy does not say. */
+      readonly timeZone: string;
+      readonly except: readonly PolicySubject[];
+    }
+  | { readonly kind: 'self_policy' }
   | {
       readonly kind: 'duplicate_requests';
       readonly afterRejection: string;
@@ -276,7 +389,7 @@ export interface OtherPolicy {
   readonly view: OtherPolicyView;
 }
 
-/** The policies of every kind but `tool_invocation`, read-only. */
+/** The policies of every kind but `tool_invocation`, and any that is not the organisation's (rev 23), read-only. */
 export interface OtherPoliciesState {
   readonly status: 'idle' | 'loading' | 'ready' | 'error';
   readonly policies: readonly OtherPolicy[];
@@ -297,8 +410,11 @@ export interface SuggestedState {
 /** Whether the module may author, and why not. */
 export interface AuthoringState {
   readonly readOnly: boolean;
-  /** `not_offered`: `policies.author` is not advertised. `host`: `readOnly` was passed. `forbidden`: a write was refused with 403. */
-  readonly reason?: 'not_offered' | 'host' | 'forbidden';
+  /**
+   * `not_offered`: `policies.author` is not advertised. `host`: `readOnly` was passed. `forbidden`: a write was refused
+   * with 403, or saved as the writer's own rule (`written_as_own_rule`). `not_editable`, in the editor of one policy alone: it is of a kind or an authority the module does not write.
+   */
+  readonly reason?: 'not_offered' | 'host' | 'forbidden' | 'not_editable';
   /** A draft may be published: authoring is on and `policies.publish` is advertised. */
   readonly canPublish: boolean;
   /** A published policy may be retired and a draft discarded: authoring is on and `policies.retire` is advertised. */
@@ -342,9 +458,19 @@ export interface PoliciesSnapshot {
   readonly sideErrors: {
     readonly roles?: PermissionsError;
     readonly connections?: PermissionsError;
+    readonly builtInTools?: PermissionsError;
   };
-  /** The drafts known to the store (the Drafts tray). A pending draft of a published policy is known only once read. */
+  /**
+   * The drafts known to the store that the Drafts tray lists: every kind but `call_limit`, `spending` and
+   * `availability`. A pending draft of a published policy is known only once read.
+   */
   readonly drafts: readonly DraftEntry[];
+  /** The drafts of `call_limit`, `spending` and `availability` policies, which their own sections list. */
+  readonly limitDrafts?: readonly DraftEntry[];
+  /** The tools the deployment provides (`tools.built_in`), for the limit screens; `tools` does not hold them. */
+  readonly builtInTools?: readonly ToolInfo[];
+  /** The providers of the registrations listed, for an `availability` policy to name. */
+  readonly providers?: readonly ProviderOption[];
   readonly authoring: AuthoringState;
   /** The ids of the policies with a write in flight. */
   readonly busy: ReadonlySet<string>;
@@ -524,6 +650,8 @@ export interface ConsideredEntry {
   readonly subject?: PolicySubject;
   /** On a default: which one (for example `default`). */
   readonly source?: string;
+  /** Rev 23: `self` on a policy the person wrote for their own calls; absent for the organisation's. */
+  readonly authority?: string;
   /** The policy's name, when the list has it. */
   readonly name?: string;
   /** Whether the service used this entry to reach the decision (rev 11), as sent; absent when it did not say. */
@@ -634,8 +762,19 @@ export interface PoliciesStore {
     mode: string,
     options?: { readonly name?: string }
   ): Promise<CellWriteResult>;
-  /** Creates a draft policy. */
+  /**
+   * Creates a draft policy: a `tool_invocation`, or (where the service lists the feature) a `call_limit`, a `spending`
+   * or an `availability` one. Another kind is refused with `kind_not_editable`.
+   */
   create(write: PolicyWorkingCopy): Promise<PolicyWriteResult>;
+  /**
+   * Writes the next draft of a `call_limit`, `spending` or `availability` policy, only while its newest version is
+   * still `seen` (else `draft_changed`, and nothing is written). A `seen` whose configuration the module cannot read
+   * in full is refused with `config_not_known`. A `tool_invocation` policy is written through its editor.
+   */
+  update(id: string, seen: PolicyInfo, write: PolicyWorkingCopy): Promise<PolicyWriteResult>;
+  /** What the published `spending` policy `id` has used; with `cursor`, the next page of an `each` limit's callers. */
+  spendingUsage(id: string, cursor?: string): Promise<SpendingUsageResult>;
   /**
    * Publishes the pending draft of `id` when it is `shown`, the draft the caller showed (a Drafts tray entry's
    * `policy`, or what an editor loaded). The versions are read again first; a pending draft of another version, or the
@@ -687,6 +826,8 @@ export interface PoliciesController extends PoliciesSnapshot {
   refresh(): Promise<void>;
   setCell: PoliciesStore['setCell'];
   create: PoliciesStore['create'];
+  update: PoliciesStore['update'];
+  spendingUsage: PoliciesStore['spendingUsage'];
   publish: PoliciesStore['publish'];
   retire: PoliciesStore['retire'];
   discardDraft: PoliciesStore['discardDraft'];

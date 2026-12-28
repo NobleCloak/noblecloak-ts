@@ -82,6 +82,8 @@ describe('on the default service', () => {
       transports: ['mcp', 'a2a'],
       // The mock advertises rev 16's `tools.facts` on every deployment.
       toolFacts: true,
+      // And, where it authors policies, rev 23's `policies.spending_limits`.
+      toolSpend: true,
     });
     expect(s.administration).toEqual({ readOnly: false });
   });

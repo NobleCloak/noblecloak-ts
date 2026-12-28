@@ -2,7 +2,11 @@ import { describe, expect, it } from 'vitest';
 
 import { BREAKS } from '../mock/breaks.js';
 import { loadCommittedDocument } from '../spec/testing.js';
-import { MOCK_FIXTURES, seedOwnedFixtures } from '../conformance/against-mock.js';
+import {
+  MOCK_FIXTURES,
+  seedOwnedFixtures,
+  seededSpendingFixtures,
+} from '../conformance/against-mock.js';
 import { startMock } from '../mock/serve.js';
 import type { Report, ScenarioResult } from '../conformance/types.js';
 import { formatSkipWarning, unconfiguredSkips } from '../conformance/run.js';
@@ -88,7 +92,14 @@ describe('nc-conform against a running mock', () => {
     try {
       const t = await mock.tokens();
       const owned = await seedOwnedFixtures(mock);
+      const seeded = await seededSpendingFixtures(mock);
       const flags: Record<string, string> = {
+        ...(seeded.built_in_tool_id === undefined
+          ? {}
+          : { '--built-in-tool-id': seeded.built_in_tool_id }),
+        ...(seeded.over_limit_approval_id === undefined
+          ? {}
+          : { '--over-limit-approval-id': seeded.over_limit_approval_id }),
         ...(owned.revoked_owned_approval_id === undefined
           ? {}
           : { '--revoked-owned-approval-id': owned.revoked_owned_approval_id }),
@@ -116,6 +127,8 @@ describe('nc-conform against a running mock', () => {
         '--owned-service-token': t.owned_service,
         // Rev 22: the mock takes `opener` from a service principal; the creator's is one.
         '--opener-token': t.creator,
+        '--external-approver-token': t.external_approver,
+        '--approver-from-surface-token': t.approver_from_surface,
         '--clock-control': `${mock.baseUrl}/__mock/advance`,
         '--mock-control': `${mock.baseUrl}/__mock/control`,
         '--reserved-tool-ref': MOCK_FIXTURES.reserved_tool_ref,
@@ -184,6 +197,24 @@ describe('nc-conform against a running mock', () => {
     expect(noMember.err).toContain('--member-token');
   }, 240_000);
 
+  it('exits 1 without --external-approver-token, naming the flag and the three scenarios that need it', async () => {
+    const without = await run({ omit: ['--external-approver-token'] });
+    expect(without.code).toBe(1);
+    expect(without.err).toContain('WARNING: 3 scenario(s) did not run');
+    expect(without.err).toContain('rev23-stated-member-may-not-resolve:');
+    expect(without.err).toContain('rev23-stated-member-may-not-resolve-from-the-approver-surface:');
+    expect(without.err).toContain('rev23-self-policy-is-written-by-no-external-person:');
+    expect(without.err).toContain('--external-approver-token');
+  }, 240_000);
+
+  it('exits 1 without --approver-from-surface-token, naming the flag and the scenario that needs it', async () => {
+    const without = await run({ omit: ['--approver-from-surface-token'] });
+    expect(without.code).toBe(1);
+    expect(without.err).toContain('WARNING: 1 scenario(s) did not run');
+    expect(without.err).toContain('rev23-stated-member-may-not-resolve-from-the-approver-surface:');
+    expect(without.err).toContain('(pass --approver-from-surface-token)');
+  }, 240_000);
+
   it('exits 1 without --approver-surface-token, naming the flag and the two scenarios that need it; 0 with --allow-skips', async () => {
     const noSurface = await run({ omit: ['--approver-surface-token'] });
     expect(noSurface.out).toContain('0 failed');
@@ -203,9 +234,12 @@ describe('nc-conform against a running mock', () => {
     const noScopeless = await run({ omit });
     expect(noScopeless.out).toContain('0 failed');
     expect(noScopeless.code).toBe(1);
-    expect(noScopeless.err).toContain('WARNING: 2 scenario(s) did not run');
+    expect(noScopeless.err).toContain('WARNING: 3 scenario(s) did not run');
     expect(noScopeless.err).toContain('user-token-without-resolve-scope-is-insufficient-scope');
     expect(noScopeless.err).toContain('available-actions-hidden-without-resolve-scope');
+    expect(noScopeless.err).toContain(
+      'rev23-over-by-is-not-for-an-approver-whose-token-may-not-resolve'
+    );
     expect(noScopeless.err).toContain('--approver-token-without-resolve-scope');
     const allowed = await run({ omit, extra: ['--allow-skips'] });
     expect(allowed.code).toBe(0);

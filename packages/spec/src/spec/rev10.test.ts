@@ -43,12 +43,14 @@ describe('policy kinds', () => {
   it('PolicyKind is an open string of the documented kinds, and both Policy and PolicyWrite use it', () => {
     const kind = obj(schemas.PolicyKind, 'PolicyKind');
     expect(kind.type).toBe('string');
-    // Rev 16 adds approval_routing to rev 10's three.
+    // Rev 16 adds approval_routing to rev 10's three, and rev 23 availability and call_limit.
     expect(kind['x-noblecloak-known-values']).toEqual([
       'tool_invocation',
       'spending',
       'duplicate_requests',
       'approval_routing',
+      'availability',
+      'call_limit',
     ]);
     expect(flat(kind.description)).toContain('never as a decision');
     const ref = '#/components/schemas/PolicyKind';
@@ -64,19 +66,21 @@ describe('policy kinds', () => {
     const kind = obj(schemas.PolicyKind, 'PolicyKind');
     expect(kind.enum).toBeUndefined();
     expect(flat(kind.description)).toContain(
-      'Known values: tool_invocation | spending | duplicate_requests | approval_routing.'
+      'Known values: tool_invocation | spending | duplicate_requests | approval_routing | availability | call_limit.'
     );
     expect(closed.schema('PolicyKind')('a_kind_from_the_future')).toBe(true);
   });
 
   it('PolicyConfig is a named anyOf of the closed configurations, which createPolicy cites', () => {
     const config = obj(schemas.PolicyConfig, 'PolicyConfig');
-    // Rev 16 adds ApprovalRoutingConfig to rev 10's three.
+    // Rev 16 adds ApprovalRoutingConfig to rev 10's three, and rev 23 AvailabilityConfig and CallLimitConfig.
     expect(config.anyOf).toEqual([
       { $ref: '#/components/schemas/ToolInvocationConfig' },
       { $ref: '#/components/schemas/SpendingConfig' },
       { $ref: '#/components/schemas/DuplicateRequestsConfig' },
       { $ref: '#/components/schemas/ApprovalRoutingConfig' },
+      { $ref: '#/components/schemas/AvailabilityConfig' },
+      { $ref: '#/components/schemas/CallLimitConfig' },
     ]);
     // No if/then on the policy: closeSchema would stop checking undeclared fields under it.
     expect(obj(schemas.Policy, 'Policy').if).toBeUndefined();
@@ -197,6 +201,8 @@ describe('the policy shape', () => {
       'tool',
       'subject_type',
       'state',
+      // Rev 23: whose policies, the organisation's or a person's own.
+      'authority',
       '#/components/parameters/Cursor',
       '#/components/parameters/Limit',
     ]);

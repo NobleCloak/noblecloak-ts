@@ -1,11 +1,16 @@
 // @vitest-environment jsdom
-import { cleanup } from '@testing-library/react';
+import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 
 import { readProposal } from '../approvals-proposal.js';
-import type { ApprovalDetailState, JsonObject } from '../approvals-types.js';
+import type {
+  ApprovalDetailState,
+  ApprovalRequestController,
+  JsonObject,
+} from '../approvals-types.js';
 import { cardsOf, queueRows, renderController } from '../testing/component-harness.js';
 import { detailStates, fakeController } from '../testing/fake-controller.js';
+import { ApprovalRequest } from './ApprovalRequest.js';
 
 afterEach(cleanup);
 
@@ -85,6 +90,34 @@ describe('a card under an argument view (rev 22)', () => {
   });
 });
 
+describe('a finished request that kept its arguments (rev 23)', () => {
+  const finished = (extra: Record<string, unknown>) => {
+    const { resolved } = detailStates('apr_1', { arguments: { card: '•••• 4242' } });
+    const approval = 'approval' in resolved ? resolved.approval : {};
+    const request = {
+      ...resolved,
+      approval: { ...approval, ...extra, state: 'consumed' },
+      retry: () => undefined,
+    } as ApprovalRequestController;
+    return render(<ApprovalRequest request={request} />);
+  };
+
+  it('heads a viewed call by what the request showed, and a whole one as before', () => {
+    finished(view());
+    expect(text()).toContain('What this request showed of the call');
+    expect(text()).not.toContain('is allowed to show it');
+    cleanup();
+    finished({});
+    expect(text()).toContain('The full call, as returned for this request');
+  });
+
+  it('does not tell a reader to check before approving what nobody can answer any more', () => {
+    finished({ requester_match: 'none' });
+    expect(text()).toContain('•••• 4242');
+    expect(text()).not.toContain('could not be matched');
+  });
+});
+
 describe('the views of a proposal preview (rev 22)', () => {
   const read = (views: unknown) =>
     readProposal('tool:noblecloak:propose-policy-set', undefined, { loosening: [], views });
@@ -100,12 +133,16 @@ describe('the views of a proposal preview (rev 22)', () => {
       proposal: {
         preview: {
           views: [
-            { toolRef: 'mcp:a:b', showsMore: true },
-            { toolRef: 'mcp:a:c', showsMore: false },
+            { subject: undefined, toolRef: 'mcp:a:b', showsMore: true },
+            { subject: { kind: 'role', key: 'x' }, toolRef: 'mcp:a:c', showsMore: false },
           ],
         },
       },
     });
+    expect(
+      read([{ tool_ref: 'mcp:a:b', view: {}, shows_more: true, subject: { type: 'service' } }])
+        .status
+    ).toBe('unreadable');
     expect(read([{ tool_ref: 'mcp:a:b', view: {} }]).status).toBe('unreadable');
     expect(read('all').status).toBe('unreadable');
   });

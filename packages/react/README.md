@@ -192,8 +192,19 @@ To read the request yourself (for example to act on its status), pass the hook's
   masked and withheld fields with the policy's descriptions and say how many are withheld; the arguments shown in
   full are headed as what the request is allowed to show, not as the full call. Where it says `requester_match: 'none'`, both warn the approver that the requester could not be
   matched to a member. The preview of a proposed policy set says when its view lets approvers see more
-  (`preview.views[].shows_more`). The new label keys begin `view…`, `proposalView…`, plus `callViewHeading` and
+  (`preview.views[].shows_more`), and for which role or service principal when the entry has a `subject`. The new label keys begin `view…`, `proposalView…`, plus `callViewHeading` and
   `requesterUnmatched`.
+- An approval over a spending limit (contract rev 23, `over_limits`): above the decision buttons, and in the
+  confirmation of "Approve selected", the card and the detail say which limit the call would pass, by how much where
+  the reader is told (`over_by`), and when it resets. An entry the module cannot read is reported as a limit it cannot
+  show, never left out silently.
+- A finished approval (contract rev 23): where the service lists `approvals.arguments_kept` it returns what the
+  approval showed after it is consumed, rejected, expired or withdrawn, to the people who may read its arguments. The
+  detail, the card and `<ApprovalRequest />` show it with the same masked and withheld fields; a viewed call shown in
+  full is headed "What this request showed of the call" (`callViewFinalHeading`). It says what the request showed, not
+  who read it. When the service kept nothing (`arguments_state: 'final'`), the digest is shown as before. A decision and
+  a stream event carry no arguments, so a card decided in this session is read again when it comes back in History.
+  The warning about an unmatched requester is shown only while the request is pending.
 - `<ApprovalRequest />` takes either `id` with the `useApprovalRequest` options, or `request` (a hook result), plus `className`, `labels` and `onSignIn`, as `<Approvals />` does. It is
   read-only: it has no Approve, Deny or Close. To decide a request, open it from `useApprovals`.
 - `useApprovalRequest` alone brings no component and no stylesheet (the build asserts it, as for `useApprovals`).
@@ -482,14 +493,16 @@ The person decides on a **fresh read of that one request**, and what the read re
   approver can close it; the panel is not a substitute for it, it reads only some members of the call), read from the call and from the `preview` the single read
   serves to a reader who may approve it. Any other approval has no panel, whatever it carries. The panel
   shows, each when it has something to show:
-  - **Policies**: grouped by subject (Everyone, then each role, then agents), one line per policy, with the
+  - **Policies**: grouped by subject (Everyone, then each role, then agents, then service principals), one line per policy, with the
     tool, the mode (`Allowed`, `Ask first`, `Escalate to approvers`, `Denied`, `Not granted`) and the row kind
-    (baseline, role row, tightening). A tool `mcp:{server}/{surface}/{tool}` is shown as "tool on server"; the
+    (baseline, role row, tightening, and from contract revision 23 service row). A tool `mcp:{server}/{surface}/{tool}` is shown as "tool on server"; the
     full reference is the line's tooltip.
-  - **What changes**: each `loosening` entry as "subject on tool: from → to", or "Approving loosens no policy."
-    when the preview lists none. Only a reader served a preview sees this section, and the page never says
-    "loosens no policy" without one. The line is about policy modes only; tool grants and new tools are listed in their own sections.
-  - **Has no effect**: the `ineffective` rows, `role` rows a tighter policy for everyone shadows.
+  - **What changes**: each `loosening` entry as "subject on tool: from → to", or "None of the proposed policies
+    loosens anything." when the preview lists none. Only a reader served a preview sees this section, and the page never
+    says so without one. The line is about the modes of the proposed policies only; tool grants, new tools and the
+    binding of the agent are listed in their own sections. A changed binding can loosen what a service principal gets for
+    a tool; the preview reports that only where the set has a service row for that service principal and tool.
+  - **Has no effect**: the `ineffective` rows, `role` and `service` rows a tighter policy for everyone shadows.
   - **Tools granted**: the call's `tool_grants` (or the preview's `grants` when the call lists none), under
     the agent's id when the proposal names one.
   - **New tools to register** and the **agent**: the `tools` of the call, and the agent with the service
@@ -621,7 +634,7 @@ export function PolicyTable({ getToken }: { getToken: () => Promise<string> }) {
 ```
 
 - `usePolicies` returns the lists, the role × tool `matrix`, the drafts and whether authoring is on, plus
-  `setCell`, `create`, `publish(id, shown)`, `retire(id)`, `discardDraft(id, shown?)`, `editor(id)` and `simulation(id)`. `usePolicyEditor(policies, id)` and
+  `setCell`, `create`, `update(id, seen, write)`, `spendingUsage(id, cursor?)`, `publish(id, shown)`, `retire(id)`, `discardDraft(id, shown?)`, `editor(id)` and `simulation(id)`. `usePolicyEditor(policies, id)` and
   `usePolicySimulate(policies, id)` bind one policy's editor and dry run; `createPoliciesStore` is the store without
   React. `useEffectivePolicies(policies)` binds the effective view. The components are `Permissions`,
   `PolicyEditor`, `PolicySimulation`, `EffectiveAccess`, `PolicyRoundTrip` and `ModeLegend`; every word is in their `labels`, and every
@@ -651,9 +664,46 @@ export function PolicyTable({ getToken }: { getToken: () => Promise<string> }) {
 - **Approval routing.** Where `policy_forms` lists `approval_routing`, `Permissions` shows the organisation's break-glass
   setting (on unless a published `approval_routing` policy says otherwise). Changing it writes the next draft of
   the published `approval_routing` policy in force and publishes it (or creates and publishes one when none is
-  published): `setApprovalRouting(breakGlass)`.
+  published): `setApprovalRouting(breakGlass)`. It never writes over a pending draft somebody else wrote: it answers
+  `draft_changed`, and that draft is then in the Drafts tray, to publish or discard first. The table of tools never
+  marks it as a pending draft.
+- **Limits** (contract revision 23). Where the service lists `policies.call_limits` or `policies.spending_limits`,
+  `Permissions` has a "Limits" section: each limit with its state and one sentence that says what it does, the built-in
+  ceiling on calls (`limits.call_ceiling`), whose "Change" starts an all-tools, by-the-minute limit for the
+  organisation (while a published limit for everyone, on all tools by the minute, already replaces the ceiling, the
+  row names it and has no "Change"), and, to an administrator, a form. The form asks calls or spending, who, each or together (spending,
+  nothing chosen in advance), which tools, how much, what happens over it, the exceptions and a name, and its sentence
+  changes as it is filled in. The time zone starts as the browser's. An amount is digits with an optional point and no
+  more decimals than the currency has: a comma, a symbol or a space is refused, never read as another number. Before a
+  publish, the published limits of the same kind that name some of the same callers and tools are listed (for
+  spending, in the same currency; a role and a user are not matched: the policies do not say who holds a role). A published spending limit shows what is used and
+  when it resets (`spendingUsage(id, cursor?)`); with `each`, the callers are read when they are opened, and a reader
+  the service refuses is shown nothing of it. Tools that can move money and declare no `spend` are named; with
+  `onOpenTool(tool)` each name is a button.
+- **Who may connect or attach** (contract revision 23). Where the service lists `policies.availability`, a section of
+  that name lists and writes `availability` policies the same way. One with an action other than `connect` or
+  `attach`, or that names tools and does not cover `attach`, counts as holding something the module cannot read.
+- **Writing those three kinds.** `create(write)` takes them, and `update(id, seen, write)` writes the next draft only
+  while the newest version is still `seen`: otherwise it answers `draft_changed`, and the form keeps what was typed. A
+  version that holds something the module cannot read, in its configuration or in whom or what it covers, the listed
+  one or a pending draft, is shown as sent and is never edited or published from its section (`config_not_known`). Their drafts are listed in their own section (`limitDrafts`), never on the
+  grid or in the Drafts tray. A form open in one of the sections stays as typed through `controller.refresh()`: the
+  sections are hidden while it reads, and while a failed read shows its error. Without authoring the sections are
+  read-only. A write the organisation's plan does not cover is refused with the service's reason, and authoring stays
+  on. Where a feature is not listed, a policy of that
+  kind is under "Other policies": a `call_limit` or `availability` one in words, a `spending` one as sent.
+- **Policies it shows and does not write.** A policy under "Other policies" or in one of those sections says "not
+  enforced: " and the tool for each tool the service says it does not enforce that policy on. A policy whose
+  `authority` is not `organization`, such as a rule a person wrote for their own calls, is never on the grid or in the
+  Drafts tray; if the service lists one it is under "Other policies". The policy editor opens such a policy, and a
+  `call_limit`, `spending` or `availability` one, read-only, whoever reads it (`authoring.reason` is `not_editable`),
+  and a save, a publish or a discard of a policy with another authority is refused without a request
+  (`authority_not_editable`). A service may save a new policy that names its writer alone as that person's own rule,
+  when they are no administrator: the module reports that as an error (`written_as_own_rule`, with the draft's id),
+  never as a saved draft, and stops offering writes, as it does after a refusal with 403. The module does not ask for a
+  person's own rules (`GET /v1/policies?authority=self`) and has no screen to write them.
 - **The dry run** shows, for each considered policy, the rule that decided it or the facts the call did not carry, and
-  the facts missing from the call overall.
+  the facts missing from the call overall. A person's own rule is marked "their own rule".
 - A cell shows the published policy that governs the pair (mode, name, version, author), or "No policy" and that the
   deployment's default applies. What the five modes mean on the wire is in
   [The ladder](../../docs/the-ladder.md).
@@ -717,6 +767,14 @@ export function ToolServers({ getToken }: { getToken: () => Promise<string> }) {
   tool's whole map of facts (`updateToolFacts(toolId, facts | null)`, which sends `{ facts }` alone; none removes
   them), and a refusal that names a fact is shown at its row. A tool whose `facts` the module cannot read is not edited,
   since a save would replace what it could not show.
+- **How a tool spends** (contract revision 23). Where the service lists `policies.spending_limits` and the caller is
+  not known to be no administrator, the tools table has a Spending column, on any registration, that says whether the
+  tool declares how it spends. Its Edit opens where the amount is, whether it is written in whole or minor units, and
+  where the currency is or which it always is, with an example of what a call will count as ("`amount: 1250` will count
+  as $12.50"). Minor units are read by ISO 4217: do not declare them for a tool whose provider counts a currency
+  otherwise (Stripe does for MGA, ISK and UGX). `updateToolSpend(toolId, spend | null)` sends `{ spend }` alone;
+  a 403 turns administration off, except `entitlement_required`, whose reason the editor shows. A `spend` the module cannot read is neither edited nor removed.
+  A tool the deployment provides is not listed here; the Permissions module's limit form shows what it spends.
 - **Reconnect.** The list offers Reconnect where the caller's credential is not in use (an OAuth authorization starts
   at once; a token or consent opens the registration), and an open registration offers authorizing again, replacing a
   token, linking again and giving consent again. `catalog` takes the host's presets (`ConnectionPreset`), each a tile
@@ -736,7 +794,8 @@ export function ToolServers({ getToken }: { getToken: () => Promise<string> }) {
 Known limits:
 
 - **Who is an administrator** is learned from the service: the module offers the administrator's changes until a
-  change is refused with 403, then stops offering them. Pass `readOnly` when the app already knows.
+  change is refused with 403, then stops offering them (a plan's refusal of a tool's `spend`,
+  `entitlement_required`, is not counted). Pass `readOnly` when the app already knows.
 - **No roster.** Who has linked a credential is not shown, administrators included; the contract has no such read.
 - **Approvals blocked on a link** (`Approval.blocked_on`) are not shown here; that belongs to the Approvals module.
 

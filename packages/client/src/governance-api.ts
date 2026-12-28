@@ -26,6 +26,36 @@ export type PolicySetProposal = Schemas['PolicySetProposal'];
 export type Agent = Schemas['Agent'];
 /** What an opener that keeps the arguments says about a call (rev 22, `approvals.opener_view`). */
 export type OpenerStatement = Schemas['OpenerStatement'];
+export type Policy = Schemas['Policy'];
+export type PolicyWrite = Schemas['PolicyWrite'];
+export type Tool = Schemas['Tool'];
+export type ToolWrite = Schemas['ToolWrite'];
+export type ToolPatch = Schemas['ToolPatch'];
+/**
+ * What a `spending` policy has used (rev 23), with the cursor of the next page of `callers` or null. `total` says which
+ * it carries: `spent` for a `together` limit, `callers` for an `each` one.
+ */
+export type PolicySpending = Pick<Schemas['PolicySpending'], 'period' | 'limit'> & {
+  readonly next: string | null;
+} & (
+    | { readonly total: 'together'; readonly spent: number; readonly callers?: never }
+    | {
+        readonly total: 'each';
+        readonly callers: NonNullable<Schemas['PolicySpending']['callers']>;
+        readonly spent?: never;
+      }
+  );
+
+/** Whether a spending read carries what its `total` says it does. */
+const carriesItsTotal = (data: Record<string, unknown>): boolean =>
+  data.total === 'together'
+    ? typeof data.spent === 'number'
+    : data.total === 'each' && Array.isArray(data.callers);
+/** One page of a list: its rows, and the cursor of the next page or null. */
+export interface Page<T> {
+  readonly rows: T[];
+  readonly next: string | null;
+}
 
 export interface ApiOptions {
   readonly baseUrl: string;
@@ -77,11 +107,47 @@ function problemOf(status: number, error: unknown): Problem {
   };
 }
 
+/**
+ * A list envelope as a page. One that is not a list, or whose cursor is neither a string nor null, is an unreadable
+ * answer, not an empty one: reading it as "no approvals" would leave answered approvals alone.
+ */
+function pageOf<T>(data: unknown, envelope: Record<string, unknown>, what: string): Page<T> {
+  if (!Array.isArray(data))
+    throw new ModuleApiError('unreachable', `/v1 answered ${what} page whose data is not an array`);
+  const meta = isObject(envelope.meta) ? envelope.meta : {};
+  const next: unknown = meta.next ?? null;
+  if (next !== null && typeof next !== 'string')
+    throw new ModuleApiError(
+      'unreachable',
+      `/v1 answered ${what} page whose meta.next is not a string or null`
+    );
+  return { rows: data as T[], next };
+}
+
 /** The capability feature a deployment lists when it takes caller tags and the `tag` filter (rev 21). */
 const TAGS_FEATURE = 'approvals.tags';
 
 /** The capability feature a deployment lists when it takes an `opener` statement (rev 22). */
 const OPENER_VIEW_FEATURE = 'approvals.opener_view';
+
+/** The capability feature a deployment lists when a person may write policies for their own calls (rev 23). */
+const SELF_TIGHTENING_FEATURE = 'policies.self_tightening';
+
+/** The capability feature a deployment lists when it takes policies of kind `availability` (rev 23). */
+const AVAILABILITY_FEATURE = 'policies.availability';
+
+/** The capability feature a deployment lists when it takes policies of kind `call_limit` (rev 23). */
+const CALL_LIMITS_FEATURE = 'policies.call_limits';
+
+/** The capability feature a deployment lists when it takes spending limits and a tool's `spend` (rev 23). */
+const SPENDING_LIMITS_FEATURE = 'policies.spending_limits';
+
+/** The policy kinds only a deployment that lists a feature takes, with that feature. */
+const FEATURE_OF_KIND: ReadonlyMap<string, string> = new Map([
+  ['availability', AVAILABILITY_FEATURE],
+  ['call_limit', CALL_LIMITS_FEATURE],
+  ['spending', SPENDING_LIMITS_FEATURE],
+]);
 
 /** Everything a governed runtime asks of `/v1`. */
 export class GovernanceApi {
@@ -358,10 +424,9 @@ export class GovernanceApi {
     state: Schemas['ApprovalState'],
     cursor?: string,
     options?: { readonly tags?: readonly string[] }
-  ): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> {
+  ): Promise<Answer<Page<Approval>>> {
     const tags = options?.tags;
-    const send = (): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> =>
-      this.#listPage(state, cursor, tags);
+    const send = (): Promise<Answer<Page<Approval>>> => this.#listPage(state, cursor, tags);
     return this.#hasTags(tags)
       ? this.#requiring(TAGS_FEATURE, send)
       : this.#listPage(state, cursor);
@@ -371,7 +436,7 @@ export class GovernanceApi {
     state: Schemas['ApprovalState'],
     cursor: string | undefined,
     tags?: readonly string[]
-  ): Promise<Answer<{ readonly rows: Approval[]; readonly next: string | null }>> {
+  ): Promise<Answer<Page<Approval>>> {
     return this.#call(
       () =>
         this.#client.GET('/v1/approvals', {
@@ -384,26 +449,118 @@ export class GovernanceApi {
             },
           },
         }),
-      (data, envelope) => {
-        // A page that is not a list, or a cursor that is neither a string nor null, is an unreadable
-        // answer, not an empty one: reading it as "no approvals" would leave answered approvals alone.
-        if (!Array.isArray(data)) {
-          throw new ModuleApiError(
-            'unreachable',
-            '/v1 answered an approvals page whose data is not an array'
-          );
-        }
-        const meta = isObject(envelope.meta) ? envelope.meta : {};
-        const next: unknown = meta.next ?? null;
-        if (next !== null && typeof next !== 'string') {
-          throw new ModuleApiError(
-            'unreachable',
-            '/v1 answered an approvals page whose meta.next is not a string or null'
-          );
-        }
-        return { rows: data as Approval[], next };
-      }
+      (data, envelope) => pageOf<Approval>(data, envelope, 'an approvals')
     );
+  }
+
+  /**
+   * One page of the policies the caller may read (`GET /v1/policies`). `authority: 'self'` asks for the policies people
+   * wrote for their own calls (rev 23), which the list leaves out otherwise, and needs `policies.self_tightening`: a
+   * deployment that does not list it makes this throw {@link FeatureNotServedError} without listing, since one that
+   * predates rev 23 would ignore the parameter and answer the organisation's policies.
+   */
+  listPolicies(
+    options: { readonly authority?: 'self'; readonly cursor?: string } = {}
+  ): Promise<Answer<Page<Policy>>> {
+    const { authority, cursor } = options;
+    const send = (): Promise<Answer<Page<Policy>>> =>
+      this.#call(
+        () =>
+          this.#client.GET('/v1/policies', {
+            params: {
+              query: {
+                ...(authority === undefined ? {} : { authority }),
+                ...(cursor === undefined ? {} : { cursor }),
+              },
+            },
+          }),
+        (data, envelope) => pageOf<Policy>(data, envelope, 'a policies')
+      );
+    return authority === undefined ? send() : this.#requiring(SELF_TIGHTENING_FEATURE, send);
+  }
+
+  /**
+   * Writes a draft policy (`POST /v1/policies`). Since rev 23 a policy of kind `availability` needs
+   * `policies.availability`, one of kind `call_limit` needs `policies.call_limits` and one of kind `spending` needs
+   * `policies.spending_limits`: a deployment that does not list the feature makes this throw
+   * {@link FeatureNotServedError} without sending. Whether a policy is one its author wrote for themselves is the
+   * deployment's to say (`Policy.authority`), so nothing is refused here for that: a deployment that takes none
+   * answers 403.
+   */
+  createPolicy(body: PolicyWrite): Promise<Answer<Policy>> {
+    const send = (): Promise<Answer<Policy>> =>
+      this.#call(
+        () => this.#client.POST('/v1/policies', { body }),
+        (data) => data as Policy
+      );
+    const feature = FEATURE_OF_KIND.get(body.kind);
+    return feature === undefined ? send() : this.#requiring(feature, send);
+  }
+
+  /**
+   * Registers a tool (`POST /v1/tools`). A body with `spend` (rev 23) needs `policies.spending_limits`: a deployment
+   * that does not list it makes this throw {@link FeatureNotServedError} without sending.
+   */
+  registerTool(body: ToolWrite): Promise<Answer<Tool>> {
+    const send = (): Promise<Answer<Tool>> =>
+      this.#call(
+        () => this.#client.POST('/v1/tools', { body }),
+        (data) => data as Tool
+      );
+    return body.spend === undefined ? send() : this.#requiring(SPENDING_LIMITS_FEATURE, send);
+  }
+
+  /**
+   * Changes a tool (`PATCH /v1/tools/{id}`). A body with `spend` (rev 23), `null` included, needs
+   * `policies.spending_limits`, as for {@link registerTool}. Only an administrator may send it; the deployment answers
+   * anyone else 403.
+   */
+  updateTool(id: string, body: ToolPatch): Promise<Answer<Tool>> {
+    const send = (): Promise<Answer<Tool>> =>
+      this.#call(
+        () => this.#client.PATCH('/v1/tools/{id}', { params: { path: { id } }, body }),
+        (data) => data as Tool
+      );
+    return body.spend === undefined ? send() : this.#requiring(SPENDING_LIMITS_FEATURE, send);
+  }
+
+  /**
+   * What a `spending` policy has used in its current period (`GET /v1/policies/{id}/spending`, rev 23), for an
+   * administrator: `spent` for a `together` limit, or a page of `callers` for an `each` one, continued with `cursor`
+   * while `next` is not null. Needs `policies.spending_limits`, as writing the limit does.
+   */
+  getPolicySpending(
+    id: string,
+    options: { readonly cursor?: string } = {}
+  ): Promise<Answer<PolicySpending>> {
+    const { cursor } = options;
+    const send = (): Promise<Answer<PolicySpending>> =>
+      this.#call(
+        () =>
+          this.#client.GET('/v1/policies/{id}/spending', {
+            params: { path: { id }, query: cursor === undefined ? {} : { cursor } },
+          }),
+        (data, envelope) => {
+          if (!isObject(data))
+            throw new ModuleApiError(
+              'unreachable',
+              '/v1 answered a spending read whose data is not an object'
+            );
+          const next: unknown = isObject(envelope.meta) ? (envelope.meta.next ?? null) : null;
+          if (next !== null && typeof next !== 'string')
+            throw new ModuleApiError(
+              'unreachable',
+              '/v1 answered a spending page whose meta.next is not a string or null'
+            );
+          if (!carriesItsTotal(data))
+            throw new ModuleApiError(
+              'unreachable',
+              '/v1 answered a spending read without the total it says it has'
+            );
+          return { ...data, next } as unknown as PolicySpending;
+        }
+      );
+    return this.#requiring(SPENDING_LIMITS_FEATURE, send);
   }
 
   /** The `approval.updated` events of the approvals this principal created (`created_by=me`); resolves to the response body. */

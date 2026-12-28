@@ -89,7 +89,7 @@ describe('who is named on an approval', () => {
 
   it('keeps the 503 for an eligibility the deployment cannot determine, and names it', () => {
     expect(info).toContain('503 `service_unavailable`, never the digest-only view');
-    expect(info).toContain('the documented value is `eligibility_lookup`');
+    expect(info).toContain('the documented values are `eligibility_lookup`');
     expect(flat(op('/v1/approvals/{id}', 'get').description)).toContain('`reason`');
   });
 });

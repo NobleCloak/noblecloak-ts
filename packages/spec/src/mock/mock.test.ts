@@ -489,9 +489,12 @@ describe('the mock over HTTP', () => {
         headers: { authorization: `Bearer ${tokens.creator}` },
       })
     ).json()) as { data: { limits?: unknown } };
+    // Rev 23: a mock that serves call limits always states their ceiling.
+    const ceiling = { calls: 300, per: 'minute' };
     expect(capabilities.data.limits).toEqual({
       decisions_batch_max_items: 4,
       records_batch_max_items: 5,
+      call_ceiling: ceiling,
     });
     expect((await post('{"reset":true}')).status).toBe(200);
     const reset = (await (
@@ -499,7 +502,7 @@ describe('the mock over HTTP', () => {
         headers: { authorization: `Bearer ${tokens.creator}` },
       })
     ).json()) as { data: { limits?: unknown } };
-    expect(reset.data.limits).toBeUndefined();
+    expect(reset.data.limits).toEqual({ call_ceiling: ceiling });
   });
 
   it('control: advances its clock and mints tokens', async () => {
@@ -726,7 +729,10 @@ describe('rev 6 behaviours of the mock', () => {
       (await call(tokens.creator, 'POST', '/v1/decisions', decide('ext:hidden', big))).status
     ).toBe(200);
     const caps = data(await call(tokens.creator, 'GET', '/v1/capabilities'));
-    expect(caps.limits).toEqual({ approval_arguments_max_bytes: 64 });
+    expect(caps.limits).toEqual({
+      approval_arguments_max_bytes: 64,
+      call_ceiling: { calls: 300, per: 'minute' },
+    });
   });
 
   it('refuses a body above its limit with 413 and max_bytes, and after authentication', async () => {
@@ -1520,7 +1526,13 @@ describe('rev 10 behaviours of the mock', () => {
       expect(await ids('?tool=mcp:tracker:search')).toEqual(['pol_default', drafted]);
       expect(await ids('?subject_type=user')).toEqual([drafted]);
       expect(await ids('?state=draft')).toEqual([drafted]);
-      expect(await ids('?state=published')).toEqual(['pol_default', 'pol_silent']);
+      // Rev 23: with the two spending limits the mock seeds.
+      expect(await ids('?state=published')).toEqual([
+        'pol_default',
+        'pol_silent',
+        'pol_refund_cap',
+        'pol_daily_each',
+      ]);
       expect(await ids('?source=imported')).toEqual([]);
     });
 

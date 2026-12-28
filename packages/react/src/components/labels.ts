@@ -179,6 +179,7 @@ export const DEFAULT_LABELS = {
   // The call
   callFullHeading: 'The full call, as returned for this request',
   callViewHeading: 'The call, as this request is allowed to show it',
+  callViewFinalHeading: 'What this request showed of the call',
   viewMasked: 'Masked fields',
   viewWithheld: '{count} fields withheld',
   viewWithheldOne: '1 field withheld',
@@ -194,6 +195,10 @@ export const DEFAULT_LABELS = {
   proposalViewShowsMore: 'Approvers of {tool} calls will see more of their arguments than today.',
   proposalViewShowsNoMore:
     'Changes what approvers of {tool} calls see, and shows nothing more than today.',
+  proposalViewShowsMoreFor:
+    '{subject} on {tool}: approvers will see more of the arguments than today.',
+  proposalViewShowsNoMoreFor:
+    '{subject} on {tool}: changes what approvers see, and shows nothing more than today.',
   callFullToggle: 'Show the full call',
   callDigestOnlyLoaded:
     'The arguments of this call are not shown to you. You are approving the call identified by this digest.',
@@ -227,6 +232,7 @@ export const DEFAULT_LABELS = {
   proposalSubjectEveryone: 'Everyone',
   proposalSubjectRole: 'Role {key}',
   proposalSubjectAgent: 'Agent {id}',
+  proposalSubjectService: 'Service principal {id}',
   proposalSubjectOrganization: 'The organisation',
   proposalSubjectOther: '{type} {id}',
   proposalAllTools: 'Every tool',
@@ -240,9 +246,10 @@ export const DEFAULT_LABELS = {
   proposalKindBaseline: 'baseline',
   proposalKindTightening: 'tightening',
   proposalKindRole: 'role row',
+  proposalKindService: 'service row',
   proposalChangesHeading: 'What changes',
   proposalChange: '{subject} on {tool}: {from} → {to}',
-  proposalLoosensNothing: 'Approving loosens no policy.',
+  proposalLoosensNothing: 'None of the proposed policies loosens anything.',
   proposalIneffectiveHeading: 'Has no effect',
   proposalIneffective: '{subject} on {tool}: a tighter policy for everyone already applies.',
   proposalGrantsHeading: 'Tools granted',
@@ -265,6 +272,15 @@ export const DEFAULT_LABELS = {
   // History
   requirementsHeading: 'Requirements',
   requirementsMet: '{met} of {total} met',
+  overLimitHeading: 'This call would pass a spending limit',
+  overLimitEach: '{name}: {amount} a {period}, for each caller.',
+  overLimitTogether: '{name}: {amount} a {period}, shared by everyone it covers.',
+  overLimitDay: 'day',
+  overLimitMonth: 'month',
+  overLimitBy: '{amount} over it.',
+  overLimitResets: 'Resets',
+  overLimitUnread: 'It would pass a limit that this version cannot show.',
+  overLimitApproving: 'Approving lets this one call through and counts it.',
   requirementWho: 'Who may satisfy it: {approvers}',
   requirementAdmins: 'Administrators of the organisation',
   requirementRoleApprover: 'role {id}',

@@ -53,8 +53,11 @@ export const CONTINUATION_KINDS = [
 ] as const;
 export type ContinuationKind = (typeof CONTINUATION_KINDS)[number];
 
-/** The row kinds of a policy-set proposal (rev 18), in the order of the document's `PolicySetEntry.role` enum. */
-export const PROPOSAL_ROW_KINDS = ['baseline', 'tightening', 'role'] as const;
+/**
+ * The row kinds of a policy-set proposal (rev 18; `service` since rev 23), in the order of the document's
+ * `PolicySetEntry.role` enum.
+ */
+export const PROPOSAL_ROW_KINDS = ['baseline', 'tightening', 'role', 'service'] as const;
 export type ProposalRowKind = (typeof PROPOSAL_ROW_KINDS)[number];
 /** The optional members of a policy-set proposal a deployment lists in `Capabilities.proposals.members` (rev 18). */
 export const PROPOSAL_MEMBERS = ['tool_grants', 'approval_view'] as const;
@@ -172,6 +175,8 @@ export type Alias =
   | 'service_owner'
   | 'owned_service'
   | 'opener'
+  | 'external_approver'
+  | 'approver_from_surface'
   | 'none';
 
 /** One predicate over the JSON body of a response. `path` is dotted: `data.approval.id`, `data.items.0`. */
@@ -423,6 +428,20 @@ export interface ControlStep {
      */
     readonly revoke_service_principal?: string;
     /**
+     * Rev 23: until the scenario ends, the deployment cannot read the roles a caller holds. Only the mock offers it: a
+     * scenario that uses it is skipped elsewhere.
+     */
+    readonly role_lookup_down?: boolean;
+    /**
+     * Rev 23: the mock decides this call of the `creator` as one that reached it through a gateway in front of the tool
+     * server, where arguments over `approval_arguments_max_bytes` are dropped and not refused. It answers
+     * `{ decision }`, a `Decision`. Only the mock offers it.
+     */
+    readonly gateway_call?: {
+      readonly tool_ref: string;
+      readonly arguments: Readonly<Record<string, unknown>>;
+    };
+    /**
      * Rev 12: answers the deliveries the mock has queued for a webhook, oldest first, each signed. The engine checks
      * each against `WebhookDelivery`. The mock never sends them anywhere. `url` is the URL the deployment returned as
      * `data.url` when the webhook was registered: a run given `Target.webhookSink` reads that sink path instead of
@@ -463,6 +482,12 @@ export interface Scenario {
    * feature the deployment does not advertise is skipped with `skipKind: 'capability'`, as for a family.
    */
   readonly features?: readonly Feature[];
+  /**
+   * Rev 23, the inverse: run only when the deployment advertises none of these features, for the behaviour a later
+   * revision's feature replaces (arguments cleared in a final state, where `approvals.arguments_kept` keeps them). A
+   * deployment that advertises one skips the scenario with `skipKind: 'capability'`.
+   */
+  readonly without_features?: readonly Feature[];
   /**
    * Run only when the deployment's DPoP mode (the `dpop` member of `GET /v1/capabilities`, `off` when
    * absent) is this one; otherwise skipped with `skipKind: 'capability'`. Absent: runs in every mode.
@@ -580,6 +605,8 @@ export const OPTIONAL_FIXTURES = [
   'oauth_return_to',
   'revoked_owned_approval_id',
   'approver_owned_approval_id',
+  'built_in_tool_id',
+  'over_limit_approval_id',
 ] as const;
 export type OptionalFixture = (typeof OPTIONAL_FIXTURES)[number];
 
@@ -651,6 +678,19 @@ export interface Target {
      * skipped as unconfigured.
      */
     readonly approver_owned_approval_id?: string;
+    /**
+     * Rev 23 (`nc-conform --built-in-tool-id`): the id of a tool the deployment provides itself, listed with
+     * `include=built_in`. Bound as `${built_in_tool_id}`; without it the scenario of built-in tools is skipped as
+     * unconfigured.
+     */
+    readonly built_in_tool_id?: string;
+    /**
+     * Rev 23 (`nc-conform --over-limit-approval-id`): the id of a pending approval that carries `over_limits`, opened
+     * by the `creator_user` user, that the `approver` may resolve and the `member` may not; recent enough to be among
+     * the first 200 of each of their lists, newest first. Bound as
+     * `${over_limit_approval_id}`; without it the scenario that reads it is skipped as unconfigured.
+     */
+    readonly over_limit_approval_id?: string;
   };
   /**
    * The deployment implements no `on_deny` on its policies (`nc-conform --no-on-deny`). The scenario that expects

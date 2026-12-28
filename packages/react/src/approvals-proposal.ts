@@ -6,7 +6,7 @@
  * Both inputs come from the service untrusted, so they are read defensively: a member this version does not know
  * is ignored, and one that is present but not the shape the contract gives it makes the whole reading
  * `unreadable`, so the detail shows the generic call instead of a summary that leaves a part out. A preview is
- * never made up: without one the reading has none, and it never says that approving "loosens no policy".
+ * never made up: without one the reading has none, and the detail never says that no proposed policy loosens anything.
  */
 import type { components } from '@noblecloak/client';
 
@@ -24,10 +24,14 @@ export type ReadContractMembers = [
   Pick<NonNullable<Schemas['PolicySetProposal']['agent']>, 'id' | 'principal_id'>,
   Pick<Schemas['PolicySetEntry'], 'role' | 'policy'>,
   Pick<Schemas['PolicyWrite'], 'subjects' | 'targets' | 'config'>,
-  Pick<Schemas['ApprovalPreview'], 'loosening' | 'grants' | 'ineffective'>,
+  Pick<Schemas['ApprovalPreview'], 'loosening' | 'grants' | 'ineffective' | 'views'>,
   Pick<Schemas['ApprovalPreview']['loosening'][number], 'tool_ref' | 'from' | 'to' | 'subject'>,
   Pick<NonNullable<Schemas['ApprovalPreview']['grants']>[number], 'tool_ref'>,
   Pick<NonNullable<Schemas['ApprovalPreview']['ineffective']>[number], 'tool_ref' | 'subject'>,
+  Pick<
+    NonNullable<Schemas['ApprovalPreview']['views']>[number],
+    'tool_ref' | 'subject' | 'shows_more'
+  >,
 ];
 
 /** The tool of a policy-set proposal (`Capabilities.deployment_applied`). */
@@ -38,11 +42,12 @@ export type ProposalSubject =
   | { readonly kind: 'everyone' }
   | { readonly kind: 'role'; readonly key: string }
   | { readonly kind: 'agent'; readonly id: string }
+  | { readonly kind: 'service'; readonly id: string }
   | { readonly kind: 'organization' }
-  /** A subject type this version does not name (a user, a service principal, a later one). */
+  /** A subject type this version does not name (a user, a later one). */
   | { readonly kind: 'other'; readonly type: string; readonly id: string };
 
-/** One proposed policy, for one tool: its row kind (`baseline`, `tightening`, `role`, or one this version does not know) and mode. */
+/** One proposed policy, for one tool: its row kind (`baseline`, `tightening`, `role`, `service`, or one this version does not know) and mode. */
 export interface ProposalRow {
   readonly kind: string;
   /** The `tool_ref` it governs; `undefined` when the policy governs every tool. */
@@ -76,7 +81,7 @@ export interface ProposalChange {
   readonly to: string;
 }
 
-/** An `ineffective` entry of the preview: a `role` row that changes nothing while a tighter policy of everyone stands. */
+/** An `ineffective` entry of the preview: a `role` or `service` row that changes nothing while a tighter policy of everyone stands. */
 export interface ProposalIneffective {
   readonly subject: ProposalSubject;
   readonly toolRef: string;
@@ -84,6 +89,8 @@ export interface ProposalIneffective {
 
 /** A `views` entry of the preview (rev 22): a proposed approval view, and whether approvers would see more. */
 export interface ProposalView {
+  /** The subject of a `role` or `service` row; `undefined` on the entry of a baseline, which names none. */
+  readonly subject: ProposalSubject | undefined;
   readonly toolRef: string;
   readonly showsMore: boolean;
 }
@@ -135,6 +142,7 @@ function subjectOf(value: unknown): ProposalSubject | undefined {
     return value.id === 'everyone' ? { kind: 'everyone' } : { kind: 'role', key: value.id };
   }
   if (value.type === 'agent') return { kind: 'agent', id: value.id };
+  if (value.type === 'service') return { kind: 'service', id: value.id };
   return { kind: 'other', type: value.type, id: value.id };
 }
 
@@ -147,19 +155,21 @@ function subjectKey(subject: ProposalSubject): string {
     case 'role':
       return `role:${subject.key}`;
     case 'agent':
-      return `agent:${subject.id}`;
+    case 'service':
+      return `${subject.kind}:${subject.id}`;
     case 'other':
       return `${subject.type}:${subject.id}`;
   }
 }
 
-/** Everyone first, then roles, the organisation, agents and the rest; each kind in first-seen order. */
+/** Everyone first, then roles, the organisation, agents, service principals and the rest; each kind in first-seen order. */
 const SUBJECT_RANK: Readonly<Record<ProposalSubject['kind'], number>> = {
   everyone: 0,
   role: 1,
   organization: 2,
   agent: 3,
-  other: 4,
+  service: 4,
+  other: 5,
 };
 
 function stringList(value: unknown): readonly string[] | undefined {
@@ -301,7 +311,9 @@ function readPreview(value: unknown): ProposalPreview | undefined {
     for (const entry of value.views as unknown[]) {
       if (!isRecord(entry) || !isString(entry.tool_ref)) return undefined;
       if (typeof entry.shows_more !== 'boolean') return undefined;
-      views.push({ toolRef: entry.tool_ref, showsMore: entry.shows_more });
+      const subject = entry.subject === undefined ? undefined : subjectOf(entry.subject);
+      if (entry.subject !== undefined && subject === undefined) return undefined;
+      views.push({ subject, toolRef: entry.tool_ref, showsMore: entry.shows_more });
     }
   }
   return { loosening, ineffective, grants, views };

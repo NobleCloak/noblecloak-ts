@@ -556,7 +556,7 @@ describe('the mock, rev 18', () => {
       return data(await call(own.creator, 'GET', '/v1/capabilities', undefined, target));
     };
     expect((await capabilities(mock)).proposals).toEqual({
-      row_kinds: ['baseline', 'tightening', 'role'],
+      row_kinds: ['baseline', 'tightening', 'role', 'service'],
       members: ['tool_grants', 'approval_view'],
     });
     const edge = await createMock({ control: true, spec, deployment: 'edge' });

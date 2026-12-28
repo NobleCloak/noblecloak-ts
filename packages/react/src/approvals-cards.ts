@@ -56,6 +56,8 @@ interface Card {
   readonly reader: DetailReader;
   readonly life: Life;
   released: boolean;
+  /** What it shows came from a decision or an event (`markResolved`), not from a read of its own. */
+  marked: boolean;
 }
 
 interface Waiter {
@@ -164,7 +166,7 @@ export function createCardSet(
       onGone: host.onGone,
       onUnauthorized: host.onUnauthorized,
     });
-    const card: Card = { reader, released: false, life };
+    const card: Card = { reader, released: false, marked: false, life };
     cards.set(id, card);
     return card;
   }
@@ -195,8 +197,15 @@ export function createCardSet(
     read(id) {
       const held = cards.get(id);
       if (held !== undefined) {
+        // A card that left the screen decided, and comes back (in History), is read again: an answer and a stream event
+        // carry no arguments, and the service may have kept what the finished approval showed (contract rev 23).
+        const reread = held.released && held.marked && host.active();
         held.released = false;
         touch(id, held);
+        if (reread) {
+          held.marked = false;
+          held.reader.open(id);
+        }
         return;
       }
       if (!host.active()) return;
@@ -225,6 +234,7 @@ export function createCardSet(
       if (card === undefined) return;
       card.reader.invalidate();
       dropWaiting(card);
+      card.marked = true;
       card.reader.set({ id, status: 'resolved', approval: summary });
     },
     markGone(id) {

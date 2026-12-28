@@ -25,6 +25,7 @@ import type { ErrorContext } from './connections-parts.js';
 import { escapeInvisible } from './format-json.js';
 import { useNc, WithComponents } from './slots.js';
 import { ToolFactsEditor } from './ToolFactsEditor.js';
+import { ToolSpendEditor } from './ToolSpendEditor.js';
 import type { ModuleComponents } from './slots.js';
 
 interface CommonProps {
@@ -1449,9 +1450,13 @@ function Tools({
   // Fact bindings are edited only where the service advertises them and the caller may change this registration.
   const factsOffered =
     controller.facts?.toolFacts === true && changeOffered(controller, connection);
+  // How a tool spends is an administrator's to write, on every registration.
+  const spendOffered = controller.facts?.toolSpend === true && !controller.administration.readOnly;
   const [editing, setEditing] = useState<string | undefined>(undefined);
+  const [spending, setSpending] = useState<string | undefined>(undefined);
   const [saved, setSaved] = useState('');
   const editedTool = view.tools.find((tool) => tool.id === editing);
+  const spendTool = view.tools.find((tool) => tool.id === spending);
   let body: ReactNode;
   if (view.status === 'idle' || view.status === 'loading') body = <p>{t('toolsLoading')}</p>;
   else if (view.status === 'error')
@@ -1476,6 +1481,7 @@ function Tools({
               <th scope="col">{t('colLevel')}</th>
               <th scope="col">{t('colStanding')}</th>
               {factsOffered ? <th scope="col">{t('colFacts')}</th> : null}
+              {spendOffered ? <th scope="col">{t('colSpend')}</th> : null}
             </tr>
           </thead>
           <tbody>
@@ -1524,6 +1530,35 @@ function Tools({
                       )}
                     </td>
                   ) : null}
+                  {spendOffered ? (
+                    <td>
+                      {row.registered === undefined ? null : row.registered.spendUnreadable ===
+                        true ? (
+                        t('toolSpendUnreadable')
+                      ) : (
+                        <>
+                          {row.registered.spend !== undefined
+                            ? t('toolSpendSet')
+                            : row.registered.spendMissing === true
+                              ? t('toolSpendMissing')
+                              : t('toolSpendNone')}{' '}
+                          <Button
+                            type="button"
+                            variant="secondary"
+                            aria-label={t('toolSpendEdit', {
+                              tool: escapeInvisible(row.toolRef),
+                            })}
+                            onClick={() => {
+                              setSaved('');
+                              setSpending(row.registered?.id);
+                            }}
+                          >
+                            {t('toolSpendEditShort')}
+                          </Button>
+                        </>
+                      )}
+                    </td>
+                  ) : null}
                 </tr>
               );
             })}
@@ -1549,6 +1584,23 @@ function Tools({
           }}
           onCancel={() => {
             setEditing(undefined);
+          }}
+        />
+      ) : null}
+      {spendOffered && spendTool !== undefined ? (
+        <ToolSpendEditor
+          // A different tool starts from its own declaration.
+          key={spendTool.id}
+          controller={controller}
+          tool={spendTool}
+          t={t}
+          onSignIn={onSignIn}
+          onSaved={(message) => {
+            setSpending(undefined);
+            setSaved(message);
+          }}
+          onCancel={() => {
+            setSpending(undefined);
           }}
         />
       ) : null}

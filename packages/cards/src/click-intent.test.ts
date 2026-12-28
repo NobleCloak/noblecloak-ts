@@ -63,7 +63,7 @@ describe('the card types', () => {
     expect(handmade.actions).toEqual([]);
   });
 
-  it('gives a final card no actions and a call that is never shown', () => {
+  it('gives a final card no actions and a call marked final, shown or not', () => {
     const card = toApprovalCard(
       full(priyaResolved('approved', 'approved')),
       OTHER_VIEWER,
@@ -71,10 +71,10 @@ describe('the card types', () => {
     );
     const final: FinalCard = card as FinalCard;
     expect(final.actions).toEqual([]);
-    expect(final.facts.call).toEqual({ kind: 'link', why: 'final' });
+    expect(final.facts.call).toMatchObject({ kind: 'arguments', why: 'final' });
     // @ts-expect-error a final card has no actions
     const withAction: FinalCard = { ...final, actions: pending().actions };
-    // @ts-expect-error a final card's call is the link, never the arguments
+    // @ts-expect-error a final card's call says it is final, arguments or not: a renderer goes by that
     const withCall: FinalCard = { ...final, facts: { call: { kind: 'arguments', arguments: {} } } };
     expect([withAction, withCall]).toHaveLength(2);
   });
@@ -150,6 +150,17 @@ describe('clickIntent', () => {
       expectedActionDigest: DIGEST,
     });
     expect(clickIntent(pending(), payload, 'deny')?.resolution).toBe('rejected');
+  });
+
+  it('approves nothing for a policy set no message may approve, whatever an earlier message offered', () => {
+    const tool_ref = 'tool:noblecloak:propose-policy-set';
+    const withheld = pending({ tool_ref, arguments: 'x' as never });
+    expect(withheld.approveWith).toBe('never');
+    expect(clickIntent(withheld, payload, 'approve')).toBeUndefined();
+    expect(clickIntent(withheld, payload, 'deny')?.resolution).toBe('rejected');
+    const whole = pending({ tool_ref, arguments: { policies: [] } });
+    expect(whole.approveWith).toBe('whole_call');
+    expect(clickIntent(whole, payload, 'approve')?.resolution).toBe('approved');
   });
 
   it('takes the digest from the payload, not from the fresh card: a changed call is not approved by a stale click', () => {

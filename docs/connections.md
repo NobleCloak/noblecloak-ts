@@ -125,5 +125,14 @@ A deployment says what it serves in `GET /v1/capabilities`, and the module offer
 - without `connections.user_links`, there are no per-person links, and a registration's tier is `org_shared`;
 - `connection_transports` names the transports it serves.
 
-A deployment that runs next to your own agents rather than as a hosted service typically lacks the OAuth round trip
-and per-person links.
+A deployment that runs next to your own agents rather than as a hosted service has no OAuth round trip of this kind. From
+revision 23 it may offer per-person links, and then lists `connections.user_links`.
+
+## Who may connect
+
+From revision 23, on a deployment that lists `policies.availability`, an administrator can say who may connect to a
+provider with a policy of kind `availability`: only some roles or people, or everyone but some. A person it leaves out is
+refused with 403 `forbidden` when they register a server, link a credential or authorize one, an administrator included. A
+link they already have goes on working, and they can still remove it. `Connection.provider_ref` names the provider such a
+policy covers, and stays the same when a server is removed and registered again. (The API description, "Who may connect or
+attach".)

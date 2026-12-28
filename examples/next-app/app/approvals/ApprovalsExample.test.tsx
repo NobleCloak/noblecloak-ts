@@ -44,14 +44,15 @@ describe('mock mode', () => {
   });
 
   it(
-    'says it is using the mock token and shows the approver an empty queue from the mock',
+    'says it is using the mock token and shows the approver the queue the mock seeds',
     async () => {
       render(<ApprovalsExample config={{ mode: 'mock', apiUrl: mock.baseUrl }} />);
       expect(screen.getByTestId('mock-banner').textContent).toContain('Mock token');
       expect(screen.getByTestId('mock-banner').textContent).toContain(mock.baseUrl);
       await waitFor(
         () => {
-          expect(screen.getByRole('status').textContent).toContain('No requests');
+          // Rev 23: the one approval the mock seeds, over a spending limit.
+          expect(screen.getByRole('status').textContent).toContain('1 request is waiting for you.');
         },
         { timeout: REAL_MOCK_WAIT_MS }
       );

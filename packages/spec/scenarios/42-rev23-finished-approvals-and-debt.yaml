@@ -1,0 +1,811 @@
+# Contract revision 23: what a finished approval keeps (approvals.arguments_kept), and what rev 22 left owed: the marks
+# of an external person and of an unused approval, which no feature gates and a deployment may omit, the digest of a call
+# too large to keep, the approver entries an opener cannot leave out, and a person's own links on an edge deployment.
+- id: rev23-finished-approval-keeps-what-it-showed
+  title: Once rejected, withdrawn or consumed, an approval still shows its creator and an eligible approver the arguments it showed, whatever the tool's setting is since, and nobody else
+  tags: [both, negative, lifecycle]
+  requires: approvals
+  features: [approvals.arguments_kept]
+  needs: [admin, approver, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23a:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          show_arguments_to_approvers: true
+      expect: { status: 201 }
+      save: { tool_id: data.id }
+    - name: one that will be rejected
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23a:${uniq}', arguments: { q: 'rej-${uniq}' } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { rejected_id: data.approval.id, rejected_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${rejected_id}/deny
+        body: { expected_action_digest: '${rejected_digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: rejected }
+          - { path: data.arguments, exists: false }
+    - name: the approver reads what it showed
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${rejected_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { q: 'rej-${uniq}' } }
+          - { path: data.arguments_state, equals: shown }
+          - { path: data.action_digest, equals: '${rejected_digest}' }
+    - name: and the creator
+      as: creator
+      request: { method: GET, path: '/v1/approvals/${rejected_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { q: 'rej-${uniq}' } }
+          - { path: data.arguments_state, equals: shown }
+    - name: a user who could not read them while it was open cannot now, and is not told that they are kept
+      as: member
+      request: { method: GET, path: '/v1/approvals/${rejected_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, exists: false }
+          - { path: data.arguments_state, equals: final }
+    - name: a row of the list says what the read would show, and carries none
+      as: creator
+      request: { method: GET, path: '/v1/approvals?created_by=me&state=rejected' }
+      expect:
+        status: 200
+        body:
+          - { path: data, contains_members: { id: '${rejected_id}', arguments_state: shown } }
+          - { path: data, lacks_key: arguments }
+    - name: one that is withdrawn with nobody having answered it
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23a:${uniq}', arguments: { q: 'wd-${uniq}' } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { withdrawn_id: data.approval.id }
+    - as: creator
+      request: { method: POST, path: '/v1/approvals/${withdrawn_id}/withdraw' }
+      expect: { status: 200, body: [{ path: data.state, equals: withdrawn }] }
+    - name: one that is approved and consumed
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23a:${uniq}', arguments: { q: 'con-${uniq}' } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { consumed_id: data.approval.id, consumed_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${consumed_id}/approve
+        body: { expected_action_digest: '${consumed_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${consumed_id}/resumption' }
+      expect: { status: 200 }
+      save: { resume_token: data.resume_token }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals/${consumed_id}/consume
+        body:
+          resume_token: '${resume_token}'
+          action: { tool_ref: 'ext:r23a:${uniq}', arguments: { q: 'con-${uniq}' } }
+      expect: { status: 200, body: [{ path: data.state, equals: consumed }] }
+    - name: turning the tool's setting off is for approvals still open
+      as: admin
+      request:
+        method: PATCH
+        path: /v1/tools/${tool_id}
+        body: { show_arguments_to_approvers: false }
+      expect: { status: 200 }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${withdrawn_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { q: 'wd-${uniq}' } }
+          - { path: data.arguments_state, equals: shown }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${consumed_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: consumed }
+          - { path: data.arguments, equals_canonical: { q: 'con-${uniq}' } }
+          - { path: data.arguments_state, equals: shown }
+- id: rev23-finished-approval-keeps-no-hidden-value
+  title: What a finished approval keeps is what its view showed, so no reader is given a withheld value or the original of a masked one, the creator included, and the digest stays a stand-in
+  tags: [hosted, negative, lifecycle]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.arguments_kept, approvals.argument_views]
+  serves_policy_subject_type: role
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r23b:${uniq}'] }
+          config:
+            mode: ask
+            approval_view:
+              fields:
+                - { path: .amount, level: show }
+                - { path: .card, level: mask, mask: { builtin: card_last4 } }
+                - { path: .api_key, level: withhold, description: API key }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r23b:${uniq}'
+            arguments: { amount: 40, card: '4242424242424242', api_key: sk_live_1 }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { approval_id: data.approval.id, digest: data.action_digest }
+    - as: creator
+      request: { method: POST, path: '/v1/approvals/${approval_id}/withdraw' }
+      expect: { status: 200, body: [{ path: data.state, equals: withdrawn }] }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { amount: 40, card: '•••• 4242' } }
+          - { path: data.arguments_state, equals: shown }
+          - {
+              path: data.arguments_view.withheld,
+              contains_members: { path: .api_key, description: API key },
+            }
+          - { path: data.arguments_view.masked, contains_members: { path: .card } }
+          - { path: data.action_digest, not_equals: '${digest}' }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, equals_canonical: { amount: 40, card: '•••• 4242' } }
+          - { path: data.arguments_view.applied_by, equals: deployment }
+          - { path: data.action_digest, equals: '${digest}' }
+- id: rev23-expired-approval-keeps-what-it-showed
+  title: An approval that expired with nobody having opened it keeps what it showed too
+  tags: [both, negative, lifecycle, needs-mock-control]
+  requires: approvals
+  features: [approvals.arguments_kept]
+  needs: [admin, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23c:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          show_arguments_to_approvers: true
+      expect: { status: 201 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23c:${uniq}', arguments: { q: 'exp-${uniq}' } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { approval_id: data.approval.id }
+    - advance_seconds: 7200
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: expired }
+          - { path: data.arguments, equals_canonical: { q: 'exp-${uniq}' } }
+          - { path: data.arguments_state, equals: shown }
+- id: rev23-finished-approval-with-nothing-to-keep-says-final
+  title: A finished approval that had no arguments to show carries none and says final to its creator and to an eligible approver
+  tags: [both, negative, lifecycle]
+  requires: approvals
+  features: [approvals.arguments_kept]
+  needs: [admin, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23d:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          show_arguments_to_approvers: true
+      expect: { status: 201 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r23d:${uniq}'
+            arg_digest: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { approval_id: data.approval.id }
+    - as: creator
+      request: { method: POST, path: '/v1/approvals/${approval_id}/withdraw' }
+      expect: { status: 200 }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, exists: false }
+          - { path: data.arguments_state, equals: final }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, exists: false }
+          - { path: data.arguments_state, equals: final }
+- id: rev23-too-large-to-keep-gives-a-stand-in-digest
+  title: An approval opened without its arguments because they were too large to keep gives every reader but its creator a stand-in digest from the start
+  tags: [both, negative, needs-mock-control]
+  requires: approvals
+  advertises: [approval_arguments_max_bytes]
+  needs: [admin, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23e:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          show_arguments_to_approvers: true
+      expect: { status: 201 }
+    - control:
+        gateway_call:
+          tool_ref: 'ext:r23e:${uniq}'
+          arguments: { items: { $repeat: '${approval_arguments_max_bytes}', item: 'x' } }
+      expect_body: [{ path: decision.decision, equals: step_up }]
+      save: { approval_id: decision.approval.id, digest: decision.action_digest }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.arguments, exists: false }
+          - { path: data.arguments_state, equals: not_sent }
+          - { path: data.action_digest, matches: '^[0-9a-f]{64}$' }
+          - { path: data.action_digest, not_equals: '${digest}' }
+    - name: resolving with the digest of the arguments is no way to test a guess
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${approval_id}/approve
+        body: { expected_action_digest: '${digest}' }
+      expect: { status: 409, problem: approval_conflict }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.action_digest, equals: '${digest}' }]
+- id: rev23-external-person-is-marked-and-learns-nothing-of-a-match
+  title: A person known only through their caller may be marked external, a member never is, and that person's own reads carry no requester_match and no member's email
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.opener_view]
+  needs: [admin, opener, creator_user]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23f:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:r23f:${uniq}'
+            arg_digest: 'eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+      save: { external_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${external_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requester.kind, in: [user, service] }
+          - { path: data.requester.external, equals_when_present: true }
+      save: { admin_digest: data.action_digest }
+    - name: the caller that acts for that person learns nothing of who is a member
+      as: opener
+      request: { method: GET, path: '/v1/approvals/${external_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.requester_match, exists: false }]
+    - as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${external_id}/approve
+        body: { expected_action_digest: '${admin_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - name: nor the address of the member who answered
+      as: opener
+      request: { method: GET, path: '/v1/approvals/${external_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.approver.kind, equals: user }
+          - { path: data.approver.email, exists: false }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:r23f:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { member_id: data.id }
+    - name: a member is no external person, and has no match to state
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${member_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requester.kind, equals: user }
+          - { path: data.requester.external, exists: false }
+          - { path: data.requester_match, exists: false }
+- id: rev23-stated-member-may-not-resolve
+  title: The member a caller states its external person to be may not approve or deny that person's request, though they could another's, and any other approver may be told that the person is a member
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.opener_view]
+  needs: [admin, approver, external_approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23v:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: somebody else's request, which this approver may answer
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23v:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { other_id: data.approval.id, other_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${other_id}/approve
+        body: { expected_action_digest: '${other_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - name: the request of a person stated to be that approver
+      as: external_approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:r23v:${uniq}'
+            arg_digest: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+      save: { external_id: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${external_id}' }
+      expect: { status: 200 }
+      save: { approver_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${external_id}/approve
+        body: { expected_action_digest: '${approver_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${external_id}/deny
+        body: { expected_action_digest: '${approver_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: another approver reads that the person is a member, where the deployment says
+      as: admin
+      request: { method: GET, path: '/v1/approvals/${external_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, equals: pending }
+          - { path: data.requester_match, equals_when_present: member }
+      save: { admin_digest: data.action_digest }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${external_id}/approve
+        body: { expected_action_digest: '${admin_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+- id: rev23-stated-member-may-not-resolve-from-the-approver-surface
+  title: The approver surface, from which a person may answer for their own agent, does not let the member an external person is stated to be answer for that person
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.opener_view]
+  self_approval_from_approver_surface: true
+  needs: [admin, external_approver, approver_from_surface]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23i:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: somebody else's request, which this approver may answer from the approver surface
+      as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23i:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { other_id: data.approval.id, other_digest: data.action_digest }
+    - as: approver_from_surface
+      request:
+        method: POST
+        path: /v1/approvals/${other_id}/approve
+        body: { expected_action_digest: '${other_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - name: the request of a person stated to be that approver
+      as: external_approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:r23i:${uniq}'
+            arg_digest: 'dddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddddd'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+      save: { external_id: data.id }
+    - as: approver_from_surface
+      request: { method: GET, path: '/v1/approvals/${external_id}' }
+      expect: { status: 200 }
+      save: { approver_digest: data.action_digest }
+    - as: approver_from_surface
+      request:
+        method: POST
+        path: /v1/approvals/${external_id}/approve
+        body: { expected_action_digest: '${approver_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - as: approver_from_surface
+      request:
+        method: POST
+        path: /v1/approvals/${external_id}/deny
+        body: { expected_action_digest: '${approver_digest}' }
+      expect: { status: 403, problem: not_eligible }
+- id: rev23-unused-approval-marks-its-record
+  title: A record may say that its approval ended without being used, and never says so of one that is open or was consumed
+  tags: [both, negative, lifecycle]
+  requires: approvals
+  needs: [admin, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23g:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23g:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { unused_id: data.approval.id }
+    - name: while it is open the record says nothing
+      as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'ext:r23g:${uniq}', decision: step_up, approval_id: '${unused_id}' }
+      expect: { status: 201, body: [{ path: data.approval_unused, exists: false }] }
+      save: { unused_record: data.id }
+    - as: creator
+      request: { method: POST, path: '/v1/approvals/${unused_id}/withdraw' }
+      expect: { status: 200 }
+    - as: creator
+      request: { method: GET, path: '/v1/records/${unused_record}' }
+      expect:
+        status: 200
+        body: [{ path: data.approval_unused, equals_when_present: true }]
+    - as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23g:${uniq}', arguments: { n: 2 } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { used_id: data.approval.id, used_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${used_id}/approve
+        body: { expected_action_digest: '${used_digest}' }
+      expect: { status: 200 }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${used_id}/resumption' }
+      expect: { status: 200 }
+      save: { resume_token: data.resume_token }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals/${used_id}/consume
+        body:
+          resume_token: '${resume_token}'
+          action: { tool_ref: 'ext:r23g:${uniq}', arguments: { n: 2 } }
+      expect: { status: 200 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body:
+          tool_ref: 'ext:r23g:${uniq}'
+          decision: allow
+          approval_id: '${used_id}'
+          outcome: { status: succeeded }
+      expect: { status: 201 }
+      save: { used_record: data.id }
+    - as: creator
+      request: { method: GET, path: '/v1/records/${used_record}' }
+      expect:
+        status: 200
+        body: [{ path: data.approval_unused, exists: false }]
+- id: rev23-unused-mark-is-for-who-sees-the-approval
+  title: A reader who may not see an approval is not told by its record that it ended unused, whether or not they may read the record
+  tags: [both, negative, lifecycle]
+  requires: approvals
+  needs: [admin, other_service]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23w:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action: { tool_ref: 'ext:r23w:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: adk, delivery: pull }
+      expect: { status: 200 }
+      save: { unseen_id: data.approval.id }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'ext:r23w:${uniq}', decision: step_up, approval_id: '${unseen_id}' }
+      expect: { status: 201 }
+      save: { record_id: data.id }
+    - as: creator
+      request: { method: POST, path: '/v1/approvals/${unseen_id}/withdraw' }
+      expect: { status: 200 }
+    - name: a service principal does not see another's approval
+      as: other_service
+      request: { method: GET, path: '/v1/approvals/${unseen_id}' }
+      expect: { status: 404, problem: not_found }
+    - as: other_service
+      request: { method: GET, path: '/v1/records/${record_id}' }
+      expect:
+        status: [200, 403, 404]
+        body: [{ path: data.approval_unused, exists: false }]
+- id: rev23-opener-cannot-leave-out-an-approver
+  title: An approver entry with no when is in force whether or not the opener lists it, and one with a when only where it does
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.opener_view, policies.rules, approvals.requirements, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin, opener]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:r23h:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:r23h:${uniq}'] }
+          config:
+            mode: ask
+            approvers:
+              - { role: finance }
+              - { role: cfo, when: [{ fact: amount, op: gt, value: 1000 }] }
+              - { role: board, when: [{ fact: amount, op: gt, value: 100000 }] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+      save: { version: data.version }
+    - as: opener
+      request:
+        method: POST
+        path: /v1/decisions
+        body:
+          action:
+            tool_ref: 'ext:r23h:${uniq}'
+            arg_digest: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: { amount: 5000 }, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' }, approvers: [1] }]
+      expect: { status: 200, body: [{ path: data.decision, equals: step_up }] }
+      save: { approval_id: data.approval.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${approval_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements.0.approvers, equals: [{ role: finance }, { role: cfo }] }
+- id: rev23-edge-serves-its-callers-own-links
+  title: An edge deployment that lists connections.user_links links each caller's own credential, shows it to that caller alone, and removes it
+  tags: [edge, negative]
+  only: edge
+  requires: connections
+  features: [connections.user_links]
+  serves_connection_owner_kind: org
+  serves_connection_transport: mcp
+  needs: [admin, creator_user, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/connections
+        body:
+          name: 'edge links ${uniq}'
+          url: 'https://edge-links-${uniq}.example.com/mcp'
+          transport: mcp
+          owner_kind: org
+          auth: { kind: bearer }
+          credential_tier: per_user
+      expect: { status: 201, body: [{ path: data.my_link.status, equals: none }] }
+      save: { connection_id: data.id }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/connections/${connection_id}/link
+        body: { consent: true, token: 'edge-${uniq}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.my_link.status, equals: linked }
+          - { path: data, lacks_key: token }
+    - as: member
+      request: { method: GET, path: '/v1/connections/${connection_id}' }
+      expect: { status: 200, body: [{ path: data.my_link.status, equals: none }] }
+    - as: creator_user
+      request: { method: DELETE, path: '/v1/connections/${connection_id}/link/consent' }
+      expect: { status: 204 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/connections/${connection_id}' }
+      expect: { status: 200, body: [{ path: data.my_link.consent, equals: revoked }] }
+    - as: creator_user
+      request: { method: DELETE, path: '/v1/connections/${connection_id}/link' }
+      expect: { status: 204 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/connections/${connection_id}' }
+      expect: { status: 200, body: [{ path: data.my_link.status, equals: none }] }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/connections/${connection_id}' }
+      expect: { status: 204 }

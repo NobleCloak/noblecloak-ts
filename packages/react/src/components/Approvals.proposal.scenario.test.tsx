@@ -156,7 +156,7 @@ describe('a propose-policy-set approval in <Approvals>', () => {
       `Everyone on ${iso(proposed.tool)}: Ask first → Allowed`,
     ]);
     expect(listOf('New tools to register')).toEqual([`${iso(proposed.tool)} (write level)`]);
-    expect(screen.queryByText('Approving loosens no policy.')).toBeNull();
+    expect(screen.queryByText('None of the proposed policies loosens anything.')).toBeNull();
 
     // The set's call is longer than the card's fields: it is read in full before Approve shows (the whole-call rule).
     await user.click(within(card).getByRole('button', { name: 'Read full message to approve' }));
@@ -179,13 +179,15 @@ describe('a propose-policy-set approval in <Approvals>', () => {
     ]);
   });
 
-  it('says approving loosens no policy when the deployment lists no loosening', async () => {
+  it('says none of the proposed policies loosens anything when the deployment lists no loosening', async () => {
     const user = userEvent.setup();
     const proposed = await propose('ask');
     render(<Probe options={optionsFor(h.tokens.admin, recorder())} />);
     const card = await openQueueCard(user, proposed.id);
     await within(card).findByRole('region', { name: 'What approving this does' });
-    expect(within(region()).getByText('Approving loosens no policy.')).toBeDefined();
+    expect(
+      within(region()).getByText('None of the proposed policies loosens anything.')
+    ).toBeDefined();
   });
 
   it('shows the person who proposed it the policies alone: the deployment serves them no preview', async () => {
@@ -198,7 +200,7 @@ describe('a propose-policy-set approval in <Approvals>', () => {
     await screen.findByRole('region', { name: 'What approving this does' });
     expect(listOf('Policies')).toHaveLength(2);
     expect(within(region()).queryByRole('heading', { name: 'What changes' })).toBeNull();
-    expect(screen.queryByText(/loosens no policy/)).toBeNull();
+    expect(screen.queryByText(/loosens anything/)).toBeNull();
   });
 
   it('shows a reader the call is withheld from the digest alone, as for any approval', async () => {

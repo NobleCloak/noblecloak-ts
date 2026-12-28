@@ -605,6 +605,8 @@
   tags: [edge, negative]
   only: edge
   requires: [connections, approvals]
+  # Rev 23: an edge deployment may list it, and then serves the link routes (scenarios 42).
+  without_features: [connections.user_links]
   serves_connection_owner_kind: org
   serves_connection_transport: mcp
   needs: [admin]

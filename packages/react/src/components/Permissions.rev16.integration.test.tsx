@@ -228,7 +228,16 @@ describe('a dry run of a policy with rules', { timeout: 30_000 }, () => {
     });
     // The tool is the policy's only target.
     fireEvent.change(field, { target: { value: args } });
-    await user.click(screen.getByRole('button', { name: 'Simulate' }));
+    // Simulate is disabled until the policy's tools have loaded, which can be after the form is there, and a click on a
+    // disabled button is lost.
+    const simulate = screen.getByRole('button', { name: 'Simulate' });
+    await waitFor(
+      () => {
+        expect(simulate.hasAttribute('disabled')).toBe(false);
+      },
+      { timeout: 5000 }
+    );
+    await user.click(simulate);
     // The simulation evaluates the policy in process; under CI load that can outlast waitFor's
     // 1 s default, so wait as long as for the form above (the describe allows 30 s).
     return waitFor(

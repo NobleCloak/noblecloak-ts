@@ -103,15 +103,21 @@ export function assertRequires(scenario: Scenario, file: string): void {
 /** The features a scenario requires: none unless it says. */
 export const requiredFeatures = (scenario: Scenario): readonly Feature[] => scenario.features ?? [];
 
-/** Throws when `features` names something that is not a feature (a family is named in `requires`). */
+/** The features a scenario runs without: it is skipped when the deployment advertises any of them (rev 23). */
+export const excludedFeatures = (scenario: Scenario): readonly Feature[] =>
+  scenario.without_features ?? [];
+
+/** Throws when `features` or `without_features` names something that is not a feature (a family is named in `requires`). */
 export function assertFeatures(scenario: Scenario, file: string): void {
-  const value: unknown = scenario.features;
-  if (value === undefined) return;
-  const named: readonly unknown[] = Array.isArray(value) ? (value as readonly unknown[]) : [];
-  if (named.length === 0 || !named.every(isFeature))
-    throw new Error(
-      `${file}: ${scenario.id} features ${JSON.stringify(value)}; it must be a list of ${FEATURES.join(', ')}`
-    );
+  for (const field of ['features', 'without_features'] as const) {
+    const value: unknown = scenario[field];
+    if (value === undefined) continue;
+    const named: readonly unknown[] = Array.isArray(value) ? (value as readonly unknown[]) : [];
+    if (named.length === 0 || !named.every(isFeature))
+      throw new Error(
+        `${file}: ${scenario.id} ${field} ${JSON.stringify(value)}; it must be a list of ${FEATURES.join(', ')}`
+      );
+  }
 }
 
 /** Throws when `dpop` is not one of the modes capabilities can advertise. */

@@ -5,6 +5,7 @@
  * member the contract does not name, so a credential a service sent by mistake is never held or shown.
  */
 import { toolFactsOf } from './connections-facts.js';
+import { toolSpendOf } from './tool-spend.js';
 import { pageOf } from './permissions-parse.js';
 import type {
   ConnectionInfo,
@@ -79,7 +80,14 @@ export function connectionToolOf(value: unknown): ConnectionToolInfo | undefined
   if (connection !== undefined && connection !== null && typeof connection !== 'string')
     return undefined;
   const facts = toolFactsOf(value.facts);
+  const spend = toolSpendOf(value.spend);
   return {
+    ...(spend === undefined
+      ? {}
+      : spend === 'unreadable'
+        ? { spendUnreadable: true as const }
+        : { spend }),
+    ...(value.spend_missing === true ? { spendMissing: true as const } : {}),
     id: value.id,
     toolRef: value.tool_ref,
     connectionId: typeof connection === 'string' ? connection : null,
@@ -170,6 +178,7 @@ export function connectionsCapabilitiesOf(value: unknown): ConnectionsCapability
       : {}),
     transports: Array.isArray(transports) ? transports.filter(isText) : [...TRANSPORTS],
     ...(features.has('tools.facts') ? { toolFacts: true as const } : {}),
+    ...(features.has('policies.spending_limits') ? { toolSpend: true as const } : {}),
   };
 }
 

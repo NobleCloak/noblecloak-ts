@@ -533,9 +533,9 @@ describe('connections: each caller links its own credential (K-12)', () => {
   const unlink = (): JsonObject => op('/v1/connections/{id}/link', 'delete');
   const revoke = (): JsonObject => op('/v1/connections/{id}/link/consent', 'delete');
 
-  it('the link routes are hosted, behind connections.user_links, with the tenancy sentence', () => {
+  it('the link routes are behind connections.user_links, on either deployment since rev 23, with the tenancy sentence', () => {
     for (const operation of [link(), unlink(), revoke()]) {
-      expect(operation['x-noblecloak-deployment']).toBe('hosted');
+      expect(operation['x-noblecloak-deployment']).toBe('both');
       expect(operation['x-noblecloak-family']).toBe('connections');
       expect(operation['x-noblecloak-feature']).toBe('connections.user_links');
       expect(flat(operation.description)).toContain(TENANCY_SENTENCE);

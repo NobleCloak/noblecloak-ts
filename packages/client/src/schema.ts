@@ -225,7 +225,9 @@ export interface paths {
          *     `continuation_kind`, `resolution_history`, and `arguments` on this operation only: when the tool
          *     has `show_arguments_to_approvers` on at the time of the read, the approval is not final, and the
          *     reader is the principal that created it or one eligible to approve it (see Who sees the
-         *     arguments of an approval); otherwise only the digest. A deployment that cannot determine
+         *     arguments of an approval); otherwise only the digest. Rev 23: where the deployment lists
+         *     `approvals.arguments_kept`, a final approval that kept what it showed carries that, for the same
+         *     readers (see What a finished approval keeps). A deployment that cannot determine
          *     whether the reader is eligible answers 503 `service_unavailable` with `reason`
          *     `eligibility_lookup`, never the digest-only view. `arguments_state` says why the arguments are
          *     shown or not, `requester` names the principal that created the approval, and `waiting_on` is
@@ -716,7 +718,7 @@ export interface paths {
         };
         /**
          * List policies.
-         * @description Read from the signed bundle on an edge deployment. The route itself is free and served on both deployments; only `source=suggested` is paid content: it is hosted only (on an edge deployment it is 404 `not_available_on_deployment`) and the organisation must hold the `policies.suggested` entitlement (otherwise 403 `entitlement_required`). Without `source`, or with any other value, the route needs no entitlement. Each row is the policy as `GET /v1/policies/{id}` returns it (its published version, or its draft when it was never published). `kind`, `tool`, `subject_type` and `state` filter the rows; the page is cut by `cursor` and `limit`, and `meta.next` is the cursor of the next page. A policy whose targets name a tool the caller cannot see (a tool another principal owns; see `POST /v1/tools`) is left out of the list, as it is 404 on a read, and so is a retired policy (rev 11). A row of a published policy that has a pending draft carries `draft_version`.
+         * @description Read from the signed bundle on an edge deployment. The route itself is free and served on both deployments; only `source=suggested` is paid content: it is hosted only (on an edge deployment it is 404 `not_available_on_deployment`) and the organisation must hold the `policies.suggested` entitlement (otherwise 403 `entitlement_required`). Without `source`, or with any other value, the route needs no entitlement. Each row is the policy as `GET /v1/policies/{id}` returns it (its published version, or its draft when it was never published). `kind`, `tool`, `subject_type` and `state` filter the rows; the page is cut by `cursor` and `limit`, and `meta.next` is the cursor of the next page. A policy whose targets name a tool the caller cannot see (a tool another principal owns; see `POST /v1/tools`) is left out of the list, as it is 404 on a read, and so is a retired policy (rev 11). A row of a published policy that has a pending draft carries `draft_version`. Rev 23: a policy a person wrote for themselves is left out unless `authority=self` asks for it (see Rules a person sets for themselves).
          */
         get: operations["listPolicies"];
         put?: never;
@@ -724,19 +726,31 @@ export interface paths {
          * Author a policy.
          * @description Hosted only. Creates a draft (`state: draft`, `published_at: null`); nothing is enforced until it
          *     is published. Authoring requires an administrator of the organisation (a user the deployment
-         *     recognises as one; a service principal never is): any other caller is 403 `forbidden`.
+         *     recognises as one; a service principal never is): any other caller is 403 `forbidden`. Rev 23, one
+         *     exception where the deployment lists `policies.self_tightening`: any user of the organisation may
+         *     write a policy that holds only their own calls to a stricter rule (see Rules a person sets for
+         *     themselves, which says what it may carry).
          *
          *     `config` is the configuration of the policy's `kind` (`PolicyConfig`): `ToolInvocationConfig` for
          *     `tool_invocation`, `SpendingConfig` for `spending`, `DuplicateRequestsConfig` for
-         *     `duplicate_requests`, each with its own legality matrix (`on_deny`, `expires_after` and
-         *     `approver_groups` only with `ask` and `escalate`; `max_reasks` only with `ask_again`). A `config`
+         *     `duplicate_requests`, `ApprovalRoutingConfig` for `approval_routing`, `AvailabilityConfig` for
+         *     `availability` (rev 23), `CallLimitConfig` for `call_limit` (rev 23), each with its own legality matrix
+         *     (`on_deny`, `expires_after` and `approver_groups` only with `ask` and `escalate`; `max_reasks` only
+         *     with `ask_again`). A `SpendingConfig` also follows the rules of How much may be spent. A `config`
          *     that does not fit its `kind` is 400 `invalid_request`. `targets` absent means every tool; `name`
          *     absent means the deployment derives one. A deployment may refuse a form it cannot enforce (a kind,
          *     a subject type, a target form, a mode or a config member, such as `expires_after` or
          *     `approver_groups`, it does not implement for the kind) with 422 `unsupported_policy_form`, whose
          *     `member` names it (rev 13; see `Problem.member`). A `duplicate_requests` policy takes the organisation subject only, and
          *     targets every tool (`targets` absent or `{ tools: all }`); any other subject or target form is 422
-         *     `unsupported_policy_form`. Rev 14: a policy whose `targets.tools` names a reference in the namespace
+         *     `unsupported_policy_form`. An `availability` policy (rev 23) takes the organisation subject only, and
+         *     names tools only where its `actions` hold `attach`; any other form is 422 likewise. A `call_limit` policy
+         *     (rev 23) takes the organisation, user, role, agent and service subjects, a `group` subject or exception
+         *     being 422 likewise, and the organisation in its `except` is 400 `invalid_request`. A `spending` policy
+         *     (rev 23, the feature `policies.spending_limits`) takes the same subjects on the same terms; a
+         *     `currency` or `time_zone` the deployment does not know, or an `amount` with more decimals than the
+         *     currency has, is 400 `invalid_request`, and a deployment that does not list the feature refuses the
+         *     kind with 422 `unsupported_policy_form`. Rev 14: a policy whose `targets.tools` names a reference in the namespace
          *     `tool:noblecloak:` is 422 `policy_immutable`: a deployment-applied reference has a fixed policy that no
          *     policy can change (see Deployment-applied proposals). `PUT /v1/policies/{id}` and the proposed bodies of
          *     `POST /v1/policies/simulate` are checked the same way.
@@ -763,7 +777,7 @@ export interface paths {
         };
         /**
          * Policy detail.
-         * @description One policy at its current published version (`state: published`), or its draft (`state: draft`, `published_at: null`) when it was never published. A draft written after a publish is read from `GET /v1/policies/{id}/versions` until it is published; the read names its version in `draft_version` (rev 11). A policy whose targets name a tool the caller cannot see (a tool another principal owns) is 404 `not_found`, as is a policy of another organisation and a retired policy (rev 11).
+         * @description One policy at its current published version (`state: published`), or its draft (`state: draft`, `published_at: null`) when it was never published. A draft written after a publish is read from `GET /v1/policies/{id}/versions` until it is published; the read names its version in `draft_version` (rev 11). A policy whose targets name a tool the caller cannot see (a tool another principal owns) is 404 `not_found`, as is a policy of another organisation and a retired policy (rev 11). Rev 23: a policy a person wrote for themselves is read by that person, whatever tools it names, and by administrators of the organisation, and is 404 `not_found` to anyone else.
          */
         get: operations["getPolicy"];
         /**
@@ -781,7 +795,9 @@ export interface paths {
          *     Authoring requires an administrator of the organisation; a service principal never is. A policy
          *     the caller cannot see (another organisation's, or one whose targets name a tool the caller cannot
          *     see) is 404 `not_found`, and that is answered before the administrator check; a caller who sees the
-         *     policy and is not an administrator is 403 `forbidden`.
+         *     policy and is not an administrator is 403 `forbidden`. Rev 23: a policy a person wrote for themselves
+         *     is replaced by that person alone, under the same limits as when it was written (see Rules a person
+         *     sets for themselves); an administrator is 403 `forbidden`.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -805,6 +821,26 @@ export interface paths {
          * @description Every version of a policy, newest first, the pending draft included (`published_at: null`). The visibility rule of `GET /v1/policies/{id}` applies, except that a retired policy's versions stay listed here (rev 11), each carrying `retired_at`.
          */
         get: operations["listPolicyVersions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/v1/policies/{id}/spending": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What a spending limit has used in the current period.
+         * @description Hosted only, and only where the deployment lists the feature `policies.spending_limits` (rev 23). The current period of a published `spending` policy and what it has used: `spent` for a `together` limit, or for an `each` limit a page of `callers`, the highest first. For administrators of the organisation; any other caller is 403 `forbidden`. A policy the caller cannot see is 404 `not_found`, answered before the administrator check. To an administrator, a policy of another kind and one that was never published are 404 `not_found` too.
+         */
+        get: operations["getPolicySpending"];
         put?: never;
         post?: never;
         delete?: never;
@@ -865,6 +901,12 @@ export interface paths {
          *     could not see is still simulated. It applies no rejected-duplicate rule: a hypothetical holder
          *     has no rejections, so the duplicate-requests policy is listed with the result `none`.
          *
+         *     **Self policies** (rev 23, `policies.self_tightening`). A simulation of the person's own call, or as
+         *     that `user`, applies the policies they wrote for themselves as a decision would, and lists each with
+         *     `authority: self` beside what the call would have got without it, a default included. A simulation
+         *     for anybody else applies none. An `availability` policy decides no call, so it is never listed. Nor is a
+         *     `call_limit` policy: a simulation carries no limit.
+         *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
         post: operations["simulatePolicy"];
@@ -902,7 +944,9 @@ export interface paths {
          *     needs an administrator of the organisation, as there). Without `subject` no administrator is
          *     needed. When `subject` is present the administrator check runs before the body is validated: a caller
          *     who is not an administrator is 403 `forbidden` whatever else is wrong with the body. The route writes
-         *     nothing: it creates no policy, opens no obligation and appends no record.
+         *     nothing: it creates no policy, opens no obligation and appends no record. A proposed body stands as a
+         *     policy of the organisation, whoever sends it (rev 23): a person tries a rule for themselves by writing
+         *     its draft and simulating that.
          *
          *     A proposed `duplicate_requests` body stands beside the duplicate-requests setting in force (the
          *     published policy, else the default), which is listed as well, and the tightest of them applies. At
@@ -944,7 +988,12 @@ export interface paths {
          *
          *     Authoring requires an administrator of the organisation; a service principal never is. A policy
          *     the caller cannot see is 404 `not_found`, answered before the administrator check; a caller who
-         *     sees the policy and is not an administrator is 403 `forbidden`.
+         *     sees the policy and is not an administrator is 403 `forbidden`. Rev 23: a policy a person wrote for
+         *     themselves is published by that person alone, and an administrator is 403 `forbidden`. It meets a
+         *     `policy_conflict` only in another such policy of the same person. An `availability` policy never
+         *     conflicts, and is in force from the answer of its publish. A `call_limit` policy (rev 23) never
+         *     conflicts either, nor does a `spending` policy. Publishing a `spending` policy whose `targets` name a
+         *     tool that declares no `spend` is 422 `unsupported_policy_form` naming `targets`.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -982,7 +1031,9 @@ export interface paths {
          *
          *     Retiring requires an administrator of the organisation; a service principal never is. A policy the
          *     caller cannot see is 404 `not_found`, answered before the administrator check; a caller who sees the
-         *     policy and is not an administrator is 403 `forbidden`.
+         *     policy and is not an administrator is 403 `forbidden`. Rev 23: a policy a person wrote for themselves
+         *     is retired by that person or by an administrator. A retired `availability` policy restricts nobody from
+         *     the answer on.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -1014,7 +1065,8 @@ export interface paths {
          *
          *     Discarding requires an administrator of the organisation; a service principal never is. A policy
          *     the caller cannot see is 404 `not_found`, answered before the administrator check; a caller who sees
-         *     the policy and is not an administrator is 403 `forbidden`.
+         *     the policy and is not an administrator is 403 `forbidden`. Rev 23: the draft of a policy a person
+         *     wrote for themselves is discarded by that person alone, and an administrator is 403 `forbidden`.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -1062,7 +1114,7 @@ export interface paths {
         };
         /**
          * Export a policy.
-         * @description Hosted only, and only where the deployment advertises the feature `policies.import_export` (rev 10: a hosted deployment that does not advertise it answers 404 `not_available_on_deployment`).
+         * @description Hosted only, and only where the deployment advertises the feature `policies.import_export` (rev 10: a hosted deployment that does not advertise it answers 404 `not_available_on_deployment`). Rev 23: neither format can say that a policy holds one person by their own choice, who may connect or attach, how often a caller may call or how much may be spent, so a policy with `authority: self`, an `availability` policy, a `call_limit` policy and a `spending` policy are 400 `invalid_request`, never written as a policy of the organisation on calls.
          */
         get: operations["exportPolicy"];
         put?: never;
@@ -1120,6 +1172,10 @@ export interface paths {
          *     /v1/connections/{id}/authorize`). A caller who is not an
          *     administrator and sends `credential_tier` or `org_credential` is 403 `forbidden`. No operation
          *     returns a credential.
+         *
+         *     **Who may connect** (rev 23, `policies.availability`). A caller an `availability` policy leaves out for
+         *     the server's provider is 403 `forbidden`, an administrator too, before the deployment says whether the
+         *     server is registered (see Who may connect or attach).
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -1239,6 +1295,10 @@ export interface paths {
          *     server. The deployment keeps `return_to`'s own query and adds the `nc_*` parameters to it.
          *     Visibility follows `Owner`: a connection the caller may not see is 404 `not_found`.
          *
+         *     Rev 23, `policies.availability`: a caller an `availability` policy leaves out is 403 `forbidden`, and
+         *     the policies are read again when the round trip completes, which then ends in
+         *     `nc_error=exchange_failed` for a caller they leave out by then (see Who may connect or attach).
+         *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
         post: operations["authorizeConnection"];
@@ -1259,9 +1319,11 @@ export interface paths {
         put?: never;
         /**
          * Link the caller's own credential to a registration, with consent.
-         * @description Rev 11. Hosted only, and only where the deployment advertises the feature `connections.user_links`
-         *     (a hosted deployment that does not advertise it answers 404 `not_available_on_deployment`). Creates
-         *     or updates the caller's own credential link to a `per_user` registration and gives the caller's
+         * @description Rev 11. Only where the deployment advertises the feature `connections.user_links` (one that does not
+         *     answers 404 `not_available_on_deployment`). Rev 23: an edge deployment may advertise it too; until
+         *     then it was hosted only. `connections.oauth` stays hosted only, so on an edge deployment a link of
+         *     `auth_kind: oauth` is authorized on a page of the deployment's own, which this document does not
+         *     describe. Creates or updates the caller's own credential link to a `per_user` registration and gives the caller's
          *     consent to its use. `consent` is required and must be `true`: a body without it, or with `false`, is
          *     400 `invalid_request`. For `auth_kind: bearer`, `token` is required on the first link and replaces
          *     the stored one when sent again; it is write only and never returned. For `auth_kind: oauth`, a
@@ -1274,16 +1336,19 @@ export interface paths {
          *     A link is the caller's alone: it is never used for another user's calls, and no route reads or acts
          *     on another user's link, an administrator's included. Unlinking or revoking consent withdraws no tool
          *     and touches no policy. Visibility follows `Owner`: a connection the caller may not see is 404 `not_found`.
+         *     Rev 23, `policies.availability`: a caller an `availability` policy leaves out is 403 `forbidden` (see Who
+         *     may connect or attach), whether or not it already has a link.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
         post: operations["linkConnection"];
         /**
          * Remove the caller's own link to a registration.
-         * @description Rev 11. Hosted only, behind `connections.user_links` as `POST /v1/connections/{id}/link` is. Removes
+         * @description Rev 11. Behind `connections.user_links`, and on either kind of deployment since rev 23, as
+         *     `POST /v1/connections/{id}/link` is. Removes
          *     the caller's own link and its credential, and any authorization of it still in flight (its
          *     `authorization_url` no longer completes). 204, also when the caller had none. It withdraws no tool
-         *     and touches no policy. Visibility follows `Owner`: a connection the caller may not see is 404 `not_found`.
+         *     and touches no policy, and no `availability` policy refuses it. Visibility follows `Owner`: a connection the caller may not see is 404 `not_found`.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -1305,12 +1370,13 @@ export interface paths {
         post?: never;
         /**
          * Revoke the caller's consent to its own link, keeping the credential.
-         * @description Rev 11. Hosted only, behind `connections.user_links` as `POST /v1/connections/{id}/link` is. Revokes
+         * @description Rev 11. Behind `connections.user_links`, and on either kind of deployment since rev 23, as
+         *     `POST /v1/connections/{id}/link` is. Revokes
          *     the caller's consent to the use of its own link and keeps the credential (`my_link.consent:
          *     revoked`); the deployment never uses a link whose consent is not `given`, and an authorization of it
          *     still in flight no longer completes. Consent is given again by
          *     posting the link with `consent: true`. 204; 404 `not_found` when the caller has no link. It withdraws
-         *     no tool and touches no policy. Visibility follows `Owner`: a connection the caller may not see is 404 `not_found`.
+         *     no tool and touches no policy, and no `availability` policy refuses it. Visibility follows `Owner`: a connection the caller may not see is 404 `not_found`.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -1336,7 +1402,8 @@ export interface paths {
          *     under the same `tool_ref` (`reactivated`), and one no longer offered becomes `withdrawn` (`removed`;
          *     see `Tool.status`). Tools registered this way carry the connection's `transport` and its
          *     `connection_id`. An offered tool whose `tool_ref` is already registered another way (`POST
-         *     /v1/tools`, or another server) is left as it is: it counts in `tool_count` and in none of the others. `empty_upstream_suppressed` is true when the server offered no tool at all and the
+         *     /v1/tools`, or another server) is left as it is: it counts in `tool_count` and in none of the others. Rev 23: a refresh keeps the
+         *     `spend` of each tool it registers (see How much may be spent). `empty_upstream_suppressed` is true when the server offered no tool at all and the
          *     deployment kept the registered ones rather than withdraw every one. The deployment enumerates with
          *     a credential it may use for enumeration, and never with a user's link to make that user's calls.
          *     Who refreshes is who changes the connection (see `PATCH /v1/connections/{id}`). Visibility follows `Owner`: a connection the caller may not see is 404 `not_found`.
@@ -1359,7 +1426,7 @@ export interface paths {
         };
         /**
          * List tools.
-         * @description Addressable tools that policies reference. A tool whose `owner.kind` is `principal` is listed only to the principal that registered it and to administrators (an administrator is a user, never a service principal; see Who registers tools); a tool whose `owner.kind` is `org` is listed to every principal of the organisation. A decision for a `principal` tool by any other principal is answered as for a tool with no catalog row: `deny` with reason `unknown_tool`. Tools registered by `POST /v1/connections/{id}/refresh` carry `transport` `mcp` or `a2a` and their `connection_id`. A tool its server no longer offers, or whose connection was deleted, stays listed with `status: withdrawn` (rev 11) and keeps the `connection_id` it was last registered from; a decision for it is `deny` with reason `unknown_tool`.
+         * @description Addressable tools that policies reference. A tool whose `owner.kind` is `principal` is listed only to the principal that registered it and to administrators (an administrator is a user, never a service principal; see Who registers tools); a tool whose `owner.kind` is `org` is listed to every principal of the organisation. A decision for a `principal` tool by any other principal is answered as for a tool with no catalog row: `deny` with reason `unknown_tool`. Tools registered by `POST /v1/connections/{id}/refresh` carry `transport` `mcp` or `a2a` and their `connection_id`. A tool its server no longer offers, or whose connection was deleted, stays listed with `status: withdrawn` (rev 11) and keeps the `connection_id` it was last registered from; a decision for it is `deny` with reason `unknown_tool`. Rev 23, the feature `tools.built_in`: the tools the deployment provides itself are listed only with `include=built_in`, each with `built_in: true`, and are read-only; without the parameter the answer does not change. A deployment that does not list the feature answers the parameter 400 or ignores it, so a client reads `features` first.
          */
         get: operations["listTools"];
         put?: never;
@@ -1395,6 +1462,10 @@ export interface paths {
          *     `forbidden`, whatever the body (`Capabilities.tool_registration` says which applies). A tool
          *     registered with `owner_kind: principal` (the default) is visible to the registering principal and
          *     to administrators only (see Who registers tools); `owner_kind: org` makes it the organisation's.
+         *     Rev 23: `spend` says how a call to the tool spends money (see How much may be spent); only an
+         *     administrator of the organisation may send it, and any other caller is 403 `forbidden`, whatever
+         *     `tool_registration` says. A deployment that does not list `policies.spending_limits` refuses it,
+         *     422 `unsupported_policy_form` naming `spend` or, where it predates the member, 400 `invalid_request`.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -1432,6 +1503,12 @@ export interface paths {
          *     some principals to change tools (`Capabilities.tool_registration`): any other is 403 `forbidden`,
          *     whatever the body. A `principal`-owned tool is the registering principal's and
          *     the administrators' to change (see Who registers tools); for any other principal it is 404 `not_found`.
+         *     Rev 23: `spend` may be set or replaced here, or removed with `null`, as `ToolPatch` says, and only an
+         *     administrator of the organisation may send it: any other caller, the tool's owner included, is 403
+         *     `forbidden`, and may still change what it could before. A deployment that does not list
+         *     `policies.spending_limits` refuses `spend`, 422 `unsupported_policy_form` naming it or, where it
+         *     predates the member, 400 `invalid_request`. A built-in tool (`built_in: true`) is read-only:
+         *     403 `forbidden`.
          *
          *     Nothing identifying the organisation, principal or scope is accepted from the request body; it comes from the verified token.
          */
@@ -1827,7 +1904,7 @@ export interface components {
             max_items?: number;
             /** @description Only on `service_unavailable` and `rate_limited`, and only when the response carries the `Retry-After` header: the same number of seconds. A browser reads a response header cross-origin only if the server lists it, and it can always read the body. */
             retry_after_seconds?: number;
-            /** @description Only on `service_unavailable`: a code token naming the cause. The documented value is `eligibility_lookup` (the deployment could not determine whether the caller may resolve an approval, so it answers 503 and never a digest-only view or a refusal). A client treats a well-formed value it does not know as a plain 503; a client that matches on `type` keeps working. */
+            /** @description Only on `service_unavailable`: a code token naming the cause. The documented values are `eligibility_lookup` (the deployment could not determine whether the caller may resolve an approval, so it answers 503 and never a digest-only view or a refusal) and, rev 23, `role_lookup` (it could not read the caller's roles, on which an `availability` policy depends, so it answers 503 and never allows). A client treats a well-formed value it does not know as a plain 503; a client that matches on `type` keeps working. */
             reason?: string;
             /** @description Only on `payload_too_large`: the most bytes of body this deployment accepts, when it can say. */
             max_bytes?: number;
@@ -1883,16 +1960,26 @@ export interface components {
         PrincipalRef: {
             id: string;
             kind: components["schemas"]["PrincipalKind"];
+            /**
+             * @description Rev 23: beside `kind: user`, a person the deployment knows only through the caller that acts for them (see People known only through a caller). Absent for everybody else, never `false`.
+             * @constant
+             */
+            external?: true;
         };
         /** @description A principal as an approval names it: `PrincipalRef` with an optional name. Used only where the reference is part of an approval representation (`Approval.requester`, `Approval.approver`, the entries of `Approval.resolution_history`, the principals of `Approval.waiting_on`), and shown only to a reader who can see that approval. */
         NamedPrincipalRef: {
             id: string;
             kind: components["schemas"]["PrincipalKind"];
+            /**
+             * @description Rev 23: as `PrincipalRef.external`. Absent for everybody but a person known only through a caller, never `false`.
+             * @constant
+             */
+            external?: true;
             /** @description The name the deployment knows the principal by. Optional: absent when the deployment cannot name the principal, never the id repeated and never null (see Who is named on an approval). */
             display_name?: string;
             /**
              * Format: email
-             * @description Rev 21: the principal's email address. Optional: present only when the reader is a user principal of the same organisation and the named principal is a user; absent for a service, agent or guest reader and always absent for a named service principal; never the id and never null (see Who is named on an approval). `display_name` keeps its meaning: a client shows the name, then the email, then a generic word.
+             * @description Rev 21: the principal's email address. Optional: present only when the reader is a user principal of the same organisation and the named principal is a user; absent for a service, agent or guest reader, or (rev 23) an external person, and always absent for a named service principal; never the id and never null (see Who is named on an approval). `display_name` keeps its meaning: a client shows the name, then the email, then a generic word.
              */
             email?: string;
         };
@@ -2000,7 +2087,7 @@ export interface components {
         /** @description What the server decided for one action. `policy` is optional: absent means no explicit policy matched and the default applied, and when present its `id` and `version` are required and never null. */
         Decision: {
             decision: components["schemas"]["DecisionValue"];
-            /** @description For example `not_granted`, `rate_limited`, `unknown_tool`, `approval_unroutable`, `rejected_duplicate`, `credential_link_required` (rev 11: a `deny` for a direct call by a caller with no usable credential link to the `per_user` registration of the tool, when no approval is opened). */
+            /** @description For example `not_granted`, `rate_limited`, `unknown_tool`, `approval_unroutable`, `rejected_duplicate`, `credential_link_required` (rev 11: a `deny` for a direct call by a caller with no usable credential link to the `per_user` registration of the tool, when no approval is opened), `spending_limit_reached` (rev 23: a call a `spending` limit refuses, see How much may be spent). */
             reason?: string;
             /** @description The argument digest the server computed for the action as received. */
             action_digest: components["schemas"]["Digest"];
@@ -2044,7 +2131,7 @@ export interface components {
                 rule?: number;
                 /** @description The index, in the policy's `rules`, of the rule a condition of which could not be evaluated, so that it stopped the walk and the policy asked (see `ToolInvocationConfig`). An opener always sends it when that happened: without it and without `rule` the policy is taken to have asked by its `mode`. Never beside `rule`. */
                 stopped_at?: number;
-                /** @description The indexes of the approver entries in force, in the list that applies: the `approvers` of the rule `rule` names when it has them, else the policy's; with `stopped_at`, that rule's when its `then` is `ask` and it has them, else an empty list, never the policy's. Absent: the entries that carry no `when`. None in force: the organisation's administrators, as for `ApprovalRequirement.approvers`. */
+                /** @description The indexes of the approver entries whose `when` held, in the list that applies: the `approvers` of the rule `rule` names when it has them, else the policy's; with `stopped_at`, that rule's when its `then` is `ask` and it has them, else an empty list, never the policy's. It only adds: an entry that carries no `when` is in force whether or not it is listed (corrected in rev 23), so an opener cannot leave one out. Absent: the entries that carry no `when` alone. None in force: the organisation's administrators, as for `ApprovalRequirement.approvers`. */
                 approvers?: number[];
             }[];
         };
@@ -2122,14 +2209,14 @@ export interface components {
             tool_display_name?: string;
             obligation_kind: components["schemas"]["ObligationKind"];
             action_digest: components["schemas"]["Digest"];
-            /** @description The arguments as the caller sent them (their digest is `action_digest`). Present only on `GET /v1/approvals/{id}`, and only when the tool has `show_arguments_to_approvers` on at the time of the read, the approval is not final and the reader is the principal that created it or one eligible to approve it; absent everywhere else, and then the digest is all a reader sees (see Who sees the arguments of an approval). Rev 22: where the approval has a view, these are the arguments after it, and the tool's setting is no condition (see Argument views). */
+            /** @description The arguments as the caller sent them (their digest is `action_digest`). Present only on `GET /v1/approvals/{id}`, and only when the tool has `show_arguments_to_approvers` on at the time of the read, the approval is not final and the reader is the principal that created it or one eligible to approve it; absent everywhere else, and then the digest is all a reader sees (see Who sees the arguments of an approval). Rev 22: where the approval has a view, these are the arguments after it, and the tool's setting is no condition (see Argument views). Rev 23: where the deployment lists `approvals.arguments_kept`, a final approval that kept what it showed carries it here, on the same operation and for the same readers (see What a finished approval keeps). */
             arguments?: {
                 [key: string]: unknown;
             };
             /** @description Rev 22: what the view hid. Present exactly when `arguments` is present and a view was applied, on a deployment that lists `approvals.argument_views` or `approvals.opener_view`; absent when the arguments are whole. */
             arguments_view?: components["schemas"]["ArgumentsView"];
             /**
-             * @description Rev 22: for a requester that is a person known to the deployment only through the caller that opened the approval, whether they are also a member. `member`: they are, by a link the deployment holds. `email`: a member has the same email address, and that member may not resolve this approval. `none`: no member was found, so an approver should check that they are not approving their own request. Absent for every other requester, and on a deployment that has no such people. It grants nothing.
+             * @description Rev 22: for a requester that is a person known to the deployment only through the caller that opened the approval, whether they are also a member. `member`: they are, by a link the deployment holds, or (made plain in rev 23) by one the caller that opened the approval stated, where the member it names is an active member of the organisation; the deployment does not check a stated link further, so it only restricts: that member may not resolve this approval, from the approver surface either. `email`: a member has the same email address, and that member may not resolve this approval, in the same way. `none`: no member was found, so an approver should check that they are not approving their own request. Absent for every other requester, and on a deployment that has no such people. Absent too on that person's own reads (rev 23), which would otherwise tell the caller acting for them whether an id or an address is a member's. It grants nothing.
              * @enum {string}
              */
             requester_match?: "member" | "email" | "none";
@@ -2138,7 +2225,7 @@ export interface components {
                 available: boolean;
             };
             /**
-             * @description Why a read shows the arguments or not. Present on `GET /v1/approvals/{id}` and on each approval of `GET /v1/approvals`; a stream event may omit it, and a client then treats the state as unknown. `shown`: `arguments` is present (never on a list row, which carries no `arguments`; the state there says what the single read would show). `not_enabled`: the tool's `show_arguments_to_approvers` is off. `not_sent`: the approval holds no arguments, because the request that opened it carried only `arg_digest` or the setting was off then. `withheld`: the reader is neither the creator nor eligible to approve. `final`: the approval is in a final state. A reader who is neither the creator nor eligible to approve is told `final` for an approval in a final state and `withheld` otherwise, never `not_enabled`, `not_sent` or `shown`; the creator and an eligible approver are told the first of `final`, `not_enabled`, `not_sent`, `shown` that applies, never `withheld`. It discloses nothing of the arguments (see Who sees the arguments of an approval).
+             * @description Why a read shows the arguments or not. Present on `GET /v1/approvals/{id}` and on each approval of `GET /v1/approvals`; a stream event may omit it, and a client then treats the state as unknown. `shown`: `arguments` is present (never on a list row, which carries no `arguments`; the state there says what the single read would show). `not_enabled`: the tool's `show_arguments_to_approvers` is off. `not_sent`: the approval holds no arguments, because the request that opened it carried only `arg_digest`, the setting was off then, or they were too large to keep. `withheld`: the reader is neither the creator nor eligible to approve. `final`: the approval is in a final state; rev 23, where the deployment lists `approvals.arguments_kept`, the creator and an eligible approver are told `shown` of a final approval that kept what it showed, and `final` then tells them that nothing was kept (see What a finished approval keeps). A reader who is neither the creator nor eligible to approve is told `final` for an approval in a final state and `withheld` otherwise, never `not_enabled`, `not_sent` or `shown`; the creator and an eligible approver are told the first of `final`, `not_enabled`, `not_sent`, `shown` that applies, never `withheld`. It discloses nothing of the arguments (see Who sees the arguments of an approval).
              * @enum {string}
              */
             arguments_state?: "shown" | "not_enabled" | "not_sent" | "withheld" | "final";
@@ -2164,12 +2251,14 @@ export interface components {
                 count: number;
                 last_at: components["schemas"]["Timestamp"];
             };
-            /** @description Rev 11: the call would run through the deployment as a principal with no usable credential link (none, consent not `given`, or `degraded`) to the `per_user` registration `connection_id`. It is shown only to the principal the call would run as (the run's owner; on a direct call, the creator), on the single read and on a row of the list, and is absent for every other reader and on every stream event. An approval with `blocked_on` may still be resolved; the deployment does not execute the call or issue its resume token while it is present, and clears it once that principal's link is `linked` with `consent: given`. It follows that link on every read of a pending or approved approval: revoking consent sets it again. The way out is the link routes: `POST /v1/connections/{connection_id}/link`, then, for a registration whose `auth_kind` is `oauth`, `POST /v1/connections/{connection_id}/authorize`. A deployment that does not advertise `connections.user_links`, and so every edge deployment, never sets it. */
+            /** @description Rev 11: the call would run through the deployment as a principal with no usable credential link (none, consent not `given`, or `degraded`) to the `per_user` registration `connection_id`. It is shown only to the principal the call would run as (the run's owner; on a direct call, the creator), on the single read and on a row of the list, and is absent for every other reader and on every stream event. An approval with `blocked_on` may still be resolved; the deployment does not execute the call or issue its resume token while it is present, and clears it once that principal's link is `linked` with `consent: given`. It follows that link on every read of a pending or approved approval: revoking consent sets it again. The way out is the link routes: `POST /v1/connections/{connection_id}/link`, then, for a registration whose `auth_kind` is `oauth`, `POST /v1/connections/{connection_id}/authorize`. A deployment that does not advertise `connections.user_links` never sets it. */
             blocked_on?: {
                 /** @description Why the call waits. `credential_link_required`: the principal needs a usable link to the registration. Open-ended: a client treats a value it does not know as a block it cannot clear itself. */
                 reason: string;
                 connection_id: string;
             };
+            /** @description Rev 23: the `spending` limits with `over: ask` that were full when this approval was opened, so that the approver is told which limit would be passed and by how much (see How much may be spent). Present on every representation of the approval to whoever may read it, and absent on every other approval. Set only by a deployment that lists the feature `policies.spending_limits`. */
+            over_limits?: components["schemas"]["ApprovalOverLimit"][];
             /** @description The agent the approval names. For a caller bound to an agent it is that agent. For a caller with no bound agent it reflects the client's unverified `actor.agent_id` hint (rev 13): display only, and an approver must not treat it as identity. */
             agent?: {
                 id: string;
@@ -2232,36 +2321,36 @@ export interface components {
                 basis: "listed" | "break_glass";
             }[];
         };
-        /** @description What approving a `tool:noblecloak:propose-policy-set` approval would change (rev 14), computed by the deployment when the approval is opened from the proposed bodies, with nothing stored, as `POST /v1/policies/simulate` does. It is no part of `arguments`. Rev 18 adds `grants`, `ineffective` and the `loosening` entries of `role` rows (with `subject`); a deployment that predates rev 18 sends none of them. */
+        /** @description What approving a `tool:noblecloak:propose-policy-set` approval would change (rev 14), computed by the deployment when the approval is opened from the proposed bodies, with nothing stored, as `POST /v1/policies/simulate` does. It is no part of `arguments`. Rev 18 adds `grants`, `ineffective` and the `loosening` entries of `role` rows (with `subject`); a deployment that predates rev 18 sends none of them. Rev 23: `loosening`, `ineffective` and `views` have entries for `service` rows too, each with the row's `subject`. */
         ApprovalPreview: {
             /** @description Rev 22, where `Capabilities.proposals.members` lists `approval_view`: one entry for each proposed policy that carries `approval_view`, in proposal order. Absent when none does. */
             views?: {
                 tool_ref: string;
-                /** @description The subject of a `role` row, `{ type: role, id: <key> }`. Absent on the entry of a `baseline`. */
+                /** @description The subject of a `role` row, `{ type: role, id: <key> }`, or (rev 23) of a `service` row, `{ type: service, id }`. Absent on the entry of a `baseline`. */
                 subject?: components["schemas"]["PolicySubject"];
                 /** @description The proposed `approval_view`. */
                 view: components["schemas"]["ApprovalView"];
-                /** @description `true` when an approver of that tool's calls could see a value, whole or masked, that the tool's setting and the policies in force hide today. A client says so plainly. The view is compared with what applies today to every call the row governs. A policy in force counts only when every caller the row governs holds it (its subject is the organisation, the role `everyone` or the row's own subject) and it allows no call (neither its `mode` nor the `then` of a rule is `always_allow`); one with no view counts as the tool's setting, as when views compose. When no policy counts, the comparison is with the tool's setting. A deployment that cannot tell answers `true`. */
+                /** @description `true` when an approver of that tool's calls could see a value, whole or masked, that the tool's setting and the policies in force hide today. A client says so plainly. The view is compared with what applies today to every call the row governs. A policy in force counts only when every caller the row governs holds it (its subject is the organisation, the role `everyone`, the row's own subject or, for a `service` row (rev 23), the agent its service principal is bound to today) and it allows no call (neither its `mode` nor the `then` of a rule is `always_allow`); one with no view counts as the tool's setting, as when views compose. When no policy counts, the comparison is with the tool's setting. A deployment that cannot tell answers `true`. */
                 shows_more: boolean;
             }[];
-            /** @description One entry for each tool that the proposal's policies govern, in the order the tools first appear in `policies`: the decision for a call to that tool, composed for the agent of the proposal, as a simulation as `{ type: agent, id: <agent.id> }` with every proposed body standing beside the policies in force and the proposal's tools registered. Once the agent is bound, the bound service principal holds those policies, besides its own `service` policies. Rev 18: for a proposal without `agent`, the simulation is as `{ type: role, id: everyone }`, the baseline every caller holds. A simulation as `everyone` or as the agent does not show what a `role` row does, since neither holds the role: `loosening` and `ineffective` report the `role` rows. */
+            /** @description One entry for each tool that the proposal's policies govern, in the order the tools first appear in `policies`: the decision for a call to that tool, composed for the agent of the proposal, as a simulation as `{ type: agent, id: <agent.id> }` with every proposed body standing beside the policies in force and the proposal's tools registered. Once the agent is bound, the bound service principal holds those policies, besides its own `service` policies. Rev 18: for a proposal without `agent`, the simulation is as `{ type: role, id: everyone }`, the baseline every caller holds. A simulation as `everyone` or as the agent does not show what a `role` row does, since neither holds the role: `loosening` and `ineffective` report the `role` rows. Rev 23: nor does it show what a `service` row does, which only its service principal holds; the same two members report it. */
             simulations: {
                 tool_ref: string;
                 result: components["schemas"]["SimulateResult"];
             }[];
-            /** @description One entry for each `baseline` policy of the proposal whose mode is looser than the mode the deployment's own default gives the tool (the mode of the `considered` entry with `source` `default` that a simulation lists when no policy of the kind matched; for a tool this proposal registers, the mode it would have once registered). Rev 18: and one entry, with `subject`, for each `role` row that loosens what a holder of its role gets for the tool: `from` is what tightest-wins composes for the role now, from the published `tool_invocation` policies it holds for the tool (of the role itself, of `everyone` and of the organisation) or, where there are none, the default; `to` is what it composes with the proposal's `baseline` for the tool and the row beside them. So a `role` row loosens only where no published policy the role holds governs the tool. `deny` is tighter than `ask` and `escalate`, which are tighter than `always_allow`. A row that keeps or tightens what it is compared with has no entry, so an empty list says that approving loosens nothing for any caller. A `tightening` never loosens: opening refuses one looser than what the agent gets without it (`tightening_looser`). */
+            /** @description One entry for each `baseline` policy of the proposal whose mode is looser than the mode the deployment's own default gives the tool (the mode of the `considered` entry with `source` `default` that a simulation lists when no policy of the kind matched; for a tool this proposal registers, the mode it would have once registered). Rev 18: and one entry, with `subject`, for each `role` row that loosens what a holder of its role gets for the tool: `from` is what tightest-wins composes for the role now, from the published `tool_invocation` policies it holds for the tool (of the role itself, of `everyone` and of the organisation) or, where there are none, the default; `to` is what it composes with the proposal's `baseline` for the tool and the row beside them. So a `role` row loosens only where no published policy the role holds governs the tool. Rev 23: and one entry, with `subject`, for each `service` row whose service principal gets a looser mode for the tool once the proposal is applied: `from` is what tightest-wins composes for the service principal now, from the published `tool_invocation` policies it holds for the tool (its own `service` policies, those of the agent it is bound to, of `everyone` and of the organisation) or, where there are none, the default; `to` is what it composes once the proposal is applied, with the binding the proposal makes, its `baseline` for the tool, its `tightening` for the tool where the service principal is then bound to the proposal's agent, and the row beside them. A row alone never loosens another policy. `deny` is tighter than `ask` and `escalate`, which are tighter than `always_allow`. A row that keeps or tightens what it is compared with has no entry, so an empty list says that no `baseline`, `role` or `service` row of the proposal loosens what it is compared with. It does not say that of a changed binding: `agent.principal_id` can loosen what a service principal gets for a tool, since the one bound before no longer holds the agent's policies and the one bound next does, and this list reports that only in the entry of a `service` row for that service principal and that tool. A `tightening` never loosens: opening refuses one looser than what the agent gets without it (`tightening_looser`). */
             loosening: {
                 tool_ref: string;
                 from: components["schemas"]["PolicyMode"];
                 to: components["schemas"]["PolicyMode"];
-                /** @description Rev 18: the subject of the `role` row the entry is for, `{ type: role, id: <key> }`. Absent on the entry of a `baseline`, which is for every caller. */
+                /** @description Rev 18: the subject of the `role` row the entry is for, `{ type: role, id: <key> }`, or (rev 23) of the `service` row, `{ type: service, id }`. Absent on the entry of a `baseline`, which is for every caller. */
                 subject?: components["schemas"]["PolicySubject"];
             }[];
             /** @description Rev 18: one entry for each reference of the proposal's `tool_grants`, in that order: the tools whose grant approving records for the service principal in `agent.principal_id`. Absent or empty when the proposal carries no `tool_grants`. */
             grants?: {
                 tool_ref: string;
             }[];
-            /** @description Rev 18: one entry for each `role` row of the proposal whose mode is looser than the tightest mode a `tool_invocation` policy of the role `everyone` gives the same tool, counting the published policies and the proposal's own `baseline` rows. Under tightest-wins such a row changes nothing for the role while that policy of `everyone` stands. It is reported to the approver and refuses nothing. Absent or empty means no row of the proposal is shadowed this way. */
+            /** @description Rev 18: one entry for each `role` row and (rev 23) each `service` row of the proposal whose mode is looser than the tightest mode a `tool_invocation` policy of the role `everyone` gives the same tool, counting the published policies and the proposal's own `baseline` rows. Under tightest-wins such a row changes nothing for the role or the service principal while that policy of `everyone` stands. Only policies of `everyone` are compared: a `service` row that a policy of the bound agent shadows has no entry here. It is reported to the approver and refuses nothing. Absent or empty means no row of the proposal is shadowed this way. */
             ineffective?: {
                 tool_ref: string;
                 subject: components["schemas"]["PolicySubject"];
@@ -2305,29 +2394,29 @@ export interface components {
         /** @description One policy of a `PolicySetProposal` (rev 14), with the reasons the proposer gives for it. */
         PolicySetEntry: {
             /**
-             * @description `baseline`: the organisation's policy for the tool, which every caller holds (`everyone`). `tightening`: a policy of the agent alone, which only tightens what the baseline and the other policies in force give the agent. `role` (rev 18): a policy for one role of the organisation, which every holder of the role holds beside the baseline. A deployment lists the kinds of row it accepts in `Capabilities.proposals.row_kinds`.
+             * @description `baseline`: the organisation's policy for the tool, which every caller holds (`everyone`). `tightening`: a policy of the agent alone, which only tightens what the baseline and the other policies in force give the agent. `role` (rev 18): a policy for one role of the organisation, which every holder of the role holds beside the baseline. `service` (rev 23): a policy for one service principal of the organisation, which it holds beside the baseline and the policies of the agent it is bound to. A deployment lists the kinds of row it accepts in `Capabilities.proposals.row_kinds`.
              * @enum {string}
              */
-            role: "baseline" | "tightening" | "role";
+            role: "baseline" | "tightening" | "role" | "service";
             rationale: string;
             assessment: components["schemas"]["PolicySetAssessment"];
             policy: components["schemas"]["PolicyWrite"];
         };
         /**
-         * @description The arguments of `tool:noblecloak:propose-policy-set` (rev 14): an agent's tools, its binding to a service principal and the policies that govern it, proposed together and applied together (see Deployment-applied proposals). Rev 18: also policies for roles of the organisation and tool grants for the agent's service principal; without `agent`, policies of the organisation alone. The schema is closed. The whole `action.arguments` fits `limits.approval_arguments_max_bytes` where the deployment advertises one; the two caps of 50 keep a typical proposal well inside the 32 KiB that a deployment commonly sets, and an agent that needs more is proposed in several sets.
-         *     **Rules beyond the schema.** A `baseline` is a `tool_invocation` policy with exactly one subject, `{ type: role, id: everyone }`, and `targets.tools` a list of exactly one `tool_ref`. A `tightening` is a `tool_invocation` policy with exactly one subject, `{ type: agent, id: <agent.id> }`, and `targets.tools` a list of exactly one `tool_ref`. A `role` row (rev 18) is a `tool_invocation` policy with exactly one subject, `{ type: role, id: <key> }`, where the key is a bare role key of the organisation as `PolicySubject` describes it, not empty and with no whitespace before or after it, and never `everyone`, nor a key ending in `:everyone` or `/everyone`, each compared case-insensitively after Unicode NFKC normalisation (a policy of `everyone` is a `baseline`), and `targets.tools` a list of exactly one `tool_ref`. Rev 18: without `agent`, the proposal has no `tightening` (`member` `action.arguments.policies[<i>].role`) and no `tool_grants` (`member` `action.arguments.tool_grants`). `tool_grants` is present only when `agent.principal_id` is (`member` `action.arguments.tool_grants`), and none of its references is in the namespace `tool:noblecloak:` or is a `tool_ref` of this proposal's own `tools` (`member` `action.arguments.tool_grants[<i>]`): a grant names a tool the organisation already owns or one the deployment itself provides to it (see Tool grants). A deployment that does not list `role` in `Capabilities.proposals.row_kinds` refuses a `role` row (`member` `action.arguments.policies[<i>].role`), and one that does not list `tool_grants` in `Capabilities.proposals.members` refuses the member (`member` `action.arguments.tool_grants`). No two entries of `tools` have the same `tool_ref`. No two entries of `policies` have the same target tool and subject. No policy targets a reference in the namespace `tool:noblecloak:`. A proposed policy's `config` carries `mode` only: any other member (`approver_groups`, `expires_after`, `on_deny`, or any other) and any `origin` is not proposed. The approver does see the arguments, but what the checks at open (loosening and tightening) and the preview compare is the mode alone, so a change to the routing, the expiry or `on_deny` would get no check and no preview line. Rev 22, one exception, where `Capabilities.proposals.members` lists `approval_view`: a `baseline` or `role` policy may carry `approval_view`, under the same refusals as a policy write (here with `code` `shape`). It changes what approvers of later calls see and no decision, so the checks at open do not compare it; whoever approves the proposal reads it in the arguments and in `ApprovalPreview.views`, which says whether it shows more. A proposal that breaks one of these is refused with `code` `shape` and, where it has a part to name, that part as `member` (for example `action.arguments.policies[1].policy.config.approver_groups`).
-         *     **Refusals at open (422 `proposal_refused`, rev 14).** `code` is one of: `not_a_user` (the caller is not a user, a service principal or an agent; only a person proposes); `shape` (the body breaks the schema or a rule above, or `agent.principal_id` names no service principal of the organisation; `member` names the part); `unknown_agent` (`agent.id` is no agent of the organisation; `member` `action.arguments.agent.id`); `principal_bound` (`agent.principal_id` is bound to another agent; `member` `action.arguments.agent.principal_id`); `tool_ref_in_use` (a tool of the proposal collides with a tool of the organisation, or with one the deployment dispatches another way; `member` `action.arguments.tools[<i>].tool_ref`); `target_unknown` (a policy targets a tool that is neither registered nor in this proposal's `tools`; `member` `action.arguments.policies[<i>].policy.targets.tools[0]`); `baseline_exists` (a published policy of the role `everyone` already governs the tool, so a baseline would loosen or replace it without anyone choosing to: propose a tightening instead; `member` `action.arguments.policies[<i>]`); `tightening_looser` (the tightening gives the agent a looser mode than the policies in force and the proposal's baselines compose to for that tool; `member` `action.arguments.policies[<i>]`); rev 18, `target_unknown` also for a reference of `tool_grants` that is no grantable tool (see Tool grants below: a tool a principal owns is refused as unknown, whoever proposes it, so the refusal does not tell a proposer that it exists), or one that is withdrawn (`member` `action.arguments.tool_grants[<i>]`); rev 18, `not_entitled` (the organisation is not entitled to policies with a role subject, the entitlement `policies.role_subjects` of `Capabilities.entitlements`; `member` names the first `role` row, `action.arguments.policies[<i>]`, and `detail` names the entitlement). No check compares a `role` row with the baseline: a role may be given a looser mode than `everyone` or a tighter one, and the preview lists, in `ineffective`, a `role` row that a tighter policy of `everyone` shadows. When several apply, which one is reported is the deployment's choice. Opening applies nothing and stores nothing but the approval and its preview.
+         * @description The arguments of `tool:noblecloak:propose-policy-set` (rev 14): an agent's tools, its binding to a service principal and the policies that govern it, proposed together and applied together (see Deployment-applied proposals). Rev 18: also policies for roles of the organisation and tool grants for the agent's service principal; without `agent`, policies of the organisation alone. Rev 23: also policies for single service principals of the organisation, with `agent` or without. The schema is closed. The whole `action.arguments` fits `limits.approval_arguments_max_bytes` where the deployment advertises one; the two caps of 50 keep a typical proposal well inside the 32 KiB that a deployment commonly sets, and an agent that needs more is proposed in several sets.
+         *     **Rules beyond the schema.** A `baseline` is a `tool_invocation` policy with exactly one subject, `{ type: role, id: everyone }`, and `targets.tools` a list of exactly one `tool_ref`. A `tightening` is a `tool_invocation` policy with exactly one subject, `{ type: agent, id: <agent.id> }`, and `targets.tools` a list of exactly one `tool_ref`. A `role` row (rev 18) is a `tool_invocation` policy with exactly one subject, `{ type: role, id: <key> }`, where the key is a bare role key of the organisation as `PolicySubject` describes it, not empty and with no whitespace before or after it, and never `everyone`, nor a key ending in `:everyone` or `/everyone`, each compared case-insensitively after Unicode NFKC normalisation (a policy of `everyone` is a `baseline`), and `targets.tools` a list of exactly one `tool_ref`. A `service` row (rev 23) is a `tool_invocation` policy with exactly one subject, `{ type: service, id }`, where `id` names any service principal of the organisation, not only the one in `agent.principal_id` (`member` `action.arguments.policies[<i>].policy.subjects[0]`), and `targets.tools` a list of exactly one `tool_ref`; it needs no `agent` and no entitlement. Rev 18: without `agent`, the proposal has no `tightening` (`member` `action.arguments.policies[<i>].role`) and no `tool_grants` (`member` `action.arguments.tool_grants`). `tool_grants` is present only when `agent.principal_id` is (`member` `action.arguments.tool_grants`), and none of its references is in the namespace `tool:noblecloak:` or is a `tool_ref` of this proposal's own `tools` (`member` `action.arguments.tool_grants[<i>]`): a grant names a tool the organisation already owns or one the deployment itself provides to it (see Tool grants). A deployment that does not list `role` in `Capabilities.proposals.row_kinds` refuses a `role` row, and one that does not list `service` a `service` row (`member` `action.arguments.policies[<i>].role`), and one that does not list `tool_grants` in `Capabilities.proposals.members` refuses the member (`member` `action.arguments.tool_grants`). No two entries of `tools` have the same `tool_ref`. No two entries of `policies` have the same target tool and subject. No policy targets a reference in the namespace `tool:noblecloak:`. A proposed policy's `config` carries `mode` only: any other member (`approver_groups`, `expires_after`, `on_deny`, or any other) and any `origin` is not proposed. The approver does see the arguments, but what the checks at open (loosening and tightening) and the preview compare is the mode alone, so a change to the routing, the expiry or `on_deny` would get no check and no preview line. Rev 22, one exception, where `Capabilities.proposals.members` lists `approval_view`: a `baseline`, `role` or (rev 23) `service` policy may carry `approval_view`, under the same refusals as a policy write (here with `code` `shape`). It changes what approvers of later calls see and no decision, so the checks at open do not compare it; whoever approves the proposal reads it in the arguments and in `ApprovalPreview.views`, which says whether it shows more. A proposal that breaks one of these is refused with `code` `shape` and, where it has a part to name, that part as `member` (for example `action.arguments.policies[1].policy.config.approver_groups`).
+         *     **Refusals at open (422 `proposal_refused`, rev 14).** `code` is one of: `not_a_user` (the caller is not a user, a service principal or an agent; only a person proposes); `shape` (the body breaks the schema or a rule above, or `agent.principal_id` or (rev 23) the subject of a `service` row names no service principal of the organisation; `member` names the part); `unknown_agent` (`agent.id` is no agent of the organisation; `member` `action.arguments.agent.id`); `principal_bound` (`agent.principal_id` is bound to another agent; `member` `action.arguments.agent.principal_id`); `tool_ref_in_use` (a tool of the proposal collides with a tool of the organisation, or with one the deployment dispatches another way; `member` `action.arguments.tools[<i>].tool_ref`); `target_unknown` (a policy targets a tool that is neither registered nor in this proposal's `tools`; `member` `action.arguments.policies[<i>].policy.targets.tools[0]`); `baseline_exists` (a published policy of the role `everyone` already governs the tool, so a baseline would loosen or replace it without anyone choosing to: propose a tightening instead; `member` `action.arguments.policies[<i>]`); `tightening_looser` (the tightening gives the agent a looser mode than the policies in force and the proposal's baselines compose to for that tool; `member` `action.arguments.policies[<i>]`); rev 18, `target_unknown` also for a reference of `tool_grants` that is no grantable tool (see Tool grants below: a tool a principal owns is refused as unknown, whoever proposes it, so the refusal does not tell a proposer that it exists), or one that is withdrawn (`member` `action.arguments.tool_grants[<i>]`); rev 18, `not_entitled` (the organisation is not entitled to policies with a role subject, the entitlement `policies.role_subjects` of `Capabilities.entitlements`; `member` names the first `role` row, `action.arguments.policies[<i>]`, and `detail` names the entitlement). No check compares a `role` row with the baseline: a role may be given a looser mode than `everyone` or a tighter one, and the preview lists, in `ineffective`, a `role` row that a tighter policy of `everyone` shadows. The same holds for a `service` row (rev 23), which may be looser or tighter than the other policies its service principal holds; under tightest-wins it never loosens one of them. When several apply, which one is reported is the deployment's choice. Opening applies nothing and stores nothing but the approval and its preview.
          *     **A tightening for an agent that already has a policy for the tool.** No check at open refuses a tightening because a published `tool_invocation` policy of the same agent already governs its tool, by name or by `all`. Such a proposal may open when no other check refuses it, but approving it never applies it: it is refused with `proposal_refused:policy_conflict` (or another code, when a check run again refuses it first), because at most one published policy governs a (tool, subject) pair. Such a tightening is made by changing that policy, or by retiring it before the proposal is approved.
          *     **Entitlement at approval (rev 18).** Approving checks the entitlement again: a proposal with a `role` row that is approved when the organisation is no longer entitled to policies with a role subject applies nothing, and the approval resolves `rejected` with the reason `proposal_refused:not_entitled`.
          *     **Tool grants (rev 18).** A grant is a change the deployment makes, as the binding is: on approval the deployment records that the service principal in `agent.principal_id` may list and call each tool of `tool_grants`, where the deployment limits a service principal's tools to those granted to it. The visibility rule of `GET /v1/tools` (`Owner`) is unchanged, and what a grant does beyond that is the deployment's. A grant may name a tool the organisation owns (`owner_kind` `org`), or a tool the deployment itself provides to the organisation without registering it through `POST /v1/tools` (a built-in integration, for example), which no principal owns. Which of its own tools a deployment lets a service principal be granted is the deployment's: one it does not is refused `target_unknown`, as a tool a principal owns is. A grant that already exists is kept as it is. A deployment lists `tool_grants` in `Capabilities.proposals.members` only when it applies grants.
          */
         PolicySetProposal: {
-            /** @description The agent the proposal is for, a row of `/v1/agents` of the organisation. `principal_id`, when present, is a service principal of the organisation to bind to the agent on approval, as `PUT /v1/agents/{id}/principal` binds it; absent, the agent's binding is left as it is. Rev 18: optional; a proposal without it carries only `baseline` and `role` rows and, optionally, `tools`. */
+            /** @description The agent the proposal is for, a row of `/v1/agents` of the organisation. `principal_id`, when present, is a service principal of the organisation to bind to the agent on approval, as `PUT /v1/agents/{id}/principal` binds it; absent, the agent's binding is left as it is. Rev 18: optional; a proposal without it carries only `baseline`, `role` and (rev 23) `service` rows and, optionally, `tools`. */
             agent?: {
                 id: string;
                 principal_id?: string;
             };
-            /** @description Tools to register on approval, as `POST /v1/tools` registers them, each owned by the organisation (`owner_kind: org`) and with a `tool_ref` that starts `ext:`. */
+            /** @description Tools to register on approval, as `POST /v1/tools` registers them, each owned by the organisation (`owner_kind: org`) and with a `tool_ref` that starts `ext:`. Rev 23: none carries `spend` (422 `proposal_refused` with `code` `shape`). */
             tools?: (components["schemas"]["ToolWrite"] & {
                 tool_ref?: string;
                 /** @constant */
@@ -2436,6 +2525,11 @@ export interface components {
             approval_id?: string;
             /** @description Whether the deployment linked this record to the approval named by `approval_id`. Present on the 201 of `POST /v1/records` (and of each element of `POST /v1/records/batch`) only when the request carried `approval_id`; absent on a read and on a record appended without one. The record is appended whether or not the link was made: a refused link is not an error and the status is 201 either way. */
             approval_link?: components["schemas"]["ApprovalLink"];
+            /**
+             * @description Rev 23: the approval `approval_id` names ended without being used: it is `rejected`, `expired` or `withdrawn`, and was never consumed. It is read from the approval at the time of the read, so a record gains it when its approval ends that way. Never `false`: absent while the approval is open, once it was consumed, on a record that names none, for a reader who does not see the approval (see Who sees an approval), and from a deployment that does not say.
+             * @constant
+             */
+            approval_unused?: true;
             outcome?: components["schemas"]["RecordOutcome"];
             prompt_id?: string;
             /** @description The context the caller supplied when it appended the record. Absent when none was supplied. */
@@ -2532,8 +2626,13 @@ export interface components {
         PolicySource: "authored" | "suggested" | "imported";
         /** @enum {string} */
         PolicyFormat: "agt" | "cedar";
-        /** @description What a policy governs (rev 10). Open-ended: the documented kinds are `tool_invocation` (whether a call to a tool is allowed, asked or denied), `spending` (provisional) and `duplicate_requests` (what happens to an identical call after a resolver rejected it) and, since rev 16, `approval_routing` (the organisation's setting for who may satisfy an approval's requirements, see `ApprovalRoutingConfig`). A client treats a kind it does not know as a policy it cannot evaluate, never as a decision, and treats that policy's `config` as opaque. Known values: tool_invocation | spending | duplicate_requests | approval_routing. */
+        /** @description What a policy governs (rev 10). Open-ended: the documented kinds are `tool_invocation` (whether a call to a tool is allowed, asked or denied), `spending` (rev 23: how much may be spent, see `SpendingConfig`) and `duplicate_requests` (what happens to an identical call after a resolver rejected it) and, since rev 16, `approval_routing` (the organisation's setting for who may satisfy an approval's requirements, see `ApprovalRoutingConfig`) and, since rev 23, `availability` (who may connect to a provider or attach a tool, see `AvailabilityConfig`) and `call_limit` (how often a caller may call, see `CallLimitConfig`). A client treats a kind it does not know as a policy it cannot evaluate, never as a decision, and treats that policy's `config` as opaque. Known values: tool_invocation | spending | duplicate_requests | approval_routing | availability | call_limit. */
         PolicyKind: string;
+        /**
+         * @description Rev 23: on whose authority a policy was written. `self`: a person's, for their own calls (see Rules a person sets for themselves). `organization`: the organisation's.
+         * @enum {string}
+         */
+        PolicyAuthority: "self" | "organization";
         /**
          * @description `draft`: written and never published, or written after the last publish (then the policy's published version is still the one in force). `published`: the version in force.
          * @enum {string}
@@ -2578,9 +2677,9 @@ export interface components {
              *     Write-time refusal: when every entry of the list the count applies to is a named user (each a `user`, none with `when`) and `approvals_needed` exceeds the number of distinct users, the write is 400 `invalid_request` with `member` naming `config.approvals_needed`, or on a rule `config.rules[<i>].approvals_needed`. A list with a role or a `when` is not checked at write time, since who holds a role changes: an approval a count cannot be met for opens anyway, and says so in `ApprovalRequirement.eligible_count`. Served under the feature `approvals.quorum`; a deployment that does not list it refuses the member, here and on a rule, with 422 `unsupported_policy_form` naming it, and every requirement it keeps has `needed` 1.
              */
             approvals_needed?: number;
-            /** @description Rev 21: tags this policy contributes to an approval when its result asks and it contributed a requirement to the step-up that opened it, before the tags of the rule of it that decided and before the caller's; across policies, in the order of `Approval.requirements` and, within a requirement, of its `policies` (see Approval tags). Legal with every mode, and does nothing on a policy none of whose outcomes asks. Display routing only: never part of the call identity, and never a change to who may resolve. Served under the feature `approvals.tags`, and listed in `policy_forms` as `tags`; a deployment that does not list it refuses the member, here and on a rule, with 422 `unsupported_policy_form` naming it (see Approval tags). */
+            /** @description Rev 21: tags this policy contributes to an approval when its result asks and it contributed a requirement to the step-up that opened it, before the tags of the rule of it that decided and before the caller's; across policies, in the order of `Approval.requirements` and, within a requirement, of its `policies` (see Approval tags). Legal with every mode, and does nothing on a policy none of whose outcomes asks, save (rev 23) where a person's self policy alone asks (see Rules a person sets for themselves). Display routing only: never part of the call identity, and never a change to who may resolve. Served under the feature `approvals.tags`, and listed in `policy_forms` as `tags`; a deployment that does not list it refuses the member, here and on a rule, with 422 `unsupported_policy_form` naming it (see Approval tags). */
             tags?: components["schemas"]["ApprovalTags"];
-            /** @description Rev 22: what an approval this policy contributes a requirement to shows of the arguments (see Argument views). Legal with every mode, and does nothing on a policy none of whose outcomes asks. Served under the feature `approvals.argument_views`. */
+            /** @description Rev 22: what an approval this policy contributes a requirement to shows of the arguments (see Argument views). Legal with every mode, and does nothing on a policy none of whose outcomes asks, save (rev 23) where a person's self policy alone asks (see Rules a person sets for themselves). Served under the feature `approvals.argument_views`. */
             approval_view?: components["schemas"]["ApprovalView"];
         };
         /** @description Rev 16: the name of a fact a tool declares (`Tool.facts`) and a condition names (`PolicyCondition.fact`). */
@@ -2637,10 +2736,51 @@ export interface components {
             /** @description `true`: an administrator of the organisation may satisfy every unmet requirement of an approval in one approve (`basis: break_glass`), except a requirement whose `exclude` excludes them. `false`: an administrator satisfies only the requirements that list them, and those with no approver entries in force. */
             org_admin_break_glass: boolean;
         };
+        /** @description Rev 23: an amount of money in one currency. `amount` is in whole units of the currency (`5000` is $5,000), above 0 and at most 1,000,000,000,000, with no more decimals than ISO 4217 gives the currency; `currency` is an upper-case ISO 4217 code. A schema cannot say the decimals or that a code exists: a write with either wrong is 400 `invalid_request`. */
+        SpendingAmount: {
+            amount: number;
+            currency: string;
+        };
+        /** @description The configuration of a `spending` policy (rev 23): how much each caller, or everyone together, may spend in a period (see How much may be spent). Its subjects are the organisation, users, roles, agents and services; a `group`, as a subject or in `except`, is 422 `unsupported_policy_form`. Its `targets` are absent or `{ tools: all }` for every tool that declares `spend`, or the tools named, each of which declares it when the policy is published. Served under the feature `policies.spending_limits`. */
         SpendingConfig: {
-            limit: {
-                amount: number;
-                currency: string;
+            limit: components["schemas"]["SpendingAmount"];
+            /**
+             * @description By the calendar of `time_zone`.
+             * @enum {string}
+             */
+            per: "day" | "month";
+            /**
+             * @description `each`: every caller the policy covers has their own total. `together`: they share one.
+             * @enum {string}
+             */
+            total: "each" | "together";
+            /**
+             * @description What a call that would pass the limit gets: refused, or an approval that says so. Absent means `deny`.
+             * @enum {string}
+             */
+            over?: "deny" | "ask";
+            /** @description An IANA time zone name, such as `America/New_York`; absent means `UTC`. One the deployment does not know is 400 `invalid_request`. */
+            time_zone?: string;
+            /** @description Callers this limit does not cover. An excepted caller has no limit from this policy, and there is no ceiling to fall back to; other limits that cover them still hold. The organisation is 400 `invalid_request` here. The role `everyone` is taken, and since every caller holds it, a limit that excepts it covers nobody. */
+            except?: components["schemas"]["PolicySubject"][];
+        };
+        /** @description Rev 23: where a value is, from the root of a call's arguments, in the grammar of `FactBinding.path` without `[*]`, on every deployment. */
+        SpendPath: string;
+        /** @description Rev 23: how a call to a tool spends money (see How much may be spent). Served under the feature `policies.spending_limits`. */
+        ToolSpend: {
+            amount: {
+                path: components["schemas"]["SpendPath"];
+                /**
+                 * @description `major`: the value is in whole units of the currency (dollars). `minor`: in its minor units (cents). The value is a JSON number or a plain decimal string such as `"12.50"`, with no sign, exponent, symbol or separator.
+                 * @enum {string}
+                 */
+                unit: "major" | "minor";
+            };
+            /** @description Where the currency of the call is, or the one it always is: exactly one of `path` and `fixed`. `fixed` is an upper-case ISO 4217 code; a write naming one it does not have is 400 `invalid_request`. */
+            currency: {
+                path: components["schemas"]["SpendPath"];
+            } | {
+                fixed: string;
             };
         };
         /** @description The configuration of a `duplicate_requests` policy (rev 10): what happens to an identical call after a resolver rejected it (see Terminal states free the identity). Legality matrix: `max_reasks` applies only to `ask_again`; it is illegal with `deny`. A policy of this kind takes the organisation subject only and targets every tool; any other subject or target form is 422 `unsupported_policy_form`. The organisation's setting is its most recently published `duplicate_requests` policy, in force from the answer of its publish; with none, the deployment's default is `after_rejection: deny` with a window of 86 400 seconds (24 hours). */
@@ -2658,8 +2798,27 @@ export interface components {
             /** @description Only with `ask_again`: how many resolver rejections of an identical call are each followed by a re-ask. With the count being the resolver's rejections of the identity within the window since its last consumed approval, a call whose count exceeds `max_reasks` is answered as under `deny` (`max_reasks: 1`: after the first rejection the call is asked again, after the second it is denied). It bounds rejections, not re-asks: a re-ask that is withdrawn or expires is not a rejection and does not count. Absent means no limit. */
             max_reasks?: number;
         };
-        /** @description The configuration of a policy, by its kind (rev 10): `ToolInvocationConfig` for `tool_invocation`, `SpendingConfig` for `spending`, `DuplicateRequestsConfig` for `duplicate_requests` and (rev 16) `ApprovalRoutingConfig` for `approval_routing`. The schema accepts any of them; that a configuration fits its policy's `kind` is checked by the server, which answers a write whose `config` does not fit 400 `invalid_request`. A client treats the `config` of a kind it does not know as opaque. */
-        PolicyConfig: components["schemas"]["ToolInvocationConfig"] | components["schemas"]["SpendingConfig"] | components["schemas"]["DuplicateRequestsConfig"] | components["schemas"]["ApprovalRoutingConfig"];
+        /** @description The configuration of an `availability` policy (rev 23): who may connect to a tool provider or attach a tool (see Who may connect or attach). A policy of this kind takes the organisation subject only; any other subject is 422 `unsupported_policy_form`. Its `targets` name the tools `attach` covers, absent or `{ tools: all }` for every tool; a policy whose `actions` lack `attach` names none, and one that does is 422 `unsupported_policy_form`. Exactly one of `only` and `except` is sent. In force from the answer of its publish. Served under the feature `policies.availability`. */
+        AvailabilityConfig: {
+            actions: ("connect" | "attach")[];
+            /** @description The providers `connect` covers, each a `Connection.provider_ref`. Absent: every provider. Legal only where `actions` holds `connect`. */
+            providers?: string[];
+            /** @description Only a caller who is one of these users, or holds one of these roles, may. The role `everyone` is held by every caller. */
+            only?: components["schemas"]["ApproverRef"][];
+            /** @description Everybody may but a caller who is one of these users, or holds one of these roles. */
+            except?: components["schemas"]["ApproverRef"][];
+        } & (unknown | unknown);
+        /** @description The configuration of a `call_limit` policy (rev 23): how many calls each caller the policy covers may make in a period (see How often a caller may call). Its subjects are the organisation, users, roles, agents and services; a `group`, as a subject or in `except`, is 422 `unsupported_policy_form`. Its `targets` are absent or `{ tools: all }` for every tool, or the tools whose calls share one count. Served under the feature `policies.call_limits`. */
+        CallLimitConfig: {
+            /** @description How many calls each caller may make in one `per`. */
+            calls: number;
+            /** @enum {string} */
+            per: "minute" | "hour" | "day";
+            /** @description Callers this limit does not cover. It lifts no other limit: an excepted caller is held to the other limits that cover them, and to the ceiling unless one of those replaces it. The organisation is 400 `invalid_request` here. The role `everyone` is taken, and since every caller holds it, a limit that excepts it covers nobody. */
+            except?: components["schemas"]["PolicySubject"][];
+        };
+        /** @description The configuration of a policy, by its kind (rev 10): `ToolInvocationConfig` for `tool_invocation`, `SpendingConfig` for `spending`, `DuplicateRequestsConfig` for `duplicate_requests`, (rev 16) `ApprovalRoutingConfig` for `approval_routing`, (rev 23) `AvailabilityConfig` for `availability` and (rev 23) `CallLimitConfig` for `call_limit`. The schema accepts any of them; that a configuration fits its policy's `kind` is checked by the server, which answers a write whose `config` does not fit 400 `invalid_request`. A client treats the `config` of a kind it does not know as opaque. */
+        PolicyConfig: components["schemas"]["ToolInvocationConfig"] | components["schemas"]["SpendingConfig"] | components["schemas"]["DuplicateRequestsConfig"] | components["schemas"]["ApprovalRoutingConfig"] | components["schemas"]["AvailabilityConfig"] | components["schemas"]["CallLimitConfig"];
         /**
          * @description The type of a policy subject (rev 10): a principal kind, or `organization`.
          * @enum {string}
@@ -2700,6 +2859,8 @@ export interface components {
             version: number;
             source: components["schemas"]["PolicySource"];
             kind: components["schemas"]["PolicyKind"];
+            /** @description Read only (rev 23): whose policy it is. Set by the server when the policy is created and never changed: `self` on one a person wrote for their own calls, `organization` on every other. Absent means `organization`. Only the person it holds may write one that is `self`, so a client offers nobody else to edit it. No member of `PolicyWrite`: a client that writes back a policy it read drops it, as it does the other read-only members. */
+            readonly authority?: components["schemas"]["PolicyAuthority"];
             name?: string;
             description?: string;
             state?: components["schemas"]["PolicyState"];
@@ -2754,6 +2915,8 @@ export interface components {
                 result: string;
                 /** @description The subject of the policy that matched the call. */
                 subject?: components["schemas"]["PolicySubject"];
+                /** @description Rev 23: `self` on an entry from a policy the person wrote for themselves. Such an entry does not count as a policy that matched, so a default may be listed beside it, and it `contributed` only when it made the decision tighter than the rest (see Rules a person sets for themselves). Absent means `organization`. */
+                authority?: components["schemas"]["PolicyAuthority"];
                 /** @description Present on a default: which one, for example `default` or `deployment_applied`. It is a value here and never a role: the reserved role is `everyone`. Absent on an entry from a stored policy or a proposed body; an entry is a default or a proposed body, never both. */
                 source?: string;
                 /** @description Rev 11: true on every entry the deployment used to reach `composed`, and false or absent on one it did not. Under `policies.tightest_wins` it is every entry whose result gives the composed decision: when that is a step-up, every approval-requiring entry, each of which contributes a requirement that must be met. An entry a tighter one overruled (an `always_allow` beside a `deny`) did not contribute. It says which entries determined the outcome, not an order among them. A deployment that does not implement rev 11 omits it. */
@@ -2820,6 +2983,8 @@ export interface components {
             /** @enum {string} */
             transport: "mcp" | "a2a";
             owner: components["schemas"]["Owner"];
+            /** @description Rev 23: the provider this server belongs to, as an `availability` policy names it (`AvailabilityConfig.providers`). A client compares it for equality and never parses it. It stays the same when the server is removed and registered again. Two servers of one provider may share it. A deployment that lists `policies.availability` always sets it; any other may leave it out. */
+            provider_ref?: string;
             created_at: components["schemas"]["Timestamp"];
             /** @description The state of the registration (rev 11), never a user's credential. `connected`: the registration is in force (for `org_shared`, its organisation credential is too). `pending_authorization`: an `org_shared` registration with `auth_kind: oauth` waiting for an administrator's consent; never used for a `per_user` registration. `degraded`: the deployment's last check of it failed (`status_detail` says how). Open-ended: a client treats a value it does not know as not `connected`. Known values: connected | pending_authorization | degraded. */
             status?: string;
@@ -2966,6 +3131,18 @@ export interface components {
             show_arguments_to_approvers?: boolean;
             /** @description Rev 16: the facts a call to this tool carries, each read from its arguments. Absent: the tool declares none. Set only by a deployment that lists the feature `tools.facts`. */
             facts?: components["schemas"]["ToolFacts"];
+            /** @description Rev 23: how a call to this tool spends money (see How much may be spent). Absent: the tool declares none, and no `spending` limit counts it. Set only by a deployment that lists the feature `policies.spending_limits`. */
+            spend?: components["schemas"]["ToolSpend"];
+            /**
+             * @description Rev 23: the deployment knows the tool as one that can move money, and it declares no `spend`. Absent otherwise. Set only by a deployment that lists the feature `policies.spending_limits`.
+             * @constant
+             */
+            spend_missing?: true;
+            /**
+             * @description Rev 23: a tool the deployment provides itself, listed only with `include=built_in` on `GET /v1/tools`. It is read-only: `PATCH /v1/tools/{id}` is 403. Set only by a deployment that lists the feature `tools.built_in`.
+             * @constant
+             */
+            built_in?: true;
         };
         ToolWrite: {
             tool_ref: string;
@@ -2988,6 +3165,8 @@ export interface components {
             show_arguments_to_approvers: boolean;
             /** @description Rev 16: the facts the tool declares (see `Tool.facts`). */
             facts?: components["schemas"]["ToolFacts"];
+            /** @description Rev 23: how a call to the tool spends money (see `Tool.spend`). A tool inside a policy-set proposal carries none. */
+            spend?: components["schemas"]["ToolSpend"];
         };
         ToolPatch: {
             description?: string;
@@ -2998,6 +3177,8 @@ export interface components {
             show_arguments_to_approvers?: boolean;
             /** @description Rev 16: replaces the tool's whole map of facts; `null` removes every fact. A fact a published policy's condition names may be removed: that fact then has no value, so a condition naming it is unevaluable (false under `exists`), with the consequences the evaluation in `ToolInvocationConfig` gives. */
             facts?: components["schemas"]["ToolFacts"] | null;
+            /** @description Rev 23: replaces how the tool spends money; `null` removes it. Where a published `spending` limit names the tool, its calls are refused while it has no `spend` (see How much may be spent). */
+            spend?: components["schemas"]["ToolSpend"] | null;
         };
         Principal: {
             id: string;
@@ -3119,7 +3300,7 @@ export interface components {
             kids: string[];
             /** @description The resolutions this deployment can produce. Empty when it does not serve approvals. A resolution it does not serve, `escalated` where it has no escalation, is refused with 400 `invalid_request`. */
             resolutions: string[];
-            /** @description The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. Rev 21: `approvals.created_by_owned` says the deployment takes `created_by=owned` on the list and the stream (the caller's own approvals and those of the service principals it created, revoked or expired ones included; a user principal only) and treats the user who created a service principal as the creator of that principal's approvals for `waiting_on`, the arguments rule and `on_deny`, never for `continuation` (see Who is named on an approval), and counts that user as the requester for every self-approval rule (see Who may resolve). A deployment that does not list it answers `created_by=owned` 400 `invalid_request` and treats only the creating principal as the creator and the requester. Rev 22: `approvals.argument_views` says the deployment enforces `ToolInvocationConfig.approval_view`, lists `approval_view` in `policy_forms`, sets `Approval.arguments_view` and sets `approver_arguments` on a simulation (see Argument views); a deployment that does not list it refuses `approval_view` with 422 `unsupported_policy_form`. `approvals.opener_view` says it takes `opener` when an approval is opened (see A view the opener applies). `tools.facts_wildcard` says it takes `[*]` in `FactBinding.path`. An edge deployment omits the hosted-only features and the families that are hosted-only. */
+            /** @description The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent) was hosted only until rev 23; an edge deployment may list it since. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. Rev 21: `approvals.created_by_owned` says the deployment takes `created_by=owned` on the list and the stream (the caller's own approvals and those of the service principals it created, revoked or expired ones included; a user principal only) and treats the user who created a service principal as the creator of that principal's approvals for `waiting_on`, the arguments rule and `on_deny`, never for `continuation` (see Who is named on an approval), and counts that user as the requester for every self-approval rule (see Who may resolve). A deployment that does not list it answers `created_by=owned` 400 `invalid_request` and treats only the creating principal as the creator and the requester. Rev 22: `approvals.argument_views` says the deployment enforces `ToolInvocationConfig.approval_view`, lists `approval_view` in `policy_forms`, sets `Approval.arguments_view` and sets `approver_arguments` on a simulation (see Argument views); a deployment that does not list it refuses `approval_view` with 422 `unsupported_policy_form`. `approvals.opener_view` says it takes `opener` when an approval is opened (see A view the opener applies). `tools.facts_wildcard` says it takes `[*]` in `FactBinding.path`. Rev 23: `approvals.arguments_kept` says a final approval keeps the arguments it showed (see What a finished approval keeps); a deployment that does not list it clears them. `policies.self_tightening` says the deployment applies the policies a person wrote for their own calls and, where it authors policies, takes them and the `authority` parameter of `GET /v1/policies` (see Rules a person sets for themselves); one that does not list it applies none. `policies.availability` says it takes policies of kind `availability`, enforces them and sets `Connection.provider_ref` (see Who may connect or attach); one that does not list it refuses the kind with 422 `unsupported_policy_form`. `policies.call_limits` says it takes policies of kind `call_limit`, holds the calls it carries to them and has a built-in ceiling, stated in `limits.call_ceiling` (see How often a caller may call); one that does not list it refuses the kind with 422 `unsupported_policy_form`. `policies.spending_limits` says it takes policies of kind `spending`, holds the calls it carries to them, takes `Tool.spend`, sets `spend_missing` and `Approval.over_limits` and serves `GET /v1/policies/{id}/spending` (see How much may be spent); one that does not list it refuses the kind with 422 `unsupported_policy_form`, never sets those members and refuses `spend` with that 422 or, where it predates the member, 400 `invalid_request`. `tools.built_in` says `GET /v1/tools` takes `include=built_in` and lists the tools the deployment provides itself with `built_in: true`, read-only. An edge deployment omits the hosted-only features and the families that are hosted-only. */
             features: string[];
             /** Format: uri */
             authzen_configuration: string;
@@ -3133,6 +3314,12 @@ export interface components {
                 resolutions_batch_max_items?: number;
                 /** @description The most bytes of arguments (RFC 8785 canonical JSON) this deployment keeps for an approval of a tool that shows its arguments to approvers. Larger arguments are refused with 400 `invalid_request`, whose `detail` says so; absent means this deployment sets no bound it advertises. */
                 approval_arguments_max_bytes?: number;
+                /** @description Rev 23: the built-in ceiling on each caller's calls, where `policies.call_limits` is listed; absent where it is not (see How often a caller may call). */
+                call_ceiling?: {
+                    calls: number;
+                    /** @constant */
+                    per: "minute";
+                };
             };
             /** @description The continuation deliveries this deployment serves. Absent means all three. A continuation whose delivery is not listed is refused with 400 `invalid_continuation`, as the routes that take one say. */
             continuation_deliveries?: ("push" | "pull" | "held")[];
@@ -3179,12 +3366,12 @@ export interface components {
             }[];
             /** @description Rev 18: what this deployment accepts in a `PolicySetProposal`, where it lists `tool:noblecloak:propose-policy-set` in `deployment_applied`. Absent means what a deployment of rev 14 to 17 accepts: `row_kinds` `baseline` and `tightening`, and no optional member. A row kind or an optional member the deployment does not list is refused `proposal_refused` with `code` `shape`. */
             proposals?: {
-                /** @description The values of `PolicySetEntry.role` this deployment accepts. Open-ended: a client treats a kind it does not know as one it does not send. Known values: baseline | tightening | role. */
+                /** @description The values of `PolicySetEntry.role` this deployment accepts. Open-ended: a client treats a kind it does not know as one it does not send. Known values: baseline | tightening | role | service (rev 23). */
                 row_kinds: string[];
                 /** @description The optional members of `PolicySetProposal` beyond those of rev 14 that this deployment accepts, possibly none. Open-ended: a client treats a member it does not know as one it does not send. Known values: tool_grants | approval_view (rev 22: on a proposed policy's `config`). */
                 members: string[];
             };
-            /** @description Whether a person may resolve an obligation their own agent opened when the resolving token was issued to the deployment's approver surface (the approvals module's own client). `true`: such a token resolves it; the creating principal's own token, from any client but the approver surface, is never eligible, and a token issued to the approver surface may not open an obligation on any path (`POST /v1/approvals`, a `step_up` on `POST /v1/decisions` or its batch, or an AuthZEN evaluation: 403 `forbidden`; `allow` and `deny` decisions are still answered) and may not consume a Resumption (`POST /v1/approvals/{id}/consume`: 403 `forbidden`), so one such token cannot approve an obligation and spend it. `false`: the creating principal never resolves its own obligation, from any surface. Absent means `false`, the rev 6 behaviour. Rev 21: where `approvals.created_by_owned` is listed, the owner of a creating service principal (the user who created it) is that person: this setting governs the owner exactly as it governs the creator, so with `true` the owner resolves from the approver surface and from nowhere else, and with `false` from nowhere. A scenario that depends on it runs only where the deployment advertises the matching value. */
+            /** @description Whether a person may resolve an obligation their own agent opened when the resolving token was issued to the deployment's approver surface (the approvals module's own client). `true`: such a token resolves it; the creating principal's own token, from any client but the approver surface, is never eligible, and a token issued to the approver surface may not open an obligation on any path (`POST /v1/approvals`, a `step_up` on `POST /v1/decisions` or its batch, or an AuthZEN evaluation: 403 `forbidden`; `allow` and `deny` decisions are still answered) and may not consume a Resumption (`POST /v1/approvals/{id}/consume`: 403 `forbidden`), so one such token cannot approve an obligation and spend it. `false`: the creating principal never resolves its own obligation, from any surface. Absent means `false`, the rev 6 behaviour. Rev 21: where `approvals.created_by_owned` is listed, the owner of a creating service principal (the user who created it) is that person: this setting governs the owner exactly as it governs the creator, so with `true` the owner resolves from the approver surface and from nowhere else, and with `false` from nowhere. Rev 23: it does not reach the member an external requester is matched to (`Approval.requester_match`), who resolves that approval from nowhere. A scenario that depends on it runs only where the deployment advertises the matching value. */
             self_approval_from_approver_surface?: boolean;
             /** @description The OAuth scope a user-track token must carry to resolve an approval: `POST /v1/approvals/{id}/resolve`, `/approve`, `/deny` and `POST /v1/approvals/resolve/batch` answer 403 `insufficient_scope` to a user's token that lacks it, and answer it before the body is validated, before the approval is looked up and before eligibility: an approval id that does not exist is still 403 `insufficient_scope`, and a missing scope is never reported as `not_found`, `invalid_request` or `not_eligible`. Every non-service principal (a user or an agent) is asked for it; a service principal never resolves and is not asked. Withdraw, consume and every read are not gated by it. Absent means the deployment requires no user scope to resolve (the rev 7 behaviour). A scenario that depends on it runs only where the deployment advertises the member. */
             user_resolve_scope?: string;
@@ -3321,6 +3508,46 @@ export interface components {
         SimulateEnvelope: {
             data: components["schemas"]["SimulateResult"];
             meta: components["schemas"]["Meta"];
+        };
+        /** @description Rev 23: what a `spending` policy has used in the current period (see How much may be spent). */
+        PolicySpending: {
+            period: {
+                starts_at: components["schemas"]["Timestamp"];
+                resets_at: components["schemas"]["Timestamp"];
+            };
+            limit: components["schemas"]["SpendingAmount"];
+            /** @enum {string} */
+            total: "each" | "together";
+            /** @description For `together` only: what everyone the policy covers has used, in whole units of the limit's currency. */
+            spent?: number;
+            /** @description For `each` only: a page of the callers that have used some of the limit, the highest first. */
+            callers?: {
+                caller: {
+                    /** @description Known values: user | agent | service. */
+                    type: string;
+                    id: string;
+                };
+                spent: number;
+            }[];
+        };
+        PolicySpendingEnvelope: {
+            data: components["schemas"]["PolicySpending"];
+            meta: components["schemas"]["Meta"];
+        };
+        /** @description Rev 23: one `spending` limit an approval's call would pass, as the approver is told. Without `over_by` it says nothing of what others spent; with it, it can (see `over_by`). */
+        ApprovalOverLimit: {
+            policy: {
+                id: string;
+                name: string;
+            };
+            limit: components["schemas"]["SpendingAmount"];
+            /** @enum {string} */
+            per: "day" | "month";
+            /** @enum {string} */
+            total: "each" | "together";
+            /** @description By how much the call would pass the limit, in whole units of its currency. Given only to an administrator or a reader who may resolve the approval now, on the single read, the list and the stream alike; absent for everyone else, the requester and the creator included, since with the call's amount and the limit it gives away what others spent. */
+            over_by?: number;
+            resets_at: components["schemas"]["Timestamp"];
         };
         PolicyListEnvelope: {
             data: components["schemas"]["Policy"][];
@@ -3686,8 +3913,17 @@ export interface components {
                 "application/problem+json": components["schemas"]["Problem"];
             };
         };
-        /** @description The tool reference is one this deployment does not let a caller register. */
+        /** @description The tool reference is one this deployment does not let a caller register, or (rev 23) the body carries a member this deployment cannot enforce (`unsupported_policy_form`, naming it in `member`). */
         UnprocessableToolRef: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content: {
+                "application/problem+json": components["schemas"]["Problem"];
+            };
+        };
+        /** @description Rev 23: the body carries a member this deployment cannot enforce (`unsupported_policy_form`, naming it in `member`). */
+        UnprocessableToolPatch: {
             headers: {
                 [name: string]: unknown;
             };
@@ -4597,6 +4833,8 @@ export interface operations {
                 subject_type?: components["schemas"]["PolicySubjectType"];
                 /** @description Only the policies in this state. */
                 state?: components["schemas"]["PolicyState"];
+                /** @description Rev 23, on a deployment that lists `policies.self_tightening`: `self`, only the self policies the caller may read, which are its own, or every person's for an administrator of the organisation; `organization`, the policies of the organisation, as without the parameter. A deployment that does not list the feature refuses the parameter with 400 `invalid_request`, or ignores it when it predates rev 23, so a client reads `features` first. */
+                authority?: components["schemas"]["PolicyAuthority"];
                 /** @description The `meta.next` of the previous page. */
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
@@ -4743,6 +4981,39 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            500: components["responses"]["InternalError"];
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getPolicySpending: {
+        parameters: {
+            query?: {
+                /** @description The `meta.next` of the previous page. */
+                cursor?: components["parameters"]["Cursor"];
+                limit?: components["parameters"]["Limit"];
+            };
+            header?: never;
+            path: {
+                /** @description The policy id. */
+                id: components["parameters"]["PolicyId"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description The period and what it has used. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PolicySpendingEnvelope"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotAvailableOnDeployment"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };
@@ -5291,6 +5562,8 @@ export interface operations {
             query?: {
                 /** @description A connection id. Only the tools registered from this connection. */
                 connection?: string;
+                /** @description Rev 23: `built_in` adds the tools the deployment provides itself to the list, on a deployment that lists `tools.built_in`. */
+                include?: "built_in";
                 /** @description The `meta.next` of the previous page. */
                 cursor?: components["parameters"]["Cursor"];
                 limit?: components["parameters"]["Limit"];
@@ -5310,6 +5583,7 @@ export interface operations {
                     "application/json": components["schemas"]["ToolListEnvelope"];
                 };
             };
+            400: components["responses"]["BadRequest"];
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             500: components["responses"]["InternalError"];
@@ -5407,6 +5681,7 @@ export interface operations {
             404: components["responses"]["NotFound"];
             409: components["responses"]["ConflictToolLevel"];
             413: components["responses"]["PayloadTooLarge"];
+            422: components["responses"]["UnprocessableToolPatch"];
             500: components["responses"]["InternalError"];
             503: components["responses"]["ServiceUnavailable"];
         };

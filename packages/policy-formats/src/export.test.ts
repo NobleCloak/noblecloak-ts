@@ -144,7 +144,7 @@ describe('export: policies outside rev 10 are reported, not exported', () => {
     ]);
     expect(unsupported).toHaveLength(1);
     expect(text).toContain(
-      '// Not exported: policy "evil\\n// injected" /kind: kind "spending" has no Cedar form'
+      '// Not exported: policy "evil\\n// injected" /kind: kind "spending" has no Cedar or AGT form'
     );
     expect(text.split('\n').filter((line) => line.startsWith('// injected'))).toEqual([]);
   });

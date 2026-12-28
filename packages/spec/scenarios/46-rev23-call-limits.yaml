@@ -1,0 +1,744 @@
+# Contract revision 23: how often a caller may call (policies.call_limits). A published limit holds whoever it covers on a
+# real deployment, so every limit a scenario publishes names a tool no other run uses, and the retires are in `cleanup`.
+# No limit on all tools is published. No operation of this document carries a call, so no scenario checks that a call
+# over a limit is refused: what is checked is what can be written, and that a decision and a simulation apply none.
+# An id made up for a user, a service or a group is a uuid: a deployment may refuse one that is not with 400.
+- id: rev23-call-limits-are-written-published-read-and-retired
+  title: A limit on all tools with an exception, and one on named tools for the organisation, a user, a role and a service, are written and read back beside the ceiling, and a published one is retired
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.call_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - name: the ceiling is stated, by the minute
+      as: admin
+      request: { method: GET, path: /v1/capabilities }
+      expect:
+        status: 200
+        body:
+          - { path: data.limits.call_ceiling.calls, exists: true }
+          - { path: data.limits.call_ceiling.per, equals: minute }
+    - name: everyone, all tools, but for one service
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config:
+            {
+              calls: 500,
+              per: minute,
+              except: [{ type: service, id: '00000000-0000-4000-8000-${uniq}' }],
+            }
+      expect:
+        status: 201
+        body:
+          - { path: data.kind, equals: call_limit }
+          - { path: data.targets, equals: { tools: all } }
+          - {
+              path: data.config,
+              equals_canonical:
+                {
+                  calls: 500,
+                  per: minute,
+                  except: [{ type: service, id: '00000000-0000-4000-8000-${uniq}' }],
+                },
+            }
+      save: { draft_id: data.id }
+    - name: the two tools the next limit names
+      as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:clw:${uniq}:a'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:clw:${uniq}:b'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the organisation, a user, a role and a service, named tools, by the hour
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects:
+            - { type: organization }
+            - { type: user, id: '00000000-0000-4000-8000-${uniq}' }
+            - { type: role, id: 'none-${uniq}' }
+            - { type: service, id: '00000000-0000-4000-8000-${uniq}' }
+          targets: { tools: ['ext:clw:${uniq}:a', 'ext:clw:${uniq}:b'] }
+          config:
+            {
+              calls: 20,
+              per: hour,
+              except: [{ type: user, id: '00000000-0000-4000-8001-${uniq}' }],
+            }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect:
+        status: 200
+        body: [{ path: data.state, equals: published }]
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.kind, equals: call_limit }
+          - { path: data.subjects, length: 4 }
+          - { path: data.targets, equals: { tools: ['ext:clw:${uniq}:a', 'ext:clw:${uniq}:b'] } }
+          - { path: data.unenforced_targets, exists: false }
+          - {
+              path: data.config,
+              equals_canonical:
+                {
+                  calls: 20,
+                  per: hour,
+                  except: [{ type: user, id: '00000000-0000-4000-8001-${uniq}' }],
+                },
+            }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect: { status: 404, problem: not_found }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${draft_id}/draft' }
+      expect: { status: [204, 404] }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-call-limit-takes-a-declared-agent
+  title: A limit on a declared agent, which may also be excepted from it, is written and read back
+  tags: [hosted]
+  only: hosted
+  requires: [policies, agents]
+  features: [policies.call_limits, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request: { method: POST, path: /v1/agents, body: { name: 'limited ${uniq}' } }
+      expect: { status: 201 }
+      save: { agent: data.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: agent, id: '${agent}' }]
+          config: { calls: 20, per: hour, except: [{ type: agent, id: '${agent}' }] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.subjects, equals_canonical: [{ type: agent, id: '${agent}' }] }
+          - {
+              path: data.config,
+              equals_canonical: { calls: 20, per: hour, except: [{ type: agent, id: '${agent}' }] },
+            }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+- id: rev23-call-limits-never-conflict
+  title: Two limits on the same caller and tool are both published
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.call_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:cln:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:cln:${uniq}'] }
+          config: { calls: 20, per: hour }
+      expect: { status: 201, body: [{ path: data.unenforced_targets, exists: false }] }
+      save: { first_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${first_id}/publish' }
+      expect: { status: 200 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:cln:${uniq}'] }
+          config: { calls: 100, per: day }
+      expect: { status: 201 }
+      save: { second_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${second_id}/publish' }
+      expect: { status: 200 }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${first_id}/retire' }
+      expect: { status: [200, 404] }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${second_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-call-limit-is-not-exported
+  title: Neither format can say how often a caller may call, so a limit is not exported
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.call_limits, policies.import_export, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:clx:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:clx:${uniq}'] }
+          config: { calls: 20, per: hour }
+      expect: { status: 201, body: [{ path: data.unenforced_targets, exists: false }] }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/export?format=agt' }
+      expect: { status: 400, problem: invalid_request }
+    - as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}/export?format=cedar' }
+      expect: { status: 400, problem: invalid_request }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+- id: rev23-call-limit-subjects-are-checked
+  title: A group is refused as a subject and as an exception, and the organisation as an exception, where the role everyone is taken
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.call_limits, policies.retire]
+  needs: [admin]
+  steps:
+    - name: a group as a subject
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: group, id: '00000000-0000-4000-8000-${uniq}' }]
+          config: { calls: 5, per: minute }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'subjects[0].type' }]
+    - name: a group as an exception
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config:
+            {
+              calls: 5,
+              per: minute,
+              except: [{ type: group, id: '00000000-0000-4000-8000-${uniq}' }],
+            }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'config.except[0].type' }]
+    - name: the organisation as an exception
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 5, per: minute, except: [{ type: organization }] }
+      expect: { status: 400, problem: invalid_request }
+    - name: the role every caller holds, as an exception, is taken
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 5, per: minute, except: [{ type: role, id: everyone }] }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+- id: rev23-call-limit-config-is-checked
+  title: A number of calls out of bounds, an unknown period, an empty or unknown member and another kind's configuration are refused
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.call_limits]
+  needs: [admin]
+  steps:
+    - name: no calls at all
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 0, per: minute }
+      expect: { status: 400, problem: invalid_request }
+    - name: part of a call
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 1.5, per: minute }
+      expect: { status: 400, problem: invalid_request }
+    - name: more than a million
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 1000001, per: minute }
+      expect: { status: 400, problem: invalid_request }
+    - name: by the week
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 5, per: week }
+      expect: { status: 400, problem: invalid_request }
+    - name: an empty list of exceptions
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 5, per: minute, except: [] }
+      expect: { status: 400, problem: invalid_request }
+    - name: a member the configuration has not got
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 5, per: minute, mode: deny }
+      expect: { status: 400, problem: invalid_request }
+    - name: the configuration of a tool_invocation policy
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { mode: ask }
+      expect: { status: 400, problem: invalid_request }
+- id: rev23-call-limit-is-checked-when-it-is-replaced
+  title: A draft of a limit, and the next version of a published one, are checked as a new limit is
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.call_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:clr:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:clr:${uniq}'] }
+          config: { calls: 20, per: hour }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - name: a group as a subject of the draft
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: call_limit
+          subjects: [{ type: group, id: '00000000-0000-4000-8000-${uniq}' }]
+          targets: { tools: ['ext:clr:${uniq}'] }
+          config: { calls: 20, per: hour }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'subjects[0].type' }]
+    - name: a group as an exception of the draft
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:clr:${uniq}'] }
+          config:
+            {
+              calls: 20,
+              per: hour,
+              except: [{ type: group, id: '00000000-0000-4000-8000-${uniq}' }],
+            }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: 'config.except[0].type' }]
+    - name: no calls at all, in the draft
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:clr:${uniq}'] }
+          config: { calls: 0, per: hour }
+      expect: { status: 400, problem: invalid_request }
+    - name: a draft that fits is taken
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:clr:${uniq}'] }
+          config: { calls: 30, per: hour }
+      expect: { status: 200 }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: the organisation as an exception of the next version
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:clr:${uniq}'] }
+          config: { calls: 30, per: hour, except: [{ type: organization }] }
+      expect: { status: 400, problem: invalid_request }
+    - name: no calls at all, in the next version
+      as: admin
+      request:
+        method: PUT
+        path: '/v1/policies/${policy_id}'
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:clr:${uniq}'] }
+          config: { calls: 0, per: hour }
+      expect: { status: 400, problem: invalid_request }
+    - name: the published limit reads as the draft that was published
+      as: admin
+      request: { method: GET, path: '/v1/policies/${policy_id}' }
+      expect:
+        status: 200
+        body: [{ path: data.config, equals_canonical: { calls: 30, per: hour } }]
+  cleanup:
+    - as: admin
+      request: { method: DELETE, path: '/v1/policies/${policy_id}/draft' }
+      expect: { status: [204, 404] }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-call-limit-is-not-a-self-policy
+  title: A person who is no administrator writes no limit on themselves
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.call_limits]
+  needs: [admin, member]
+  steps:
+    - name: the member reads their own id
+      as: member
+      request:
+        method: POST
+        path: /v1/records
+        body: { tool_ref: 'cl:${uniq}', decision: allow, enforced: false }
+      expect: { status: 201, body: [{ path: data.actor.id, exists: true }] }
+      save: { person: data.actor.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:cls:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+      expect: { status: 201 }
+    - as: member
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: user, id: '${person}' }]
+          targets: { tools: ['ext:cls:${uniq}'] }
+          config: { calls: 1, per: day }
+      expect: { status: 403, problem: forbidden }
+- id: rev23-call-limit-is-not-proposed
+  title: A policy-set proposal carries no limit
+  tags: [hosted, negative]
+  only: hosted
+  requires: [approvals, policies]
+  features: [policies.call_limits]
+  advertises: [deployment_applied]
+  arguments_bytes: 4096
+  needs: [creator_user]
+  steps:
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'tool:noblecloak:propose-policy-set'
+            arguments:
+              tools:
+                - tool_ref: 'ext:cl:${uniq}:refund'
+                  transport: external
+                  input_schema: { type: object }
+                  side_effect_level: external
+                  owner_kind: org
+              policies:
+                - role: baseline
+                  rationale: A few refunds a day.
+                  assessment:
+                    {
+                      side_effect_level: external,
+                      blast_radius: one_record,
+                      reversible: false,
+                      external_party: true,
+                      financial: true,
+                    }
+                  policy:
+                    kind: call_limit
+                    subjects: [{ type: role, id: everyone }]
+                    targets: { tools: ['ext:cl:${uniq}:refund'] }
+                    config: { calls: 20, per: day }
+          continuation: { kind: mcp_held, delivery: held }
+      expect:
+        status: 422
+        problem: proposal_refused
+        body:
+          - { path: code, equals: shape }
+          - { path: member, equals: 'action.arguments.policies[0].policy.kind' }
+- id: rev23-call-limit-applies-to-no-decision
+  title: A published limit changes neither what a decision answers nor what a simulation considers
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  features: [policies.call_limits, policies.publish, policies.retire]
+  needs: [admin]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:cld:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: read
+          owner_kind: org
+      expect: { status: 201 }
+    - name: what the call gets with no limit
+      as: admin
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:cld:${uniq}', arguments: { n: 1 } } }
+      expect: { status: 200 }
+      save: { before: data.decision }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:cld:${uniq}'] }
+          config: { calls: 1, per: day }
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:cld:${uniq}', arguments: { n: 2 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: '${before}' }
+          # The decision alone compares equal where the answer with no limit is already a deny.
+          - { path: data.reason, not_equals: rate_limited }
+    - name: and a second one, past the one call a day
+      as: admin
+      request:
+        method: POST
+        path: /v1/decisions
+        body: { action: { tool_ref: 'ext:cld:${uniq}', arguments: { n: 3 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: '${before}' }
+          - { path: data.reason, not_equals: rate_limited }
+    - name: a batch gets the same answers
+      as: admin
+      request:
+        method: POST
+        path: /v1/decisions/batch
+        body:
+          requests:
+            - { action: { tool_ref: 'ext:cld:${uniq}', arguments: { n: 5 } } }
+            - { action: { tool_ref: 'ext:cld:${uniq}', arguments: { n: 6 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decisions, length: 2 }
+          - { path: data.decisions.0.decision, equals: '${before}' }
+          - { path: data.decisions.0.reason, not_equals: rate_limited }
+          - { path: data.decisions.1.decision, equals: '${before}' }
+          - { path: data.decisions.1.reason, not_equals: rate_limited }
+    - name: and so does an AuthZEN evaluation
+      as: admin
+      request:
+        method: POST
+        path: /access/v1/evaluation
+        body:
+          subject: { type: user, id: '00000000-0000-4000-8000-${uniq}' }
+          action: { name: invoke }
+          resource: { type: tool, id: 'ext:cld:${uniq}' }
+          context: { arguments: { n: 7 } }
+      expect:
+        status: 200
+        body:
+          - { path: context.noblecloak.decision, equals: '${before}' }
+          - { path: context.noblecloak.reason, not_equals: rate_limited }
+    - as: admin
+      request:
+        method: POST
+        path: '/v1/policies/${policy_id}/simulate'
+        body: { action: { tool_ref: 'ext:cld:${uniq}', arguments: { n: 4 } } }
+      expect:
+        status: 200
+        body:
+          - { path: data.decision, equals: '${before}' }
+          - { path: data.reason, not_equals: rate_limited }
+          - { path: data.considered.policies, lacks_where: { key: kind, equals: call_limit } }
+  cleanup:
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/retire' }
+      expect: { status: [200, 404] }
+- id: rev23-call-limit-is-refused-without-the-feature
+  title: A deployment that does not list policies.call_limits refuses the kind and states no ceiling
+  tags: [hosted, negative]
+  only: hosted
+  requires: policies
+  without_features: [policies.call_limits]
+  needs: [admin]
+  steps:
+    - as: admin
+      request: { method: GET, path: /v1/capabilities }
+      expect:
+        status: 200
+        body: [{ path: data.limits.call_ceiling, exists: false }]
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: call_limit
+          subjects: [{ type: organization }]
+          config: { calls: 500, per: minute }
+      expect:
+        status: 422
+        problem: unsupported_policy_form
+        body: [{ path: member, equals: kind }]

@@ -42,6 +42,8 @@ import {
   tightnessOfMode,
 } from './proposal.js';
 import type { Proposal, ProposalsServed, Refusal, RowKind } from './proposal.js';
+import { periodOf, spendingConfigProblem, spendingOf, totalBasis } from './spending.js';
+import { isCurrencyCode } from '../spec/currency.js';
 import {
   approversInForce,
   namedUsersOnly,
@@ -135,7 +137,8 @@ export interface MockOptions {
   /**
    * Rev 18: what the mock accepts in a policy-set proposal, advertised as `proposals`. A row kind or an optional
    * member it does not list is refused `proposal_refused` with `code` `shape`. Absent: every row kind and member of
-   * the contract (`baseline`, `tightening`, `role`; `tool_grants`).
+   * the contract (`baseline`, `tightening`, `role`, `service`; `tool_grants`, and `approval_view` where views are
+   * served). A rev 22 deployment does not list `service`.
    */
   readonly proposals?: ProposalsServed;
   /**
@@ -167,9 +170,57 @@ export interface MockOptions {
   /**
    * Rev 22: whether the mock serves `approvals.opener_view`, where it serves approvals. `false` starts it as a rev 21
    * deployment: an `opener` member is 400 `invalid_request` and the feature is not advertised. Where it is served,
-   * only a service principal may send `opener`; any other caller is 403 `forbidden`. Absent: served.
+   * only a service principal and (rev 23) a person known only through their caller (`MockTokens.external_person`) may send
+   * `opener`; any other caller is 403 `forbidden`. Absent: served.
    */
   readonly openerView?: boolean;
+  /**
+   * Rev 23: whether the mock serves `approvals.arguments_kept`, where it serves approvals. `false` starts it as a rev 22
+   * deployment: the arguments are cleared in every final state and the feature is not advertised. Absent: served.
+   */
+  readonly argumentsKept?: boolean;
+  /**
+   * Rev 23: whether the mock serves `policies.self_tightening`, where it authors policies (hosted). `false` starts it as
+   * a rev 22 deployment: only an administrator writes a policy, the `authority` parameter is 400 `invalid_request`, no
+   * policy carries `authority`, and the feature is not advertised. Absent: served.
+   */
+  readonly selfTightening?: boolean;
+  /**
+   * Rev 23: whether the mock serves `policies.availability`, where it authors policies (hosted). `false` starts it as a
+   * rev 22 deployment: the kind is 422 `unsupported_policy_form` and the feature is not advertised. Absent: served.
+   */
+  readonly availability?: boolean;
+  /**
+   * Rev 23: whether the mock serves `policies.call_limits`, where it authors policies (hosted). `false` starts it as a
+   * deployment without call limits: the kind is 422 `unsupported_policy_form`, and neither the feature nor
+   * `limits.call_ceiling` is advertised. Absent: served. The mock holds no call to a limit and counts none.
+   */
+  readonly callLimits?: boolean;
+  /**
+   * Rev 23: whether the mock serves `policies.spending_limits`, where it authors policies (hosted). `false` starts it as
+   * a deployment without spending limits: the kind and `spend` are 422 `unsupported_policy_form`, the spending read is
+   * not served, and no tool carries `spend` or `spend_missing` and no approval `over_limits`. Absent: served, with two
+   * published limits that have been spent against and one pending approval that is over one. The mock carries no call,
+   * so it holds none to a limit and counts none.
+   */
+  readonly spendingLimits?: boolean;
+  /**
+   * Rev 23: whether the mock serves `tools.built_in`: a tool it provides itself, listed only with `include=built_in` and
+   * read-only. `false` seeds none and ignores the parameter. Absent: served.
+   */
+  readonly builtInTools?: boolean;
+  /**
+   * Rev 23: whether the mock sets the optional members no feature gates: `external` on a reference to a person known only
+   * through their caller, `Approval.requester_match` of such a requester, `Record.approval_unused` and
+   * `Connection.provider_ref`. `false` starts it as a rev 22 deployment, which omits them (but for `provider_ref`, which a
+   * deployment that serves `policies.availability` always sets). Absent: set.
+   */
+  readonly rev23Members?: boolean;
+  /**
+   * Rev 23: `true` makes an edge mock serve each user's own credential links and list `connections.user_links`, as an
+   * edge deployment may. A hosted mock always does. Absent: an edge mock does not.
+   */
+  readonly edgeUserLinks?: boolean;
   /**
    * Rev 22: whether the mock serves `tools.facts_wildcard`. `false` starts it as a rev 21 deployment: a fact path
    * with `[*]` is 400 `invalid_request` and the feature is not advertised. Absent: served.
@@ -332,6 +383,19 @@ export interface MockTokens {
    * `approver_owned_approval_id` fixture with (see `seedApproverOwnedApproval`).
    */
   readonly approver_owned_service: string;
+  /**
+   * Rev 23: a person the organisation does not know, held by a caller that acts for them (a proxy at the edge) and that
+   * states no member they are. A `user`, never an administrator or an approver, and never listed in the directory. The
+   * mock takes `opener` from it.
+   */
+  readonly external_person: string;
+  /**
+   * Rev 23: another such person, whose caller states that they are the member `approver` is. So that member may not
+   * resolve what this person asks for. As `external_person` in everything else.
+   */
+  readonly external_approver: string;
+  /** Rev 23: the `approver`'s own user (same `sub`), with a token issued to the approver surface. */
+  readonly approver_from_surface: string;
 }
 
 /** The default `client_id` of the mock's approver surface. */
@@ -358,6 +422,10 @@ export const RETIRED_OWNED_SERVICE_SUB = 'svc_owned_retired';
  * owner, so that approval shows the self-approval rules counting the owner as the requester.
  */
 const APPROVER_OWNED_SERVICE_SUB = 'svc_approver_owned';
+/** Rev 23: the person of `MockTokens.external_person`. */
+const EXTERNAL_PERSON_SUB = 'user_at_the_edge';
+/** Rev 23: the person of `MockTokens.external_approver`. */
+const EXTERNAL_APPROVER_SUB = 'user_approver_at_the_edge';
 /** The user the `approver` alias is. */
 const APPROVER_SUB = 'user_approver';
 
@@ -606,9 +674,12 @@ const HOSTED_FEATURES: Readonly<Partial<Record<Family, readonly string[]>>> = {
   policies: ['policies.author', 'policies.publish', 'policies.import_export', 'policies.retire'],
   'records.checkpoints': ['records.verify'],
   evidence: ['evidence.export'],
-  // Rev 11: the OAuth authorize step and each user's own credential link.
-  connections: ['connections.oauth', 'connections.user_links'],
+  // Rev 11: the OAuth authorize step. Each user's own credential link is `USER_LINKS_FEATURE`.
+  connections: ['connections.oauth'],
 };
+
+/** Rev 11: the feature that says each user links a credential of their own; an edge deployment may list it since rev 23. */
+const USER_LINKS_FEATURE = 'connections.user_links';
 
 /** The feature that says a deployment applies the rejected-duplicate rule (rev 10). */
 const REJECTED_DUPLICATE_FEATURE = 'approvals.rejected_duplicate';
@@ -645,6 +716,28 @@ const ARGUMENT_VIEWS_FEATURE = 'approvals.argument_views';
 const OPENER_VIEW_FEATURE = 'approvals.opener_view';
 /** Rev 22: the feature that says a fact path may hold `[*]`. */
 const FACTS_WILDCARD_FEATURE = 'tools.facts_wildcard';
+/** Rev 23: the feature that says a final approval keeps the arguments it showed. */
+const ARGUMENTS_KEPT_FEATURE = 'approvals.arguments_kept';
+/** Rev 23: the feature that says a person may write policies that tighten their own calls. */
+const SELF_TIGHTENING_FEATURE = 'policies.self_tightening';
+/** Rev 23: the feature that says policies of kind `availability` are taken and enforced. */
+const AVAILABILITY_FEATURE = 'policies.availability';
+/** Rev 23: the feature that says policies of kind `call_limit` are taken. */
+const CALL_LIMITS_FEATURE = 'policies.call_limits';
+/** Rev 23: the ceiling the mock states in `limits.call_ceiling`; nothing here counts against it. */
+const CALL_CEILING = { calls: 300, per: 'minute' } as const;
+/** Rev 23: the feature that says policies of kind `spending` are taken, and `Tool.spend`. */
+const SPENDING_LIMITS_FEATURE = 'policies.spending_limits';
+/** Rev 23: the feature that says `include=built_in` lists the tools the deployment provides. */
+const BUILT_IN_TOOLS_FEATURE = 'tools.built_in';
+/** Rev 23: the tool the mock provides itself, whose amount is in cents. */
+const BUILT_IN_TOOL_REF = 'mcp:stripe:create_refund';
+/** Rev 23: a tool that moves money and declares no `spend`, seeded where spending limits are served. */
+const UNDECLARED_PAYMENT_TOOL_REF = 'mcp:payments:send_payout';
+/** Rev 23: the seeded `together` limit, which the seeded approval with `over_limits` is over. */
+const REFUND_CAP_ID = 'pol_refund_cap';
+/** Rev 23: the seeded `each` limit. */
+const DAILY_EACH_ID = 'pol_daily_each';
 /** Rev 22: the member of `ToolInvocationConfig` served only under `approvals.argument_views`. */
 const VIEW_MEMBER = 'approval_view';
 /** Rev 21: the member that carries tags, on a request body, on `ToolInvocationConfig`, on a rule and on an approval. */
@@ -764,6 +857,23 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const openerServed = (): boolean => served.has('approvals') && options.openerView !== false;
   /** Rev 22: `tools.facts_wildcard` is served unless `MockOptions.factsWildcard` is `false`. */
   const wildcardServed = (): boolean => options.factsWildcard !== false;
+  /** Rev 23: `approvals.arguments_kept` is served where approvals are, unless `MockOptions.argumentsKept` is `false`. */
+  const keptServed = (): boolean => served.has('approvals') && options.argumentsKept !== false;
+  /** Rev 23: `policies.self_tightening` is served where the mock authors policies, unless `MockOptions.selfTightening` is `false`. */
+  const selfServed = (): boolean => rulesServed() && options.selfTightening !== false;
+  /** Rev 23: `policies.availability` is served where the mock authors policies, unless `MockOptions.availability` is `false`. */
+  const availabilityServed = (): boolean => rulesServed() && options.availability !== false;
+  /** Rev 23: `policies.call_limits` is served where the mock authors policies, unless `MockOptions.callLimits` is `false`. */
+  const callLimitsServed = (): boolean => rulesServed() && options.callLimits !== false;
+  /** Rev 23: `policies.spending_limits` is served where the mock authors policies, unless `MockOptions.spendingLimits` is `false`. */
+  const spendingServed = (): boolean => rulesServed() && options.spendingLimits !== false;
+  /** Rev 23: `tools.built_in` is served unless `MockOptions.builtInTools` is `false`. */
+  const builtInServed = (): boolean => options.builtInTools !== false;
+  /** Rev 23: `call_ceiling` goes with the feature. The defects leave it out of a listing deployment, or add it to one that is not. */
+  const statesCallCeiling = (): boolean =>
+    callLimitsServed() ? !broken('call_ceiling_missing') : broken('call_ceiling_unlisted');
+  /** Rev 23: the optional members no feature gates are set unless `MockOptions.rev23Members` is `false`. */
+  const rev23Members = (): boolean => options.rev23Members !== false;
   /** Rev 21: the names of an approval are served unless `MockOptions.names` is `false` (a rev 20 deployment omits them). */
   const namesServed = (): boolean => options.names !== false;
   /** Rev 21: the user who created each service principal (see `MockOptions.servicePrincipalCreators`). */
@@ -789,16 +899,29 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ? servicePrincipalCreators[o.creatorSub]
       : undefined;
   /**
+   * Rev 23: the member the caller that opened `o` says its person is. A stated link is not checked, so it only
+   * restricts: that member resolves `o` from no surface (see `baseEligible`). The defect `stated_member_may_resolve`
+   * drops them.
+   */
+  const statedMemberOf = (o: Obligation): string | undefined =>
+    broken('stated_member_may_resolve') ? undefined : o.external?.member;
+  /**
    * The subs that count as the requester of `o` for every self-approval rule (the creator bar, `exclude: requester`,
    * the approver-surface rule and who `waiting_on` names): the creating principal and (rev 21, where
-   * `approvals.created_by_owned` is served) the owner of a creating service principal. The one place the rules read
-   * it, so they cannot drift. The defect `owner_not_requester_for_self_approval` drops the owner.
+   * `approvals.created_by_owned` is served) the owner of a creating service principal, and (rev 23) the member an external
+   * requester is stated to be, whom the approver surface does not free. The one place the rules read it, so they cannot
+   * drift. The defect `owner_not_requester_for_self_approval` drops the owner.
    */
   const requesterSubs = (o: Obligation): readonly string[] => {
     const owner = ownerSubOf(o);
-    return owner !== undefined && ownedServed() && !broken('owner_not_requester_for_self_approval')
-      ? [o.creatorSub, owner]
-      : [o.creatorSub];
+    const stated = statedMemberOf(o);
+    return [
+      o.creatorSub,
+      ...(owner !== undefined && ownedServed() && !broken('owner_not_requester_for_self_approval')
+        ? [owner]
+        : []),
+      ...(stated === undefined ? [] : [stated]),
+    ];
   };
   /** Whether `reader` is on the requester side of `o` (see `requesterSubs`). */
   const isRequesterSide = (reader: Principal, o: Obligation): boolean =>
@@ -953,6 +1076,80 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   syncPolicy(ORG, 'pol_default', 'authored');
   syncPolicy(ORG, 'pol_silent', 'authored');
 
+  // Rev 23: the tool the mock provides itself, one that moves money and says nothing of it, and two published limits
+  // with something spent against them. Neither limit holds any call: the mock carries none.
+  const seedTool = (ref: string, description: string, extra: Partial<ToolRow>): void => {
+    state.tools.set(toolKey(ORG, ref), {
+      org: ORG,
+      id: `tool_${ref.replace(/[^a-z0-9]+/gi, '_')}`,
+      tool_ref: ref,
+      connection_id: null,
+      description,
+      transport: 'mcp',
+      input_schema: { type: 'object' },
+      side_effect_level: 'external',
+      data_routing: 'org_only',
+      owner: { kind: 'org', id: ORG },
+      mode: 'ask',
+      default_policy: true,
+      show_arguments_to_approvers: false,
+      ...extra,
+    });
+  };
+  if (builtInServed())
+    seedTool(BUILT_IN_TOOL_REF, 'Refund a Stripe charge.', {
+      built_in: true,
+      moves_money: true,
+      ...(spendingServed()
+        ? { spend: { amount: { path: '.amount', unit: 'minor' }, currency: { path: '.currency' } } }
+        : {}),
+    });
+  if (spendingServed()) {
+    seedTool(UNDECLARED_PAYMENT_TOOL_REF, 'Send a payout.', { moves_money: true });
+    const dollars = (amount: number) => ({ amount, currency: 'USD' });
+    const seeded = [
+      {
+        id: REFUND_CAP_ID,
+        name: 'Refund cap',
+        subjects: [{ type: 'role', id: 'support' }],
+        config: { limit: dollars(5000), per: 'day', total: 'together', over: 'ask' },
+        used: [{ caller: { type: 'user', id: MEMBER_SUB }, minor: 320_000 }],
+      },
+      {
+        id: DAILY_EACH_ID,
+        name: 'Daily refunds',
+        subjects: [{ type: 'organization' }],
+        // Room for the seeded approval's $1,920 call: `over: deny` with no room for it would have refused it outright.
+        config: { limit: dollars(2500), per: 'day', total: 'each', over: 'deny' },
+        used: [
+          { caller: { type: 'service', id: 'svc_adapter' }, minor: 4_550 },
+          { caller: { type: 'user', id: MEMBER_SUB }, minor: 12_000 },
+        ],
+      },
+    ];
+    for (const { id, name, subjects, config, used } of seeded) {
+      state.policyVersions.set(id, [
+        {
+          version: 1,
+          kind: 'spending',
+          name,
+          subjects,
+          targets: { tools: builtInServed() ? [BUILT_IN_TOOL_REF] : 'all' },
+          config,
+          published_at: seededAt,
+          updated_at: seededAt,
+          updated_by: seedBy,
+        },
+      ]);
+      syncPolicy(ORG, id, 'authored');
+      state.spending.set(id, {
+        basis: totalBasis(config),
+        startsAt: periodOf(state.now(), 'day', 'UTC').starts_at,
+        callers: used,
+      });
+    }
+  }
+
   /**
    * The `on_deny` a new approval snapshots from the stored policy it names: the policy's own, and only when
    * its mode is `ask` or `escalate` (the legality matrix of `ToolInvocationConfig`). None when no named
@@ -1097,7 +1294,19 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     }
     const info = index.match(c.req.method, c.req.path);
     const validate = info === undefined ? undefined : index.requestBody(info, 'application/json');
-    if (validate !== undefined && !broken('skip_request_validation') && !validate(read.body)) {
+    // Rev 23: the defects take a `call_limit` or `spending` body whatever its schema says of it, one of each on a
+    // replace only.
+    const unchecked =
+      broken('skip_request_validation') ||
+      ((broken('call_limit_config_unchecked') ||
+        (broken('call_limit_checked_only_on_create') && c.req.method === 'PUT')) &&
+        isObj(read.body) &&
+        read.body.kind === 'call_limit') ||
+      ((broken('spending_config_unchecked') ||
+        (broken('spending_checked_only_on_create') && c.req.method === 'PUT')) &&
+        isObj(read.body) &&
+        read.body.kind === 'spending');
+    if (validate !== undefined && !unchecked && !validate(read.body)) {
       return { response: problem(c, 400, 'invalid_request', describeErrors(validate)) };
     }
     return { body: (read.body ?? {}) as Obj };
@@ -1129,6 +1338,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    */
   const scopesSeen = new Map<string, readonly string[]>();
   const trackPrincipal = (p: Principal): void => {
+    // Rev 23: a person known only through their caller is no member of the organisation, so no directory lists them.
+    if (p.external !== undefined) return;
     const key = `${p.org}|${p.sub}`;
     scopesSeen.set(key, p.scopes);
     if (!state.principals.has(key)) {
@@ -1147,9 +1358,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    */
   const agentBoundTo = (org: string, sub: string): Obj | undefined =>
     [...state.agents.values()].find((a) => a.org === org && a.principal_id === sub);
+  /** The id of that agent. */
+  const agentIdBoundTo = (org: string, sub: string): string | undefined =>
+    agentBoundTo(org, sub)?.id as string | undefined;
   /** The agent id the caller's binding names, when the caller is a service principal bound to an agent. */
   const boundAgentOf = (p: Principal): string | undefined =>
-    p.kind === 'service' ? (agentBoundTo(p.org, p.sub)?.id as string | undefined) : undefined;
+    p.kind === 'service' ? agentIdBoundTo(p.org, p.sub) : undefined;
 
   // ---- authentication and deployment gating -------------------------------------------------
   app.use('*', async (c: Ctx, next: Next) => {
@@ -1309,6 +1523,19 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         `${info.operationId} is served by the hosted deployment only.`
       );
     }
+    // Rev 23: the link routes are served on either deployment, where it lists the feature.
+    if (
+      info.feature === USER_LINKS_FEATURE &&
+      config.deployment === 'edge' &&
+      options.edgeUserLinks !== true &&
+      !broken('hosted_routes_on_edge')
+    )
+      return problem(
+        c,
+        404,
+        'not_available_on_deployment',
+        `This deployment does not list ${USER_LINKS_FEATURE}.`
+      );
     if (info.family !== undefined && !served.has(info.family)) {
       return problem(c, 404, 'not_found', `${info.operationId} is not served by this deployment.`);
     }
@@ -1366,6 +1593,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * say who is eligible to resolve an approval, so `waiting_on` is not computed.
    */
   let eligibilityLookupDown = false;
+  /**
+   * Rev 23: whether the roles callers hold cannot be read (set by mock control, cleared by a reset). Only the
+   * `availability` policies read it: what depends on a role is then 503, never allowed.
+   */
+  let roleLookupDown = false;
   /** The batch limits the mock advertises and enforces, when set below 100. */
   const initialLimits = options.limits ?? {};
   const limits: { decisions?: number; records?: number; resolutions?: number } = {
@@ -1517,9 +1749,18 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     lastStamp = Math.max(state.now().getTime(), lastStamp + 1);
     return new Date(lastStamp);
   };
-  /** The arguments an approval holds are cleared when it reaches a final state. The defect keeps them. */
+  /**
+   * The arguments an approval holds are cleared when it reaches a final state. Rev 23, where
+   * `approvals.arguments_kept` is served: what it showed is kept in the same step (`Obligation.kept`), after its view, so
+   * the original is nowhere from then on. The defects: rev 22's keeps the original readable, `kept_arguments_unviewed`
+   * keeps it in place of what was shown, and `kept_arguments_dropped` keeps nothing.
+   */
   const clearArguments = (o: Obligation): void => {
-    if (!broken('arguments_kept_when_final')) o.arguments = undefined;
+    if (keptServed()) {
+      if (o.arguments !== undefined && !broken('kept_arguments_dropped'))
+        o.kept = broken('kept_arguments_unviewed') ? { arguments: o.arguments } : shownArguments(o);
+      o.arguments = undefined;
+    } else if (!broken('arguments_kept_when_final')) o.arguments = undefined;
   };
   const MEMBER = MEMBER_SUB;
   /**
@@ -1601,8 +1842,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   };
   /**
    * Whether `reader` is a principal the mock would accept as an approver of `o` while it is pending: a
-   * user, not its creator unless the token was issued to the approver surface, and not the organisation's
-   * `member` (nor, rev 21, `user_owner`). With `withBreaks` the two defects that let a service principal or the creator resolve apply,
+   * user, not its creator unless the token was issued to the approver surface, not (rev 23) the member its external
+   * requester is stated to be, and not the organisation's `member` (nor, rev 21, `user_owner`). With `withBreaks` the two defects that let a service principal or the creator resolve apply,
    * as they do for the resolve routes. Rev 16: on an approval with requirements, also eligible for one of them (met
    * or not, so eligibility does not depend on the state); `mayResolveNow` asks for an unmet one.
    */
@@ -1641,7 +1882,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     (!isRequesterSide(reader, o) ||
       fromApproverSurface(reader) ||
       (withBreaks && broken('allow_creator_self_resolve'))) &&
+    // Rev 23: the approver surface lets a person answer for their own agent, never for the external person they are
+    // stated to be. The defect lets it.
+    (reader.org !== o.org ||
+      statedMemberOf(o) !== reader.sub ||
+      broken('stated_member_resolves_from_the_surface')) &&
     reader.sub !== MEMBER &&
+    // Rev 23: a person known only through their caller resolves nothing.
+    reader.external === undefined &&
     // Rev 21: the owner of `svc_owned` is, like `member`, a user who is never eligible to approve, so what it reads of
     // its service principal's approvals it reads as their owner, never as an approver.
     reader.sub !== OWNER_SUB &&
@@ -1784,22 +2032,31 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   };
 
   /**
-   * 400 `invalid_request` for arguments larger than the bound this deployment advertises, for a tool that
-   * keeps them for its approvers, or (rev 22) a call kept for a view (`kept`). The defect keeps them whatever their
-   * size.
+   * The size of `args` when it is over the bound this deployment advertises and the approval would keep them: for a tool
+   * that keeps them for its approvers, or (rev 22) a call kept for a view (`kept`). Undefined otherwise.
    */
+  const bytesOverBound = (
+    tool: ToolRow,
+    args: Obj | undefined,
+    kept = false
+  ): number | undefined => {
+    const bound = options.approvalArgumentsMaxBytes;
+    if (bound === undefined || args === undefined || broken('arguments_bound_not_enforced'))
+      return undefined;
+    if (!tool.show_arguments_to_approvers && !kept) return undefined;
+    const bytes = new TextEncoder().encode(jcs(args as unknown as JsonValue)).length;
+    return bytes <= bound ? undefined : bytes;
+  };
+  /** 400 `invalid_request` for arguments over the bound (`bytesOverBound`). The defect keeps them whatever their size. */
   const argumentsTooLarge = (
     c: Ctx,
     tool: ToolRow,
     args: Obj | undefined,
     kept = false
   ): Response | undefined => {
+    const bytes = bytesOverBound(tool, args, kept);
+    if (bytes === undefined) return undefined;
     const bound = options.approvalArgumentsMaxBytes;
-    if (bound === undefined || args === undefined || broken('arguments_bound_not_enforced'))
-      return undefined;
-    if (!tool.show_arguments_to_approvers && !kept) return undefined;
-    const bytes = new TextEncoder().encode(jcs(args as unknown as JsonValue)).length;
-    if (bytes <= bound) return undefined;
     return problem(
       c,
       400,
@@ -1935,8 +2192,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   });
 
   /**
-   * The views of the policies that contributed to a step-up, when one of them has a view: each its `approval_view`,
-   * and for one with none what the tool's setting says. Undefined when none has one: the setting alone decides.
+   * The views of the policies that contributed to a step-up (or, rev 23, count as if they had, see `tightenedBySelf`),
+   * when one of them has a view: each its `approval_view`, and for one with none what the tool's setting says. Undefined
+   * when none has one: the setting alone decides.
    */
   const viewsOf = (
     contributing: readonly { config: Obj }[],
@@ -2019,8 +2277,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return !sameJson(given(), before);
   };
 
-  /** Whether an approval's view hides anything, whatever its arguments are. An opener's view counts as one that does. */
+  /**
+   * Whether an approval's view hides anything, whatever its arguments are. An opener's view counts as one that does, and
+   * (rev 23) so does an approval opened without arguments that were too large to keep.
+   */
   const hidesArguments = (o: Obligation): boolean =>
+    (o.tooLargeToKeep === true && !broken('too_large_to_keep_digest_real')) ||
     o.openerView !== undefined ||
     (o.secrets?.length ?? 0) > 0 ||
     (o.views ?? []).some(
@@ -2075,7 +2337,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       return problem(c, 400, 'invalid_request', `${member} is not sent beside action.arguments.`, {
         member,
       });
-    if (principalOf(c).kind !== 'service' && !broken('opener_open_to_anyone'))
+    const caller = principalOf(c);
+    if (
+      caller.kind !== 'service' &&
+      caller.external === undefined &&
+      !broken('opener_open_to_anyone')
+    )
       return problem(c, 403, 'forbidden', 'This caller may not send an opener statement.');
     return undefined;
   };
@@ -2214,12 +2481,18 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const p = principalOf(c);
     const surface = surfaceMayNotOpen(c);
     if (surface !== undefined) return surface;
-    const tooLarge = argumentsTooLarge(
-      c,
-      args.tool,
-      args.opener?.arguments ?? args.arguments,
-      args.views !== undefined || args.opener !== undefined
-    );
+    // Rev 23: a call over the bound that came through the gateway opens its approval without its arguments.
+    const dropped =
+      args.door === 'gateway' &&
+      bytesOverBound(args.tool, args.arguments, args.views !== undefined) !== undefined;
+    const tooLarge = dropped
+      ? undefined
+      : argumentsTooLarge(
+          c,
+          args.tool,
+          args.opener?.arguments ?? args.arguments,
+          args.views !== undefined || args.opener !== undefined
+        );
     if (tooLarge !== undefined) return tooLarge;
     const callerTags = args.callerTags ?? [];
     // Rev 21: tags are never part of the identity. The defect files the call under its caller tags too, so the same
@@ -2314,11 +2587,14 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       arguments:
         args.opener !== undefined
           ? args.opener.arguments
-          : args.tool.show_arguments_to_approvers ||
-              args.views !== undefined ||
-              broken('arguments_without_opt_in')
+          : !dropped &&
+              (args.tool.show_arguments_to_approvers ||
+                args.views !== undefined ||
+                broken('arguments_without_opt_in'))
             ? args.arguments
             : undefined,
+      ...(dropped ? { tooLargeToKeep: true as const } : {}),
+      ...(p.external === undefined ? {} : { external: p.external }),
       ...(args.opener === undefined ? {} : { openerView: args.opener.view }),
       ...(args.views === undefined
         ? {}
@@ -2363,9 +2639,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
 
   /**
    * The fixture decision for one request. A Response is a refusal. `split` is the `batch_duplicates_split`
-   * defect, which a batch passes for every element after the first.
+   * defect, which a batch passes for every element after the first. `door` is `gateway` for a call mock control sends as
+   * one that came through a gateway (rev 23).
    */
-  const decide = async (c: Ctx, body: Obj, split = false): Promise<Obj | Response> => {
+  const decide = async (
+    c: Ctx,
+    body: Obj,
+    split = false,
+    door: 'decisions' | 'gateway' = 'decisions'
+  ): Promise<Obj | Response> => {
     const action = (body.action ?? {}) as Obj;
     const actor = isObj(body.actor) ? body.actor : {};
     const digest = await digestOf(action);
@@ -2378,6 +2660,19 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         ...base,
       };
     }
+    // Rev 23: a limit holds on no decision asked for here. The defects deny a call a published limit covers: one
+    // whichever route asks, one in a batch only and one on an AuthZEN evaluation only.
+    const limitHolds =
+      broken('call_limit_holds_decisions') ||
+      (broken('call_limit_holds_batch_decisions') && c.req.path === '/v1/decisions/batch') ||
+      (broken('call_limit_holds_authzen') && c.req.path === '/access/v1/evaluation');
+    if (limitHolds && publishedLimits(c, tool.tool_ref).length > 0)
+      return { decision: 'deny', reason: 'rate_limited', ...base };
+    if (
+      broken('spending_holds_decisions') &&
+      publishedLimits(c, tool.tool_ref, 'spending').length > 0
+    )
+      return { decision: 'deny', reason: 'spending_limit_reached', ...base };
     // Rev 16: a call a rule-bearing policy matches is decided by composing the policies that match it.
     const ruled = composedDecision(c, body, tool);
     const policy =
@@ -2431,7 +2726,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         : (boundAgentOf(principalOf(c)) ??
           (typeof actor.agent_id === 'string' ? actor.agent_id : undefined)),
       arguments: isObj(action.arguments) ? action.arguments : undefined,
-      door: 'decisions',
+      door,
       split,
       ...(ruled === undefined
         ? {}
@@ -2735,6 +3030,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const mayShowArguments = (o: Obligation, reader: Principal, singleRead: boolean): boolean => {
     const tool = toolOfApproval(o);
     const optedIn =
+      // Rev 23: what a finished approval kept is read whatever the setting says since.
+      o.kept !== undefined ||
       // Rev 22: where a view applies, the tool's setting is no condition.
       hasView(o) ||
       tool?.show_arguments_to_approvers === true ||
@@ -2761,15 +3058,41 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       : {}),
   });
   /**
+   * Rev 23: `external: true` for a reference to a person known only through their caller, and no member for anybody else.
+   * The defect marks every user.
+   */
+  const externalMark = (external: boolean, kind: string): { external?: true } =>
+    rev23Members() && (external || (broken('external_mark_on_members') && kind === 'user'))
+      ? { external: true }
+      : {};
+  /**
+   * Rev 22 `requester_match`, as rev 23 states it, for an external requester: `member` where the caller said which member
+   * they are and the mock knows that user, else `none` (the mock matches no email). Never on that person's own read. The
+   * defect `requester_match_on_own_read` gives it there too, and `stated_member_not_matched` answers `none` for a
+   * stated member.
+   */
+  const requesterMatchOf = (o: Obligation, reader: Principal): Obj => {
+    if (o.external === undefined || !rev23Members()) return {};
+    if (reader.sub === o.creatorSub && !broken('requester_match_on_own_read')) return {};
+    const { member } = o.external;
+    const known =
+      member !== undefined &&
+      state.principals.get(`${o.org}|${member}`)?.kind === 'user' &&
+      !broken('stated_member_not_matched');
+    return { requester_match: known ? 'member' : 'none' };
+  };
+  /**
    * Rev 21: whether `audience.reader` is shown the email of a named principal of kind `kind`: a user principal of the
-   * approval's organisation (`audience.org`) reading a user. A service, agent or guest reader never is, and a named
-   * service or agent principal never has one. The defect gives it to every reader that is not a user, whoever is
-   * named.
+   * approval's organisation (`audience.org`) reading a user. A service, agent or guest reader never is, nor (rev 23) an
+   * external person, and a named service or agent principal never has one. The defects: `email_to_non_user_reader` gives
+   * it to every reader that is not a user, whoever is named, `email_to_external_person` to an external person, and
+   * `email_for_named_service_principal` to a user reader for a named principal of any kind.
    */
   const showsEmail = (audience: { reader: Principal; org: string }, kind: string): boolean =>
     broken('email_to_non_user_reader')
       ? audience.reader.kind !== 'user'
       : audience.reader.kind === 'user' &&
+        (audience.reader.external === undefined || broken('email_to_external_person')) &&
         audience.reader.org === audience.org &&
         (kind === 'user' || broken('email_for_named_service_principal'));
 
@@ -2791,7 +3114,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
 
   /**
    * Why a read shows the arguments or not (`Approval.arguments_state`). A final approval is `final` to every
-   * reader. A reader who is neither the creator nor eligible to approve is otherwise `withheld`, and learns
+   * reader, but (rev 23) `shown` to the creator and an eligible approver where it kept what it showed. A reader who is neither the creator nor eligible to approve is otherwise `withheld`, and learns
    * nothing of the tool's setting. The creator and an eligible approver get the first of setting off, nothing
    * held, shown. The defect `arguments_state_wrong` always says `shown`; `ineligible_reader_learns_tool_setting`
    * tells every reader the setting before it withholds.
@@ -2799,11 +3122,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const argumentsStateOf = (o: Obligation, reader: Principal): string => {
     if (broken('arguments_state_wrong')) return 'shown';
     if (FINAL_STATES.includes(o.state)) {
-      // The defect tells a reader who may not decide a final approval `withheld`, where `final` is the answer to every reader.
-      const creator = readsArgumentsAsCreator(o, reader);
-      if (broken('final_state_withheld_from_ineligible') && !(creator || isEligible(reader, o)))
-        return 'withheld';
-      return 'final';
+      // The defect tells a reader who may not decide a final approval `withheld`, where `final` is the answer to every
+      // such reader, whatever was kept (rev 23).
+      const reads = readsArgumentsAsCreator(o, reader) || isEligible(reader, o);
+      if (broken('final_state_withheld_from_ineligible') && !reads) return 'withheld';
+      return o.kept !== undefined && (reads || broken('arguments_to_ineligible_reader'))
+        ? 'shown'
+        : 'final';
     }
     const tool = toolOfApproval(o);
     const setOn = tool?.show_arguments_to_approvers === true || hasView(o);
@@ -2919,7 +3244,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (title !== undefined && title !== o.toolRef) out.tool_display_name = title;
       else if (broken('tool_display_name_is_ref')) out.tool_display_name = o.toolRef;
     }
-    if (!broken('requester_missing')) out.requester = refOf(o.creatorSub, o.creatorKind, audience);
+    if (!broken('requester_missing'))
+      out.requester = {
+        ...refOf(o.creatorSub, o.creatorKind, audience),
+        ...externalMark(o.external !== undefined, o.creatorKind),
+      };
+    Object.assign(out, requesterMatchOf(o, reader));
     if (withState) out.arguments_state = argumentsStateOf(o, reader);
     const waiting = waitingOnOf(o, reader, singleRead);
     if (waiting !== undefined) out.waiting_on = waiting;
@@ -2942,8 +3272,26 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         broken('blocked_on_shown_to_others'))
     )
       out.blocked_on = blocked;
-    if (o.arguments !== undefined && mayShowArguments(o, reader, singleRead))
-      Object.assign(out, shownArguments(o));
+    if (
+      (o.arguments !== undefined || o.kept !== undefined) &&
+      mayShowArguments(o, reader, singleRead)
+    )
+      Object.assign(out, o.kept ?? shownArguments(o));
+    // Rev 23: the limits the call is over, on every representation to every reader of the approval. By how much is for
+    // an administrator or a reader who may resolve it now; the defect tells every reader.
+    if (
+      o.overLimits !== undefined &&
+      spendingServed() &&
+      (singleRead || !broken('over_limits_left_off_lists'))
+    ) {
+      const told =
+        broken('over_by_shown_to_all') ||
+        isOrganisationAdmin(reader) ||
+        (o.state === 'pending' &&
+          mayResolveNow(reader, o) &&
+          (reader.scopes.includes(USER_RESOLVE_SCOPE) || broken('over_by_ignores_resolve_scope')));
+      out.over_limits = o.overLimits.map((limit) => (told ? limit : without(limit, 'over_by')));
+    }
     // Rev 14: what approving would change, on the single read of a pending approval, to a reader who may approve
     // it. The defect shows it to every reader who sees the approval.
     if (
@@ -3910,9 +4258,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       org: p.org,
       ts: state.now().toISOString(),
       // A record names its actor by id and kind only. The defect adds the name.
-      actor: broken('names_leak_into_records')
-        ? { id: p.sub, kind: p.kind, display_name: nameOfSub(p.sub) }
-        : { id: p.sub, kind: p.kind },
+      actor: {
+        id: p.sub,
+        kind: p.kind,
+        ...externalMark(p.external !== undefined, p.kind),
+        ...(broken('names_leak_into_records') ? { display_name: nameOfSub(p.sub) } : {}),
+      },
       tool_ref: String(input.tool_ref),
       // Absent stays absent. The defect writes `null` for a record appended without a policy.
       // Rev 21: a record keeps `{id, version}`; a `name` in the body is dropped on store. The defect `policy_name_on_record`
@@ -3950,16 +4301,36 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return broken('approval_link_missing') ? { row } : { row, approval_link };
   };
 
-  const recordView = (row: RecordRow): Obj => {
-    // The defect: a degraded record reads back as a normal one.
-    return broken('degraded_dropped_on_read')
-      ? without(row as unknown as Obj, 'org', 'degraded')
-      : without(row as unknown as Obj, 'org');
+  /**
+   * Rev 23: `approval_unused` of a record as `reader` reads it: the approval it names is in a final state and was never
+   * consumed, and the reader sees that approval. The defect `unused_mark_on_a_used_approval` marks a consumed one too, and
+   * `unused_mark_without_the_approval` marks it for every reader of the record.
+   */
+  const unusedMark = (row: RecordRow, reader: Principal): Obj => {
+    const o = row.approval_id === undefined ? undefined : state.obligations.get(row.approval_id);
+    if (o === undefined || !rev23Members()) return {};
+    if (!seesApproval(reader, o) && !broken('unused_mark_without_the_approval')) return {};
+    expireIfDue(o);
+    return FINAL_STATES.includes(o.state) &&
+      (o.state !== 'consumed' || broken('unused_mark_on_a_used_approval'))
+      ? { approval_unused: true }
+      : {};
   };
 
+  const recordView = (row: RecordRow, reader: Principal): Obj => ({
+    // The defect: a degraded record reads back as a normal one.
+    ...(broken('degraded_dropped_on_read')
+      ? without(row as unknown as Obj, 'org', 'degraded')
+      : without(row as unknown as Obj, 'org')),
+    ...unusedMark(row, reader),
+  });
+
   /** The 201 view of an appended record: the record, and `approval_link` when the request named an approval. */
-  const appendedView = (appended: { row: RecordRow; approval_link?: Obj }): Obj => ({
-    ...recordView(appended.row),
+  const appendedView = (
+    appended: { row: RecordRow; approval_link?: Obj },
+    reader: Principal
+  ): Obj => ({
+    ...recordView(appended.row, reader),
     ...(appended.approval_link === undefined ? {} : { approval_link: appended.approval_link }),
   });
 
@@ -3988,12 +4359,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         decision: AGT_DECISIONS[String(event.decision)] ?? 'allow',
         outcome: { status: event.result === 'error' ? 'failed' : 'succeeded' },
       });
-      return appended instanceof Response ? appended : ok(c, appendedView(appended), 201);
+      return appended instanceof Response
+        ? appended
+        : ok(c, appendedView(appended, principalOf(c)), 201);
     }
     const parsed = await validatedBody(c, attestationGuard(c));
     if ('response' in parsed) return parsed.response;
     const appended = appendRecord(c, parsed.body);
-    return appended instanceof Response ? appended : ok(c, appendedView(appended), 201);
+    return appended instanceof Response
+      ? appended
+      : ok(c, appendedView(appended, principalOf(c)), 201);
   });
 
   app.post('/v1/records/batch', async (c) => {
@@ -4022,7 +4397,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     for (const item of items) {
       const appended = appendRecord(c, item);
       if (appended instanceof Response) return appended;
-      rows.push(appendedView(appended));
+      rows.push(appendedView(appended, principalOf(c)));
     }
     return ok(c, rows, 201);
   });
@@ -4067,7 +4442,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
 
   app.get('/v1/records/:id', (c) => {
     const row = state.records.find((r) => r.id === c.req.param('id') && visible(c, r.org));
-    return row === undefined ? problem(c, 404, 'not_found') : ok(c, recordView(row));
+    return row === undefined
+      ? problem(c, 404, 'not_found')
+      : ok(c, recordView(row, principalOf(c)));
   });
 
   app.get('/v1/records', (c) => {
@@ -4085,7 +4462,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (q.approval_id !== undefined) rows = rows.filter((r) => r.approval_id === q.approval_id);
     if (q.from !== undefined) rows = rows.filter((r) => r.ts >= String(q.from));
     if (q.to !== undefined) rows = rows.filter((r) => r.ts <= String(q.to));
-    return paged(c, [...rows].reverse().map(recordView));
+    return paged(
+      c,
+      [...rows].reverse().map((row) => recordView(row, principalOf(c)))
+    );
   });
 
   // ---- policies ------------------------------------------------------------------------------
@@ -4117,6 +4497,18 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /** Whether a policy's targets cover `toolRef`. */
   const targetsCover = (targets: unknown, toolRef: string): boolean =>
     !isObj(targets) || targets.tools === 'all' || targetRefs(targets).includes(toolRef);
+  /** Rev 23: the published limits of `kind` of the caller's organisation that cover `toolRef`. Only defects read it. */
+  const publishedLimits = (
+    c: Ctx,
+    toolRef: string,
+    kind: 'call_limit' | 'spending' = 'call_limit'
+  ): { readonly id: string; readonly version: number }[] =>
+    [...state.policies.values()].flatMap((row) => {
+      const version = row.org === principalOf(c).org ? inForce(String(row.id)) : undefined;
+      return version?.kind === kind && targetsCover(version.targets, toolRef)
+        ? [{ id: String(row.id), version: version.version }]
+        : [];
+    });
   /**
    * Whether the caller cannot see a tool one of the policy's versions targets: a tool another principal
    * owns. Such a policy is left out of lists and is a 404, as the tool is.
@@ -4135,17 +4527,132 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    */
   const policyFor = (c: Ctx, id: string, includeRetired = false): Obj | undefined => {
     const row = rowIn(c, state.policies.get(id));
-    return row === undefined || hidesTool(c, row) || (!includeRetired && isRetired(id))
+    return row === undefined || !seesPolicy(c, row) || (!includeRetired && isRetired(id))
       ? undefined
       : row;
   };
-  /** The `tool_ref`s of `targets` no tool of the organisation answers to: the policy enforces nothing there. */
-  const unenforced = (org: unknown, targets: unknown): Obj => {
+
+  // ---- self policies (rev 23) -----------------------------------------------------------------
+  /** The person a self policy holds; undefined for a policy of the organisation. */
+  const personOf = (row: Obj): string | undefined => state.selfPolicies.get(String(row.id));
+  /** `Policy.authority`, where the mock serves `policies.self_tightening`. */
+  const authorityOf = (row: Obj): Obj =>
+    selfServed() ? { authority: personOf(row) === undefined ? 'organization' : 'self' } : {};
+  /**
+   * Whether the caller sees a policy of its organisation: a self policy, its person and the administrators, whatever
+   * tools it names; any other, whoever sees its tools. The defect shows a self policy to every colleague.
+   */
+  const seesPolicy = (c: Ctx, row: Obj): boolean => {
+    const person = personOf(row);
+    if (person === undefined) return !hidesTool(c, row);
+    const p = principalOf(c);
+    return (
+      (p.kind === 'user' && p.sub === person) ||
+      mayAuthorPolicies(p) ||
+      broken('self_policy_visible_to_colleague')
+    );
+  };
+  /**
+   * Whether the caller writes (replaces, publishes, discards the draft of) `row`, a policy it sees: a self policy, its
+   * person alone; any other, an administrator. The defect lets an administrator write a self policy.
+   */
+  const mayWritePolicy = (p: Principal, row: Obj): boolean => {
+    const person = personOf(row);
+    if (person === undefined) return mayAuthorPolicies(p);
+    return (
+      (p.kind === 'user' && p.sub === person) ||
+      (broken('self_policy_written_by_administrator') && mayAuthorPolicies(p))
+    );
+  };
+  /** The 403 of a write to a policy the caller sees and may not write; `does` completes "Only an administrator ...". */
+  const writeForbidden = (c: Ctx, row: Obj, does: string): Response | undefined =>
+    mayWritePolicy(principalOf(c), row)
+      ? undefined
+      : problem(
+          c,
+          403,
+          'forbidden',
+          personOf(row) === undefined
+            ? `Only an administrator of the organisation ${does}.`
+            : 'Only the person a self policy holds writes it.'
+        );
+  /**
+   * Whether a caller who is no administrator may write self policies: a user the organisation knows. The defect
+   * `self_policy_by_service_accepted` takes any caller, and `self_policy_by_external_person_accepted` an external person.
+   */
+  const maySelfTighten = (p: Principal): boolean =>
+    selfServed() &&
+    ((p.kind === 'user' &&
+      (p.external === undefined || broken('self_policy_by_external_person_accepted'))) ||
+      broken('self_policy_by_service_accepted'));
+  /**
+   * The 403 of a body that is not the caller's own self policy: another kind, or a subject that is not the caller alone.
+   * Read before the schema, so a caller who may not write it learns nothing of the body's shape. The defect checks no
+   * subject.
+   */
+  const selfScopeRefused = (c: Ctx, body: Obj): Response | undefined => {
+    const p = principalOf(c);
+    const subjects: unknown[] = Array.isArray(body.subjects) ? body.subjects : [];
+    const [only] = subjects;
+    const own =
+      broken('self_policy_subject_unchecked') ||
+      (subjects.length === 1 && isObj(only) && only.type === p.kind && only.id === p.sub);
+    // Rev 23: a self policy is never a limit. The defects take one of each kind.
+    const limit =
+      (body.kind === 'call_limit' && broken('self_policy_call_limit_taken')) ||
+      (body.kind === 'spending' && broken('self_policy_spending_taken'));
+    return limit || (body.kind === 'tool_invocation' && own)
+      ? undefined
+      : problem(
+          c,
+          403,
+          'forbidden',
+          'Only an administrator of the organisation authors a policy that is not a rule for its author alone.'
+        );
+  };
+  /**
+   * 422 `unsupported_policy_form` for a member a self policy may not carry: any of `config` but `mode` and `rules`, any of
+   * a rule but `when` and `then`, and the mode `escalate`. The defect checks nothing.
+   */
+  const selfMembersRefused = (c: Ctx, body: Obj): Response | undefined => {
+    if (broken('self_policy_members_unchecked')) return undefined;
+    if (body.kind === 'call_limit' && broken('self_policy_call_limit_taken')) return undefined;
+    if (body.kind === 'spending' && broken('self_policy_spending_taken')) return undefined;
+    const config = (body.config ?? {}) as Obj;
+    const stray = (owner: Obj, legal: readonly string[]): string | undefined =>
+      Object.keys(owner).find((key) => !legal.includes(key));
+    const why = 'a policy a person writes for themselves carries a mode and rules alone.';
+    const member = stray(config, ['mode', 'rules']);
+    if (member !== undefined) return unsupportedForm(c, `config.${member}`, why);
+    if (config.mode === 'escalate') return unsupportedForm(c, 'config.mode', why);
+    for (const [i, rule] of (Array.isArray(config.rules)
+      ? (config.rules as Obj[])
+      : []
+    ).entries()) {
+      const inRule = stray(rule, ['when', 'then']);
+      if (inRule !== undefined)
+        return unsupportedForm(c, `config.rules[${String(i)}].${inRule}`, why, 'config.rules');
+    }
+    return undefined;
+  };
+  /**
+   * The `tool_ref`s of `targets` no tool of the organisation answers to: the policy enforces nothing there. Rev 23: in a
+   * self policy (`person`), a tool that person cannot see is one of them, so it learns of no tool that way. The defect
+   * leaves that one out.
+   */
+  const unenforced = (org: unknown, targets: unknown, person?: string): Obj => {
     // A withdrawn tool (rev 11) is enforced on no more than a removed one.
     const missing = targetRefs(targets).filter(
       (ref) =>
         ![...state.tools.values()].some(
-          (t) => t.org === org && t.tool_ref === ref && t.status !== 'withdrawn'
+          (t) =>
+            t.org === org &&
+            t.tool_ref === ref &&
+            t.status !== 'withdrawn' &&
+            (person === undefined ||
+              t.owner.kind !== 'principal' ||
+              t.owner.id === person ||
+              broken('self_policy_reveals_hidden_tool'))
         )
     );
     return missing.length === 0 ? {} : { unenforced_targets: missing };
@@ -4164,7 +4671,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /** What a client sees of a policy's read view. */
   const policyView = (row: Obj): Obj => ({
     ...shown(row),
-    ...unenforced(row.org, row.targets),
+    ...authorityOf(row),
+    ...unenforced(row.org, row.targets, personOf(row)),
     ...draftVersionOf(String(row.id)),
   });
   /** What a client sees of one version of a policy. */
@@ -4172,8 +4680,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     id: row.id,
     source: row.source,
     ...v,
+    ...authorityOf(row),
     state: stateOf(v),
-    ...unenforced(row.org, v.targets),
+    ...unenforced(row.org, v.targets, personOf(row)),
   });
 
   /** The configuration schema of each kind the mock implements. */
@@ -4183,6 +4692,67 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     duplicate_requests: 'DuplicateRequestsConfig',
     // Rev 16, served only under `approvals.requirements` (see `policyWriteRefused`).
     approval_routing: 'ApprovalRoutingConfig',
+    // Rev 23, served only under `policies.availability`.
+    availability: 'AvailabilityConfig',
+    // Rev 23, served only under `policies.call_limits`.
+    call_limit: 'CallLimitConfig',
+  };
+  /** Rev 23: the defects of each kind of limit that take a subject or an exception it refuses. */
+  const LIMIT_SUBJECT_BREAKS = {
+    call_limit: {
+      group: 'call_limit_group_subject_taken',
+      groupException: 'call_limit_group_exception_taken',
+      organisationException: 'call_limit_organization_exception_taken',
+    },
+    spending: {
+      group: 'spending_group_subject_taken',
+      groupException: 'spending_group_exception_taken',
+      organisationException: 'spending_organization_exception_taken',
+    },
+  } as const;
+  /**
+   * Rev 23: the refusal of a subject a limit does not take: a `group`, as a subject or in `except`, is 422, and the
+   * organisation in `except` is 400. Defects take each, and one refuses the role `everyone` in the `except` of a
+   * `call_limit` policy, which is taken.
+   */
+  const limitSubjectsRefused = (
+    c: Ctx,
+    kind: keyof typeof LIMIT_SUBJECT_BREAKS,
+    body: Obj,
+    config: Obj,
+    at: string
+  ): Response | undefined => {
+    const why = `a ${kind} policy takes no group.`;
+    const breaks = LIMIT_SUBJECT_BREAKS[kind];
+    const group = (body.subjects as Obj[]).findIndex((subject) => subject.type === 'group');
+    if (group >= 0 && !broken(breaks.group))
+      return unsupportedForm(c, `${at}subjects[${String(group)}].type`, why, `${at}subjects`);
+    const except = (Array.isArray(config.except) ? config.except : []) as Obj[];
+    const excepted = except.findIndex((subject) => subject.type === 'group');
+    if (excepted >= 0 && !broken(breaks.groupException))
+      return unsupportedForm(
+        c,
+        `${at}config.except[${String(excepted)}].type`,
+        why,
+        `${at}config.except`
+      );
+    const organisation = except.findIndex(
+      (subject) =>
+        subject.type === 'organization' ||
+        (kind === 'call_limit' &&
+          broken('call_limit_everyone_exception_refused') &&
+          subject.type === 'role' &&
+          subject.id === 'everyone')
+    );
+    if (organisation < 0 || broken(breaks.organisationException)) return undefined;
+    const member = `${at}config.except[${String(organisation)}].type`;
+    return problem(
+      c,
+      400,
+      'invalid_request',
+      `${member}: the organisation is not excepted from a limit.`,
+      { member }
+    );
   };
   /**
    * A 422 `unsupported_policy_form` that names the offending member (rev 13): `member` is a path into the
@@ -4295,8 +4865,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     }
     const refs = targetRefs(body.targets);
     const org = principalOf(c).org;
+    // A tool the caller cannot see is taken as one that is not there (rev 23), so a refusal says nothing of its facts.
     const tools = refs.map((ref) =>
-      [...state.tools.values()].find((t) => t.org === org && t.tool_ref === ref)
+      [...state.tools.values()].find((t) => t.org === org && t.tool_ref === ref && canSeeTool(c, t))
     );
     if (refs.length === 0 || tools.some((t) => t === undefined)) return undefined;
     const declared = (tools as ToolRow[]).map(factTypesOf);
@@ -4345,14 +4916,25 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       );
     const kind = String(body.kind);
     const schema = CONFIG_OF_KIND[kind];
-    if (schema === undefined || (kind === 'approval_routing' && !requirementsServed()))
+    if (
+      schema === undefined ||
+      (kind === 'approval_routing' && !requirementsServed()) ||
+      (kind === 'availability' && !availabilityServed()) ||
+      // The defect takes the kind where the feature is not listed.
+      (kind === 'call_limit' && !callLimitsServed() && !broken('call_limit_taken_unlisted')) ||
+      (kind === 'spending' && !spendingServed() && !broken('spending_taken_unlisted'))
+    )
       return unsupportedForm(
         c,
         `${at}kind`,
         `this deployment does not implement policies of kind ${kind}.`
       );
     const fits = index.schema(schema);
-    if (!broken('policy_config_kind_unbound') && !fits(body.config))
+    const unfitted =
+      broken('policy_config_kind_unbound') ||
+      (kind === 'call_limit' && broken('call_limit_config_unchecked')) ||
+      (kind === 'spending' && broken('spending_config_unchecked'));
+    if (!unfitted && !fits(body.config))
       return problem(
         c,
         400,
@@ -4360,7 +4942,30 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         `config does not fit a policy of kind ${kind}: ${describeErrors(fits)}`
       );
     const config = (body.config ?? {}) as Obj;
-    if (kind === 'duplicate_requests' || kind === 'approval_routing') {
+    if (kind === 'call_limit') return limitSubjectsRefused(c, kind, body, config, at);
+    if (kind === 'spending') {
+      const found = spendingConfigProblem(config, {
+        decimals: !broken('spending_decimals_unchecked'),
+        currency: !broken('spending_currency_unknown_taken'),
+        timeZone: !broken('spending_time_zone_unchecked'),
+      });
+      if (found !== undefined) {
+        const member = `${at}${found.member}`;
+        return problem(c, 400, 'invalid_request', `${member}: ${found.why}`, { member });
+      }
+      return limitSubjectsRefused(c, kind, body, config, at);
+    }
+    // Rev 23: an `availability` policy names its people in `config`, and tools only for `attach`. The defect takes any.
+    const tools = isObj(body.targets) ? body.targets.tools : 'all';
+    const attaches =
+      kind === 'availability' &&
+      Array.isArray(config.actions) &&
+      (config.actions as unknown[]).includes('attach');
+    if (
+      kind === 'duplicate_requests' ||
+      kind === 'approval_routing' ||
+      (kind === 'availability' && !broken('availability_write_unchecked'))
+    ) {
       const stray = (body.subjects as Obj[]).findIndex(
         (subject) => subject.type !== 'organization'
       );
@@ -4371,11 +4976,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           `a ${kind} policy takes the organization subject only.`,
           `${at}subjects`
         );
-      if (body.targets !== undefined && (body.targets as Obj).tools !== 'all')
+      if (tools !== 'all' && !attaches)
         return unsupportedForm(
           c,
           `${at}targets.tools`,
-          `a ${kind} policy targets every tool.`,
+          kind === 'availability'
+            ? 'an availability policy names tools only where its actions hold attach.'
+            : `a ${kind} policy targets every tool.`,
           `${at}targets`
         );
     }
@@ -4454,11 +5061,21 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * publishing `draft` would be 409 `policy_conflict`. A `duplicate_requests` policy never conflicts.
    */
   const conflictOf = (row: Obj, draft: PolicyVersion): string | undefined => {
-    if (draft.kind !== 'tool_invocation') return undefined;
+    // Rev 23: limits never conflict. The defects compare them as they do `tool_invocation` policies.
+    const compared =
+      draft.kind === 'call_limit' && broken('call_limit_conflicts')
+        ? 'call_limit'
+        : draft.kind === 'spending' && broken('spending_conflicts')
+          ? 'spending'
+          : 'tool_invocation';
+    if (draft.kind !== compared) return undefined;
     for (const other of state.policies.values()) {
       if (other.org !== row.org || other.id === row.id) continue;
+      // Rev 23: a self policy conflicts only with another of the same person. The defect compares it with every policy.
+      if (personOf(other) !== personOf(row) && !broken('self_policy_conflicts_with_organisation'))
+        continue;
       const theirs = inForce(String(other.id));
-      if (theirs?.kind !== 'tool_invocation') continue;
+      if (theirs?.kind !== compared) continue;
       const toolsMeet =
         draft.targets.tools === 'all' ||
         theirs.targets.tools === 'all' ||
@@ -4485,10 +5102,29 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       return paged(c, []);
     }
     const q = c.req.query();
+    if (
+      q.authority !== undefined &&
+      (!selfServed() || (q.authority !== 'self' && q.authority !== 'organization'))
+    )
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        selfServed()
+          ? 'authority takes self or organization.'
+          : `authority: this deployment does not list ${SELF_TIGHTENING_FEATURE}.`
+      );
+    // Rev 23: self policies are listed only when asked for. The defect lists those the caller sees beside the others.
+    const asked = (row: Obj): boolean =>
+      personOf(row) === undefined
+        ? q.authority !== 'self'
+        : q.authority === 'self' ||
+          (q.authority === undefined && broken('self_policy_listed_unasked'));
     const rows = [...state.policies.values()].filter(
       (row) =>
         visible(c, String(row.org)) &&
-        !hidesTool(c, row) &&
+        asked(row) &&
+        seesPolicy(c, row) &&
         !isRetired(String(row.id)) &&
         (q.source === undefined || row.source === q.source) &&
         (q.kind === undefined || row.kind === q.kind) &&
@@ -4525,18 +5161,26 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     });
   });
   app.post('/v1/policies', async (c) => {
-    if (!mayAuthorPolicies(principalOf(c)))
+    const p = principalOf(c);
+    // Rev 23: what a user who is no administrator writes is a self policy; what an administrator writes never is.
+    const self = !mayAuthorPolicies(p);
+    if (self && !maySelfTighten(p))
       return problem(
         c,
         403,
         'forbidden',
         'Only an administrator of the organisation authors policies.'
       );
-    const parsed = await validatedBody(c, (body) => viewRefused(c, body));
+    const parsed = await validatedBody(
+      c,
+      (body) => (self ? selfScopeRefused(c, body) : undefined) ?? viewRefused(c, body)
+    );
     if ('response' in parsed) return parsed.response;
-    const refused = policyWriteRefused(c, parsed.body);
+    const refused =
+      (self ? selfMembersRefused(c, parsed.body) : undefined) ?? policyWriteRefused(c, parsed.body);
     if (refused !== undefined) return refused;
     const id = `pol_${crypto.randomUUID().slice(0, 8)}`;
+    if (self) state.selfPolicies.set(id, p.sub);
     // The mock derives a name from the kind and the id.
     state.policyVersions.set(id, [
       writtenVersion(c, parsed.body, 1, `${String(parsed.body.kind)} ${id}`),
@@ -4556,9 +5200,21 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   });
   app.get('/v1/policies/:id/export', (c) => {
     const row = policyFor(c, c.req.param('id'));
-    return row === undefined
-      ? problem(c, 404, 'not_found')
-      : c.text(JSON.stringify(policyView(row)));
+    if (row === undefined) return problem(c, 404, 'not_found');
+    // Rev 23: neither format can say a self policy, an availability policy, a call limit or a spending limit. The defect
+    // writes one as if it were an organisation's rule on calls.
+    if (
+      (personOf(row) !== undefined ||
+        ['availability', 'call_limit', 'spending'].includes(String(row.kind))) &&
+      !broken('inexpressible_policy_exported')
+    )
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        'A policy a person wrote for themselves, an availability, a call_limit and a spending policy have no form in this format.'
+      );
+    return c.text(JSON.stringify(policyView(row)));
   });
   /**
    * The checks a simulation as a subject passes (rev 11): an administrator's, and only for the subject types
@@ -4648,13 +5304,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const row = policyFor(c, c.req.param('id'));
     // A policy the caller cannot see is a 404 before the administrator check.
     if (row === undefined) return problem(c, 404, 'not_found');
-    if (!mayAuthorPolicies(principalOf(c)))
-      return problem(
-        c,
-        403,
-        'forbidden',
-        'Only an administrator of the organisation publishes policies.'
-      );
+    const forbidden = writeForbidden(c, row, 'publishes policies');
+    if (forbidden !== undefined) return forbidden;
     const draft = (state.policyVersions.get(String(row.id)) ?? []).at(-1);
     // Publishing a policy whose newest version is already published records nothing new.
     if (draft?.published_at === null) {
@@ -4667,6 +5318,17 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           "Another published policy already governs one of this policy's (tool, subject) pairs.",
           { policy_id: governing }
         );
+      // Rev 23: a limit names only tools that say what they spend. A draft may name one that does not.
+      if (draft.kind === 'spending') {
+        const silent = targetRefs(draft.targets).find(
+          (ref) => state.tools.get(toolKey(String(row.org), ref))?.spend === undefined
+        );
+        if (silent !== undefined && !broken('spending_published_without_spend'))
+          return unsupportedForm(c, 'targets', `${silent} declares no spend.`);
+        // An edit that changes what the total is counted by starts a new total.
+        if (state.spending.get(String(row.id))?.basis !== totalBasis(draft.config))
+          state.spending.delete(String(row.id));
+      }
       // `stamp` is strictly increasing, so "the most recently published" is never a tie.
       draft.published_at = stamp().toISOString();
       emitEvent(String(row.org), 'policy.published', String(row.id), {
@@ -4678,13 +5340,54 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     }
     return ok(c, policyView(syncPolicy(String(row.org), String(row.id), String(row.source))));
   });
+
+  // ---- what a spending limit has used (rev 23) ------------------------------------------------
+  app.get('/v1/policies/:id/spending', (c) => {
+    if (!spendingServed()) return problem(c, 404, 'not_available_on_deployment');
+    const row = policyFor(c, c.req.param('id'));
+    // A policy the caller cannot see is a 404 before the administrator check. The defect lets anyone read.
+    if (row === undefined) return problem(c, 404, 'not_found');
+    if (!mayAuthorPolicies(principalOf(c)) && !broken('spending_read_unguarded'))
+      return problem(
+        c,
+        403,
+        'forbidden',
+        'Only an administrator of the organisation reads what a limit has used.'
+      );
+    const version = inForce(String(row.id));
+    // The defect answers for a policy of another kind, and for a draft, as for a limit with nothing used.
+    const config =
+      version?.kind === 'spending'
+        ? version.config
+        : broken('spending_read_of_any_policy')
+          ? { limit: { amount: 1, currency: 'USD' }, per: 'day', total: 'together' }
+          : undefined;
+    if (config === undefined) return problem(c, 404, 'not_found');
+    // The defect answers a `together` limit as an `each` one, and the other way round.
+    const answered = broken('spending_read_total_swapped')
+      ? { ...config, total: config.total === 'each' ? 'together' : 'each' }
+      : config;
+    const answer = spendingOf(answered, state.spending.get(String(row.id)), state.now());
+    const rows = answer.callers;
+    if (!Array.isArray(rows)) return ok(c, answer);
+    const limit = Math.min(Number(c.req.query('limit') ?? 50) || 50, 200);
+    const start = Number(c.req.query('cursor') ?? 0) || 0;
+    return ok(c, { ...answer, callers: rows.slice(start, start + limit) }, 200, {
+      cursor: c.req.query('cursor') ?? null,
+      next: start + limit < rows.length ? String(start + limit) : null,
+    });
+  });
   /** Who retires a policy and discards a draft (rev 11): the authors. The defect lets anyone. */
   const mayRetire = (p: Principal): boolean => broken('retire_unguarded') || mayAuthorPolicies(p);
   app.post('/v1/policies/:id/retire', (c) => {
     const row = policyFor(c, c.req.param('id'));
     // A policy the caller cannot see, or already retired, is a 404 before the administrator check.
     if (row === undefined) return problem(c, 404, 'not_found');
-    if (!mayRetire(principalOf(c)))
+    // Rev 23: a self policy is retired by its person too.
+    if (
+      !mayRetire(principalOf(c)) &&
+      !(personOf(row) !== undefined && mayWritePolicy(principalOf(c), row))
+    )
       return problem(
         c,
         403,
@@ -4709,13 +5412,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   app.delete('/v1/policies/:id/draft', (c) => {
     const row = policyFor(c, c.req.param('id'));
     if (row === undefined) return problem(c, 404, 'not_found');
-    if (!mayRetire(principalOf(c)))
-      return problem(
-        c,
-        403,
-        'forbidden',
-        'Only an administrator of the organisation discards drafts.'
-      );
+    const forbidden = broken('retire_unguarded')
+      ? undefined
+      : writeForbidden(c, row, 'discards drafts');
+    if (forbidden !== undefined) return forbidden;
     const id = String(row.id);
     const versions = state.policyVersions.get(id) ?? [];
     // The defect answers 204 and keeps the draft.
@@ -4724,6 +5424,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (!versions.some((v) => v.published_at !== null)) {
       state.policies.delete(id);
       state.policyVersions.delete(id);
+      state.selfPolicies.delete(id);
       return c.body(null, 204);
     }
     if (versions.at(-1)?.published_at !== null)
@@ -4740,16 +5441,23 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const row = policyFor(c, c.req.param('id'));
     // A policy the caller cannot see is a 404 before the administrator check.
     if (row === undefined) return problem(c, 404, 'not_found');
-    if (!mayAuthorPolicies(principalOf(c)))
-      return problem(
-        c,
-        403,
-        'forbidden',
-        'Only an administrator of the organisation authors policies.'
-      );
-    const parsed = await validatedBody(c, (body) => viewRefused(c, body));
+    const forbidden = writeForbidden(c, row, 'authors policies');
+    if (forbidden !== undefined) return forbidden;
+    // Rev 23: a self policy stays one, whoever its person has become since, so its limits hold on every write. The
+    // defect checks them only when it is created.
+    const self = personOf(row) !== undefined && !broken('self_policy_limits_only_on_create');
+    const parsed = await validatedBody(
+      c,
+      (body) => (self ? selfScopeRefused(c, body) : undefined) ?? viewRefused(c, body)
+    );
     if ('response' in parsed) return parsed.response;
-    const refused = policyWriteRefused(c, parsed.body);
+    // Rev 23: the defects check a `call_limit` or a `spending` policy when it is created and not when it is replaced.
+    const spared =
+      (broken('call_limit_checked_only_on_create') && parsed.body.kind === 'call_limit') ||
+      (broken('spending_checked_only_on_create') && parsed.body.kind === 'spending');
+    const refused =
+      (self ? selfMembersRefused(c, parsed.body) : undefined) ??
+      (spared ? undefined : policyWriteRefused(c, parsed.body));
     if (refused !== undefined) return refused;
     const versions = state.policyVersions.get(String(row.id)) ?? [];
     const last = versions.at(-1);
@@ -4821,15 +5529,21 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * role; the organisation is the organisation subject alone. Rev 13: every holder of a subject but the
    * organisation also holds the reserved role `everyone`. Rev 18: a service principal is its own `service` policies,
    * the policies of the agent `state.agents` binds it to (none when unbound) and the organisation, never a user or
-   * another role, as `callerHolder` would hold for that principal without the roles of its token.
+   * another role, as `callerHolder` would hold for that principal without the roles of its token. `agentOf` replaces
+   * that binding, for the preview of a proposal that changes it.
    */
-  const subjectHolder = (org: string, subject: Obj): Holder => {
+  const subjectHolder = (
+    org: string,
+    subject: Obj,
+    agentOf: (principalId: string) => string | undefined = (principalId) =>
+      agentIdBoundTo(org, principalId)
+  ): Holder => {
     const roles =
       subject.type === 'user' ? (scopesSeen.get(`${org}|${String(subject.id)}`) ?? []) : [];
     // The defect leaves the bound agent's policies out of a simulation as its service principal.
     const boundAgent =
       subject.type === 'service' && !broken('simulate_service_ignores_binding')
-        ? (agentBoundTo(org, String(subject.id))?.id as string | undefined)
+        ? agentOf(String(subject.id))
         : undefined;
     return (candidate) => {
       if (candidate.type === 'organization') return true;
@@ -4894,6 +5608,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     /** Rev 13: the index of the proposed body this entry comes from (`POST /v1/policies/simulate`). */
     proposed_index?: number;
     contributed?: boolean;
+    /** Rev 23: `self` on an entry from a policy the person wrote for themselves. */
+    authority?: 'self';
     /** Rev 16: the rule that gave `result`, when one matched. */
     rule?: { index: number; then: string };
     /** Rev 16: the facts the rule that stopped the walk had no value for. */
@@ -4952,7 +5668,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const holder = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
     const matched: { id: string; version: PolicyVersion }[] = [];
     for (const row of state.policies.values()) {
-      if (row.org !== p.org) continue;
+      // Rev 23: a self policy never counts as one that matched (see `tightenedBySelf`).
+      if (row.org !== p.org || personOf(row) !== undefined) continue;
       const version = inForce(String(row.id));
       if (version?.kind !== 'tool_invocation' || !targetsCover(version.targets, tool.tool_ref))
         continue;
@@ -4960,6 +5677,101 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         matched.push({ id: String(row.id), version });
     }
     return matched;
+  };
+
+  /**
+   * Rev 23: whether a self policy applies to a call by a holder of what `holder` says: it is in force for the person it
+   * names and for nobody else. The defect holds everybody to it.
+   */
+  const selfApplies = (version: PolicyVersion, holder: Holder): boolean =>
+    selfServed() &&
+    (broken('self_policy_reaches_others') || version.subjects.some((subject) => holder(subject)));
+
+  /**
+   * Rev 23: `composed` (what the call gets without the caller's self policies, undefined where the fixture decides), or
+   * the decision of the caller's tightest self policy where that is tighter, and only there. A self policy that alone
+   * asks gives one requirement with no approver entries, the organisation's administrators, and the approval takes the
+   * views and the tags of the organisation's policies that matched, as if they had contributed. The defects: one that
+   * matches takes the place of a default whatever it says, one that asks beside another adds a requirement, and one
+   * that alone asks drops those views, or those tags.
+   */
+  const tightenedBySelf = (
+    c: Ctx,
+    body: Obj,
+    tool: ToolRow,
+    composed: ReturnType<typeof ruledDecision>
+  ): ReturnType<typeof ruledDecision> => {
+    const p = principalOf(c);
+    const holder = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
+    const action = isObj(body.action) ? body.action : {};
+    const facts = readFacts(isObj(action.arguments) ? action.arguments : undefined, tool.facts);
+    const [own] = [...state.policies.values()]
+      .flatMap((row) => {
+        const version =
+          row.org === p.org && personOf(row) !== undefined ? inForce(String(row.id)) : undefined;
+        return version !== undefined &&
+          targetsCover(version.targets, tool.tool_ref) &&
+          selfApplies(version, holder)
+          ? [{ id: String(row.id), version, walk: evaluatePolicy(version.config, facts) }]
+          : [];
+      })
+      .sort((a, b) => tightnessOf(a.walk.result) - tightnessOf(b.walk.result));
+    if (own === undefined) return composed;
+    const mode = own.walk.result;
+    const policy = { id: own.id, version: own.version.version };
+    const asks = mode === 'ask' || mode === 'escalate';
+    const requirement: Requirement = {
+      id: 'r1',
+      policies: [policy],
+      approvers: [],
+      exclude: [],
+      needed: 1,
+      met: false,
+      approvals: [],
+    };
+    const without = modeOf(body, composed, tool);
+    const displaces =
+      broken('self_policy_displaces_default') &&
+      composed === undefined &&
+      asNamed(tool).default_policy === true;
+    if (tightnessOf(mode) >= tightnessOf(without) && !displaces) {
+      const held = composed?.requirements;
+      return composed !== undefined &&
+        held !== undefined &&
+        asks &&
+        broken('self_policy_adds_requirement')
+        ? {
+            ...composed,
+            requirements: [...held, { ...requirement, id: `r${String(held.length + 1)}` }],
+          }
+        : composed;
+    }
+    const base = {
+      mode,
+      policy,
+      ...(own.walk.missing_facts === undefined
+        ? {}
+        : { missing_facts: [...own.walk.missing_facts] }),
+    };
+    if (!asks || !requirementsServed()) return base;
+    const matched = matchedPolicies(c, body, tool).map((m) => ({
+      ...m,
+      walk: evaluatePolicy(m.version.config, facts),
+    }));
+    const views = broken('self_policy_drops_organisation_view')
+      ? undefined
+      : viewsOf(
+          matched.map((m) => m.version),
+          tool
+        );
+    return {
+      ...base,
+      requirements: [requirement],
+      ...(views === undefined ? {} : { views }),
+      ...(policyTagsServed() && !broken('self_policy_drops_organisation_tags')
+        ? { tags: policyTagsOf(requirementsOf(matched, facts), matched) }
+        : {}),
+    };
   };
 
   /**
@@ -5071,9 +5883,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         policy: { id: string; version: number };
         requirements?: Requirement[];
         missing_facts?: string[];
-        /** Rev 21: the tags of the policies that asked (see `policyTagsOf`), where policy tags are served. */
+        /**
+         * Rev 21: the tags of the policies that asked (see `policyTagsOf`), where policy tags are served. Rev 23: where a
+         * self policy alone asks, of the organisation's policies that matched (see `tightenedBySelf`).
+         */
         tags?: string[];
-        /** Rev 22: the views of the policies that asked, when one of them has a view (see `viewsOf`). */
+        /** Rev 22: the views of the same policies, when one of them has a view (see `viewsOf`). */
         views?: ApprovalView[];
       }
     | undefined => {
@@ -5155,8 +5970,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           ? { policy: item.policy }
           : item
       );
-      const inForceEntries = list.filter((approver, i) =>
-        item.approvers === undefined ? approver.when === undefined : item.approvers.includes(i)
+      // An entry without a `when` is in force whether or not the opener lists it. The defect lets it leave one out.
+      const inForceEntries = list.filter(
+        (approver, i) =>
+          item.approvers?.includes(i) === true ||
+          (approver.when === undefined &&
+            (item.approvers === undefined || !broken('opener_may_leave_out_an_approver')))
       );
       const walk: WalkResult = {
         result: 'ask',
@@ -5188,9 +6007,17 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     };
   };
 
-  /** The decision of the matching policies: an opener's call by `openerDecision`, any other by `ruledDecision`. */
+  /**
+   * The decision of the matching policies: an opener's call by `openerDecision`, any other by `ruledDecision`, then
+   * (rev 23) tightened by the caller's self policies.
+   */
   const composedDecision = (c: Ctx, body: Obj, tool: ToolRow): ReturnType<typeof ruledDecision> =>
-    openerOf(body) === undefined ? ruledDecision(c, body, tool) : openerDecision(c, body, tool);
+    tightenedBySelf(
+      c,
+      body,
+      tool,
+      openerOf(body) === undefined ? ruledDecision(c, body, tool) : openerDecision(c, body, tool)
+    );
 
   /** The mode a call is decided by. One with an opener is never allowed (rev 22). */
   const modeOf = (body: Obj, composed: ReturnType<typeof ruledDecision>, tool: ToolRow): string => {
@@ -5234,6 +6061,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       callableToolOf(c, String(action.tool_ref)) ??
       pendingTools.find((t) => t.tool_ref === action.tool_ref);
     const entries: Considered[] = [];
+    /** Rev 23: the self policies that apply, kept apart: they are compared with what the rest composes to. */
+    const selfEntries: Considered[] = [];
     // Rev 16: the facts of the call, read through the tool's bindings; a digest supplies none.
     const facts = readFacts(isObj(action.arguments) ? action.arguments : undefined, tool?.facts);
     if (tool !== undefined) {
@@ -5243,14 +6072,17 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         if (version?.kind !== 'tool_invocation' || !targetsCover(version.targets, tool.tool_ref))
           continue;
         const walk = evaluatePolicy(version.config, facts);
+        const self = personOf(row) !== undefined;
+        if (self && !selfApplies(version, holder)) continue;
         for (const subject of version.subjects) {
-          if (!holder(subject)) continue;
-          entries.push({
+          if (!self && !holder(subject)) continue;
+          (self ? selfEntries : entries).push({
             kind: 'tool_invocation',
             id: String(row.id),
             version: version.version,
             result: walk.result,
             subject,
+            ...(self ? { authority: 'self' as const } : {}),
             ...walkMembers(walk),
           });
         }
@@ -5282,8 +6114,21 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         }
       });
     }
-    const tightest = Math.min(...entries.map((e) => tightnessOf(e.result)));
-    const contributing = entries.filter((e) => tightnessOf(e.result) === tightest);
+    const tightestOf = (among: readonly Considered[]): Considered[] => {
+      const tightest = Math.min(...among.map((e) => tightnessOf(e.result)));
+      return among.filter((e) => tightnessOf(e.result) === tightest);
+    };
+    const composedWithoutSelf = tightestOf(entries);
+    // Rev 23: a self policy decides only where it is tighter than what the call gets without it, a default included. The
+    // defect lets one that matches take the place of a default.
+    const own = tightestOf(selfEntries);
+    const without = composedWithoutSelf[0]?.result ?? tool?.mode;
+    const selfDecides =
+      own[0] !== undefined &&
+      without !== undefined &&
+      (tightnessOf(own[0].result) < tightnessOf(without) ||
+        (entries.length === 0 && broken('self_policy_displaces_default')));
+    const contributing = selfDecides ? own : composedWithoutSelf;
     // The decision's policy is one of the contributing entries, the deployment's choice: the mock names the
     // simulated policy when it contributed, else the first contributing entry it listed.
     const deciding =
@@ -5296,15 +6141,38 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       // The defect marks every entry as contributing, the allow a deny overruled included.
       ...contributedMember(contributing.includes(entry) || broken('every_entry_contributed')),
     }));
-    if (tool !== undefined && deciding === undefined)
+    // The default is listed where nothing else matched, which (rev 23) a self policy does not count as.
+    if (tool !== undefined && entries.length === 0)
       listed.push({
         kind: 'tool_invocation',
         id: null,
         version: null,
         result: tool.mode,
         source: 'default',
-        ...contributedMember(true),
+        ...contributedMember(!selfDecides),
       });
+    listed.push(
+      ...selfEntries.map((e) => ({ ...e, ...contributedMember(contributing.includes(e)) }))
+    );
+    // Rev 23: a simulation carries no limit. The defect considers the published ones.
+    if (tool !== undefined && broken('call_limit_listed_by_simulation'))
+      listed.push(
+        ...publishedLimits(c, tool.tool_ref).map((limit) => ({
+          kind: 'call_limit',
+          ...limit,
+          result: 'none',
+          ...contributedMember(false),
+        }))
+      );
+    if (tool !== undefined && broken('spending_listed_by_simulation'))
+      listed.push(
+        ...publishedLimits(c, tool.tool_ref, 'spending').map((limit) => ({
+          kind: 'spending',
+          ...limit,
+          result: 'none',
+          ...contributedMember(false),
+        }))
+      );
     let outcome: { decision: string; reason?: string } =
       tool === undefined
         ? { decision: 'deny', reason: 'unknown_tool' }
@@ -5410,12 +6278,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
               side_effect_level: tool?.side_effect_level ?? 'read',
             },
           };
-    // Rev 22: what an approver would see, from the policies whose result asked.
+    // Rev 22: what an approver would see, from the policies whose result asked. Rev 23: where a self policy alone asks,
+    // from the organisation's that matched, as in `tightenedBySelf`.
+    const viewing =
+      selfDecides && !broken('self_policy_drops_organisation_view') ? entries : contributing;
     const views =
       tool === undefined || outcome.decision !== 'step_up' || !isObj(action.arguments)
         ? undefined
         : viewsOf(
-            contributing.flatMap((e) => {
+            viewing.flatMap((e) => {
               const version =
                 e.proposed_index === undefined
                   ? e.id === null
@@ -5497,13 +6368,17 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /**
    * Rev 18: the refusal of a proposal whose `role` row the organisation is not entitled to, from `entitlements`, the
    * mock's stand-in for the organisation's (see `vetProposal` and `applyProposal`). It names the first such row.
-   * The defect accepts it.
+   * The defects accept it, or ask the same of a `service` row, which needs no entitlement.
    */
   const entitlementRefusal = (
     proposal: Proposal,
     entitlements: readonly string[]
   ): Refusal | undefined => {
-    const first = proposal.policies.findIndex((entry) => entry.role === 'role');
+    const first = proposal.policies.findIndex(
+      (entry) =>
+        entry.role === 'role' ||
+        (entry.role === 'service' && broken('proposal_service_needs_entitlement'))
+    );
     if (
       first < 0 ||
       entitlements.includes(ROLE_SUBJECTS_ENTITLEMENT) ||
@@ -5529,6 +6404,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const fits = index.schema('ToolInvocationConfig');
     for (const [i, { policy }] of proposal.policies.entries()) {
       const where = `policies[${String(i)}].policy.config`;
+      // Rev 23: the defects do not hold a `call_limit` or a `spending` row's `config` to this schema.
+      if (policy.kind === 'call_limit' && broken('proposal_call_limit_taken')) continue;
+      if (policy.kind === 'spending' && broken('proposal_spending_taken')) continue;
       if (!fits(policy.config))
         return {
           code: 'shape',
@@ -5564,7 +6442,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * those of the published `tool_invocation` policies that every such caller holds and that allow no call, so that
    * each contributes to every such step-up. A policy with no view stands for the tool's setting; with no such
    * policy, the setting alone. A policy of some of those callers, or one that lets some calls through, is left out:
-   * it does not say what an approver sees of the others.
+   * it does not say what an approver sees of the others. Rev 23: a service principal also holds the policies of the
+   * agent it is bound to now. The defect leaves those out.
    */
   const viewsInForce = (
     org: string,
@@ -5575,10 +6454,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const setting: ApprovalView = {
       default: tool?.show_arguments_to_approvers === true ? 'show' : 'withhold',
     };
+    const boundAgent =
+      subject.type === 'service' && !broken('preview_service_view_ignores_binding')
+        ? agentIdBoundTo(org, String(subject.id))
+        : undefined;
     const heldByAll = (held: Obj): boolean =>
       held.type === 'organization' ||
       (held.type === 'role' && held.id === EVERYONE_ROLE) ||
-      (held.type === subject.type && held.id === subject.id);
+      (held.type === subject.type && held.id === subject.id) ||
+      (boundAgent !== undefined && held.type === 'agent' && held.id === boundAgent);
     const allowsNone = (config: Obj): boolean =>
       config.mode !== 'always_allow' &&
       !((config.rules as Rule[] | undefined) ?? []).some((rule) => rule.then === 'always_allow');
@@ -5618,10 +6502,17 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
 
   /**
    * Rev 18: the modes of the published `tool_invocation` policies that govern `toolRef` and whose subject a holder of
-   * `subject` holds (for a role: the role itself, `everyone` and the organisation).
+   * `subject` holds (for a role: the role itself, `everyone` and the organisation; for a service principal, rev 23:
+   * itself, the agent `agentOf` gives, which is the one it is bound to now unless told otherwise, `everyone` and the
+   * organisation).
    */
-  const heldModes = (org: string, toolRef: string, subject: Obj): string[] => {
-    const holds = subjectHolder(org, subject);
+  const heldModes = (
+    org: string,
+    toolRef: string,
+    subject: Obj,
+    agentOf?: (principalId: string) => string | undefined
+  ): string[] => {
+    const holds = subjectHolder(org, subject, agentOf);
     return [...state.policies.values()].flatMap((row) => {
       const version = row.org === org ? inForce(String(row.id)) : undefined;
       return version?.kind === 'tool_invocation' &&
@@ -5655,10 +6546,28 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     ) ?? fallback;
 
   /**
+   * Rev 23: the agent the service principal `principalId` is bound to once `proposal` is applied: the one it binds,
+   * none where the proposal gives that agent another principal, else the one bound now. The defects read the binding
+   * now, whatever the proposal binds, or keep it where the proposal gives that agent another principal.
+   */
+  const agentOnceApplied = (
+    org: string,
+    proposal: Proposal,
+    principalId: string
+  ): string | undefined => {
+    const now = agentIdBoundTo(org, principalId);
+    const { agent } = proposal;
+    if (agent?.principal_id === undefined || broken('preview_service_ignores_binding')) return now;
+    if (agent.principal_id === principalId) return agent.id;
+    return now === agent.id && !broken('preview_service_ignores_unbinding') ? undefined : now;
+  };
+
+  /**
    * The checks of a proposal against the state now (opening runs them, and so does approving): the agent, the
-   * principal, the tools, the targets, the tool grants (rev 18), the baselines and the tightenings. The first that
-   * fails is the refusal. The defects skip the baseline check, the tightening check, or the check that a grant
-   * names a tool the organisation owns.
+   * principal, the service principals of the service rows (rev 23), the tools, the targets, the tool grants (rev 18),
+   * the baselines and the tightenings. The first that fails is the refusal. The defects skip the baseline check, the
+   * tightening check, the check that a grant names a tool the organisation owns, or the check that a service row names
+   * a service principal (for every id, or for a user's), or refuse a service row for any but the proposal's own.
    */
   const stateRefusal = async (c: Ctx, proposal: Proposal): Promise<Refusal | undefined> => {
     const org = principalOf(c).org;
@@ -5684,6 +6593,24 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           member: proposalMember('agent.principal_id'),
           detail: 'principal_id names no service principal of the organisation.',
         };
+    }
+    for (const [i, { role, policy }] of proposal.policies.entries()) {
+      if (role !== 'service') continue;
+      // `ruleRefusal` holds the type of the subject; a row its defect let through is not looked up here.
+      const { type, id } = onlySubject(policy);
+      const named =
+        type !== 'service' ||
+        broken('proposal_unknown_service_accepted') ||
+        (broken('proposal_service_user_id_accepted') &&
+          state.principals.get(`${org}|${String(id)}`)?.kind === 'user') ||
+        isServicePrincipalOf(org, String(id));
+      if (named && !(broken('proposal_service_only_the_agents_own') && id !== principalId))
+        continue;
+      return {
+        code: 'shape',
+        member: proposalMember(`policies[${String(i)}].policy.subjects[0]`),
+        detail: 'The subject of a service row names no service principal of the organisation.',
+      };
     }
     for (const [i, tool] of proposal.tools.entries())
       if ([...state.tools.values()].some((t) => t.org === org && t.tool_ref === tool.tool_ref))
@@ -5739,8 +6666,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           };
         continue;
       }
-      // Rev 18: no check compares a role row with the baseline; the preview reports one it shadows.
-      if (role === 'role' || proposal.agent === undefined) continue;
+      // Rev 18: no check compares a role row, or (rev 23) a service row, with the baseline; the preview reports one it
+      // shadows.
+      if (role !== 'tightening' || proposal.agent === undefined) continue;
       if (broken('tightening_looser_accepted')) continue;
       // What the agent gets without this tightening: the policies in force and the proposal's baselines.
       const baselines = proposal.policies
@@ -5772,8 +6700,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /**
    * What approving a proposal would change (`Approval.preview`): for each tool its policies govern, the decision
    * composed for the agent with every proposed body beside the policies in force; the baselines that are looser
-   * than the mode the tool has by default, and (rev 18) the role rows that loosen what their role gets; the role rows
-   * a policy of `everyone` shadows; and the grants. The defects leave the loosening out, or only its role rows.
+   * than the mode the tool has by default, and the role rows (rev 18) and service rows (rev 23) that loosen what their
+   * subject gets; the role and service rows a policy of `everyone` shadows; and the grants. The defects leave the
+   * loosening out, or only its role rows or its service rows, and the shadowed rows, or only the service rows of them.
    */
   const previewOf = async (c: Ctx, proposal: Proposal): Promise<Obj> => {
     const org = principalOf(c).org;
@@ -5814,23 +6743,52 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       }
       // Rev 18: a role row against what its role gets now, composed from the published policies it holds (of the
       // role, of everyone, of the organisation) or else the default, and what it gets with the proposal's baseline
-      // and this row beside them. The rules allow one row per role and tool, so each row is its own entry.
-      if (broken('preview_role_loosening_missing')) continue;
+      // and this row beside them. The rules allow one row per role and tool, so each row is its own entry. Rev 23: a
+      // service row the same way, against what its service principal holds, its agent's policies included, now and
+      // once the proposal has changed the binding and added a tightening to that agent.
+      if (
+        broken(
+          role === 'role' ? 'preview_role_loosening_missing' : 'preview_service_loosening_missing'
+        )
+      )
+        continue;
       const subject = onlySubject(policy);
-      const held = heldModes(org, ref, subject);
+      const agentAfter =
+        role === 'service' ? agentOnceApplied(org, proposal, String(subject.id)) : undefined;
       const proposed = proposal.policies
-        .filter((other) => other.role === 'baseline' && targetOf(other.policy) === ref)
+        .filter(
+          (other) =>
+            targetOf(other.policy) === ref &&
+            (other.role === 'baseline' ||
+              (other.role === 'tightening' &&
+                agentAfter !== undefined &&
+                agentAfter === proposal.agent?.id))
+        )
         .map((other) => String((other.policy.config as Obj).mode));
-      const from = composedMode(held, fallback);
-      const after = composedMode([...held, ...proposed, to], fallback);
+      // The defect leaves the policies of the agent bound now out of what the service principal gets today.
+      const from = composedMode(
+        heldModes(
+          org,
+          ref,
+          subject,
+          broken('preview_service_from_without_agent') ? () => undefined : undefined
+        ),
+        fallback
+      );
+      const after = composedMode(
+        [...heldModes(org, ref, subject, () => agentAfter), ...proposed, to],
+        fallback
+      );
       if (tightnessOfMode(after) > tightnessOfMode(from))
         loosening.push({ tool_ref: ref, from, to: after, subject });
     }
-    // Rev 18: each role row whose mode is looser than the tightest mode `everyone` has for its tool, published or
-    // proposed here: tightest-wins makes it change nothing for the role. The defect leaves it out.
+    // Rev 18: each role row, and (rev 23) each service row, whose mode is looser than the tightest mode `everyone` has
+    // for its tool, published or proposed here: tightest-wins makes it change nothing for its subject. The defects
+    // leave them all out, or the service rows.
     const ineffective: Obj[] = [];
     for (const { role, policy } of proposal.policies) {
-      if (role !== 'role') continue;
+      if (role !== 'role' && role !== 'service') continue;
+      if (role === 'service' && broken('preview_service_ineffective_missing')) continue;
       const ref = targetOf(policy) ?? '';
       const everyone = [
         ...everyoneModes(org, ref),
@@ -5842,7 +6800,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (everyone.some((other) => tightnessOfMode(other) < tightnessOfMode(mode)))
         ineffective.push({ tool_ref: ref, subject: onlySubject(policy) });
     }
-    // Rev 22: each proposed view, and whether an approver would see more than today. The defect says never.
+    // Rev 22: each proposed view, and whether an approver would see more than today. The defects say never, or leave
+    // the subject of a service row out, which then reads as everyone's.
     const views = proposal.policies.flatMap(({ role, policy }) => {
       const view = (policy.config as Obj)[VIEW_MEMBER] as ApprovalView | undefined;
       if (view === undefined) return [];
@@ -5853,7 +6812,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       return [
         {
           tool_ref: ref,
-          ...(role === 'role' ? { subject: onlySubject(policy) } : {}),
+          ...(role === 'baseline' || (role === 'service' && broken('preview_service_view_unnamed'))
+            ? {}
+            : { subject: onlySubject(policy) }),
           view,
           shows_more:
             !broken('preview_shows_more_never') &&
@@ -5931,6 +6892,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         baselineModeOnly: !broken('proposal_baseline_config_beyond_mode_accepted'),
         grantsNeedPrincipal: !broken('proposal_grants_without_principal_accepted'),
         roleKeyRules: !broken('proposal_role_everyone_accepted'),
+        serviceSubjectRule: !broken('proposal_service_subject_type_unchecked'),
+        callLimitRule: !broken('proposal_call_limit_taken'),
+        spendingRule: !broken('proposal_spending_taken'),
+        toolSpendRule: !broken('proposal_spend_taken'),
         served: proposalsServed(),
       }) ??
       policyFormRefusal(principalOf(c).org, proposal) ??
@@ -6038,9 +7003,78 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   /** Rev 11: an administrator of the organisation for connections: a user it recognises as one, never a service principal. */
   const isConnectionAdmin = (p: Principal): boolean =>
     p.kind === 'user' && ADMIN_SUBS.includes(p.sub);
-  /** Rev 11: whether the mock serves per-user credential links (`connections.user_links`): hosted, with the family. */
+  /**
+   * Rev 11: whether the mock serves per-user credential links (`connections.user_links`), with the family: on hosted, or
+   * (rev 23) on an edge mock started with `edgeUserLinks`.
+   */
   const userLinksServed = (): boolean =>
-    config.deployment === 'hosted' && served.has('connections');
+    (config.deployment === 'hosted' || options.edgeUserLinks === true) && served.has('connections');
+
+  // ---- who may connect (rev 23) ---------------------------------------------------------------
+  /**
+   * `Connection.provider_ref` of the server `serverKey`: a hash of the server, so the same one again after a removal. The
+   * defect takes the registration instead.
+   */
+  const providerRefOf = (serverKey: string, registration: string): string =>
+    `prov_${stableHash(broken('provider_ref_changes_on_registration') ? registration : serverKey)}`;
+  /**
+   * What the `availability` policies in force say of `p` connecting to the provider `providerRef`: every one that covers
+   * it must permit `p`. `unknown` when none refuses `p` outright and one depends on a role that cannot be read now. The
+   * defects: one permit is enough, an administrator is spared, and a policy covers every provider.
+   */
+  const mayConnect = (
+    p: Pick<Principal, 'org' | 'sub' | 'kind' | 'scopes'>,
+    providerRef: string
+  ): 'yes' | 'no' | 'unknown' => {
+    if (!availabilityServed()) return 'yes';
+    const answers = [...state.policies.values()].flatMap((row): ('yes' | 'no' | 'unknown')[] => {
+      const version = row.org === p.org ? inForce(String(row.id)) : undefined;
+      if (version?.kind !== 'availability') return [];
+      const { actions, providers, only, except } = version.config as {
+        actions: string[];
+        providers?: string[];
+        only?: ApproverRef[];
+        except?: ApproverRef[];
+      };
+      const covers =
+        providers === undefined ||
+        providers.includes(providerRef) ||
+        broken('availability_ignores_providers');
+      if (!actions.includes('connect') || !covers) return [];
+      const listed = only ?? except ?? [];
+      const roles = listed.flatMap((entry) => ('role' in entry ? [entry.role] : []));
+      const named =
+        roles.includes(EVERYONE_ROLE) ||
+        listed.some((entry) => 'user' in entry && p.kind === 'user' && entry.user === p.sub);
+      if (!named && roles.length > 0 && roleLookupDown) return ['unknown'];
+      const isListed = named || roles.some((role) => p.scopes.includes(roleScope(role)));
+      return [isListed === (only !== undefined) ? 'yes' : 'no'];
+    });
+    if (
+      broken('availability_spares_administrators') &&
+      p.kind === 'user' &&
+      p.scopes.includes(roleScope(POLICY_ADMIN_ROLE))
+    )
+      return 'yes';
+    if (broken('availability_one_permit_suffices') && answers.includes('yes')) return 'yes';
+    if (answers.includes('no')) return 'no';
+    return answers.includes('unknown') ? 'unknown' : 'yes';
+  };
+  /** The refusal of a connection the policies do not permit: 403, or 503 where the roles cannot be read (the defect allows). */
+  const connectRefused = (c: Ctx, providerRef: string): Response | undefined => {
+    const answer = mayConnect(principalOf(c), providerRef);
+    if (answer === 'yes') return undefined;
+    if (answer === 'no')
+      return problem(
+        c,
+        403,
+        'forbidden',
+        'A policy of the organisation does not let this caller connect to this provider.'
+      );
+    return broken('availability_allows_without_roles')
+      ? undefined
+      : serverProblem(c, 503, 5, 'role_lookup');
+  };
   /** A registration's kind of authentication (rev 11). */
   const authKindOf = (row: Obj): string => (isObj(row.auth) ? String(row.auth.kind) : 'none');
   /** Whether a registration takes per-user links (rev 11): `per_user`, with an authentication to link, where links are served. */
@@ -6116,11 +7150,18 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    */
   const connectionView = (row: Obj, reader: Principal): Obj => {
     const auth: Obj = isObj(row.auth) ? row.auth : { kind: 'none' };
+    const providerRef = providerRefOf(String(row.serverKey), String(row.id));
+    // The defect of rev 23: a person the policies leave out loses the link they have.
+    const unlinked =
+      broken('availability_disables_links') && mayConnect(reader, providerRef) === 'no';
     return {
       ...without(row, 'org', 'auth', 'orgCredential', 'serverKey'),
       auth_kind: auth.kind,
+      ...(rev23Members() || availabilityServed() ? { provider_ref: providerRef } : {}),
       // Rev 11: the reader's own link, on every read of a registration that takes links.
-      ...(takesLinks(row) ? { my_link: myLinkOf(row, reader) } : {}),
+      ...(takesLinks(row)
+        ? { my_link: unlinked ? { status: 'none', consent: 'none' } : myLinkOf(row, reader) }
+        : {}),
       ...(broken('org_credential_echoed') && typeof row.orgCredential === 'string'
         ? { org_credential: { token: row.orgCredential } }
         : {}),
@@ -6260,8 +7301,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     }
     const refused = credentialRefused(c, body);
     if (refused !== undefined) return refused;
-    // One registration per server per organisation; the existing one is named only to a caller who sees it.
     const serverKey = serverKeyOf(String(body.url));
+    const id = `conn_${crypto.randomUUID().slice(0, 8)}`;
+    // Rev 23: before the check below, so a caller the policies leave out does not learn whether the server is registered.
+    const unavailable = connectRefused(c, providerRefOf(serverKey, id));
+    if (unavailable !== undefined) return unavailable;
+    // One registration per server per organisation; the existing one is named only to a caller who sees it.
     const existing = [...state.connections.values()].find(
       (r) => r.org === p.org && r.serverKey === serverKey
     );
@@ -6279,7 +7324,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const now = state.now().toISOString();
     const row: Obj = {
       org: p.org,
-      id: `conn_${crypto.randomUUID().slice(0, 8)}`,
+      id,
       name: body.name,
       url: body.url,
       transport: body.transport,
@@ -6332,6 +7377,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         if (held.status === 'withdrawn') reactivated += 1;
         held.status = 'active';
         held.connection_id = String(row.id);
+        // Rev 23: what the tool spends stays as an administrator wrote it. The defect forgets it.
+        if (broken('spend_dropped_by_refresh')) delete held.spend;
       }
       // A tool of this server that is no longer offered is withdrawn (the canned list never shrinks, so none is).
       for (const tool of state.tools.values())
@@ -6364,6 +7411,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const row = connectionFor(c, c.req.param('id'));
     if (row === undefined) return problem(c, 404, 'not_found');
     const p = principalOf(c);
+    const unavailable = connectRefused(c, providerRefOf(String(row.serverKey), String(row.id)));
+    if (unavailable !== undefined) return unavailable;
     if (row.credential_tier !== 'per_user' || authKindOf(row) === 'none')
       return problem(
         c,
@@ -6441,6 +7490,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const row = connectionFor(c, c.req.param('id'));
     if (row === undefined) return problem(c, 404, 'not_found');
     const p = principalOf(c);
+    const unavailable = connectRefused(c, providerRefOf(String(row.serverKey), String(row.id)));
+    if (unavailable !== undefined) return unavailable;
     if (authKindOf(row) !== 'oauth')
       return problem(
         c,
@@ -6499,6 +7550,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       connectionId: String(row.id),
       org: p.org,
       sub,
+      startedBy: p.sub,
       returnTo,
       expiresAt,
     });
@@ -6561,7 +7613,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     if (refusedChange !== undefined) return refusedChange;
     // Its tools stay, withdrawn, with the connection they were last registered from.
     for (const tool of state.tools.values())
-      if (tool.org === row.org && tool.connection_id === row.id) tool.status = 'withdrawn';
+      if (tool.org === row.org && tool.connection_id === row.id) {
+        tool.status = 'withdrawn';
+        // Rev 23: a withdrawn tool keeps what it spends. The defect forgets it.
+        if (broken('spend_dropped_by_withdrawal')) delete tool.spend;
+      }
     // Every user's link to it goes with it.
     for (const key of [...state.links.keys()])
       if (key.startsWith(`${String(row.id)}|`)) state.links.delete(key);
@@ -6580,18 +7636,32 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       'default_policy',
       'policy_id',
       'dispatched_under_other_identity',
-      'server_key'
+      'server_key',
+      'moves_money',
+      ...(broken('built_in_unmarked') ? (['built_in'] as const) : [])
     ),
     // Rev 11: every tool says whether it is active.
     status: t.status ?? 'active',
+    // Rev 23: a tool known to move money that declares no `spend` says so. The defect says so of one that declares it.
+    ...(spendingServed() &&
+    (t.moves_money === true || (broken('spend_missing_with_spend') && t.spend !== undefined)) &&
+    (t.spend === undefined || broken('spend_missing_with_spend'))
+      ? { spend_missing: true }
+      : {}),
   });
   app.get('/v1/tools', (c) => {
     const connection = c.req.query('connection');
+    const include = c.req.query('include');
+    // Rev 23: a mock without `tools.built_in` ignores the parameter, and has no built-in tool to list.
+    if (builtInServed() && include !== undefined && include !== 'built_in')
+      return problem(c, 400, 'invalid_request', 'include takes built_in.');
+    const withBuiltIn = include === 'built_in' || broken('built_in_listed_unasked');
     return paged(
       c,
       [...state.tools.values()]
         .filter((t) => canSeeTool(c, t))
         .filter((t) => connection === undefined || t.connection_id === connection)
+        .filter((t) => t.built_in !== true || withBuiltIn)
         .map(toolView)
         // Rev 14: a deployment-applied reference is never listed. The defect lists it.
         .concat(
@@ -6619,7 +7689,42 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     show_arguments_to_approvers: b.show_arguments_to_approvers === true,
     // Rev 16: the facts it declares.
     ...(isObj(b.facts) ? { facts: b.facts as unknown as FactBindings } : {}),
+    // Rev 23: how a call to it spends money. The defect forgets it.
+    ...(isObj(b.spend) && !broken('spend_not_kept') ? { spend: b.spend } : {}),
   });
+  /**
+   * Rev 23: the refusals of a tool write that carries `spend` (`null` included), read before the schema: 422 where
+   * `policies.spending_limits` is not served, 403 from anyone but an administrator of the organisation, whoever owns
+   * the tool, and 400 for a `fixed` currency ISO 4217 does not have. Defects take each.
+   */
+  const spendRefused = (c: Ctx, body: Obj): Response | undefined => {
+    if (!Object.hasOwn(body, 'spend')) return undefined;
+    if (!spendingServed() && !broken('spend_taken_unlisted'))
+      return unsupportedForm(c, 'spend', 'this deployment does not read what a tool spends.');
+    if (!isOrganisationAdmin(principalOf(c)) && !broken('spend_written_by_anyone'))
+      return problem(
+        c,
+        403,
+        'forbidden',
+        'Only an administrator of the organisation says how a tool spends.'
+      );
+    const currency = isObj(body.spend) ? body.spend.currency : undefined;
+    const fixed = isObj(currency) ? currency.fixed : undefined;
+    if (
+      typeof fixed === 'string' &&
+      /^[A-Z]{3}$/.test(fixed) &&
+      !isCurrencyCode(fixed) &&
+      !broken('spend_currency_unknown_taken')
+    )
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        `spend.currency.fixed: ${fixed} is no ISO 4217 currency code.`,
+        { member: 'spend.currency.fixed' }
+      );
+    return undefined;
+  };
   /**
    * Rev 16: 400 `invalid_request` naming the binding in `member` for a fact binding whose path is outside the
    * deterministic subset (`[*]`, `..key`), read before the schema so the refusal names the fact. A binding the schema
@@ -6645,7 +7750,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return undefined;
   };
   app.post('/v1/tools', async (c) => {
-    const parsed = await validatedBody(c, (body) => factPathRefused(c, body));
+    const parsed = await validatedBody(
+      c,
+      (body) => spendRefused(c, body) ?? factPathRefused(c, body)
+    );
     if ('response' in parsed) return parsed.response;
     const refusedRegistration = registrationRefused(c);
     if (refusedRegistration !== undefined) return refusedRegistration;
@@ -6732,12 +7840,18 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return row === undefined ? problem(c, 404, 'not_found') : ok(c, toolView(row));
   });
   app.patch('/v1/tools/:id', async (c) => {
-    const parsed = await validatedBody(c, (body) => factPathRefused(c, body));
+    const parsed = await validatedBody(
+      c,
+      (body) => spendRefused(c, body) ?? factPathRefused(c, body)
+    );
     if ('response' in parsed) return parsed.response;
     const refusedChange = registrationRefused(c);
     if (refusedChange !== undefined) return refusedChange;
     const row = toolById(c, c.req.param('id'));
     if (row === undefined) return problem(c, 404, 'not_found');
+    // Rev 23: a built-in tool is read-only. The defect changes it.
+    if (row.built_in === true && !broken('built_in_change_taken'))
+      return problem(c, 403, 'forbidden', 'A tool the deployment provides is read-only.');
     if (
       typeof parsed.body.side_effect_level === 'string' &&
       fallsFrom(row.side_effect_level, parsed.body.side_effect_level) &&
@@ -6749,10 +7863,24 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         'side_effect_level_downgrade',
         `${row.tool_ref} is registered at ${row.side_effect_level}; a level never falls.`
       );
-    Object.assign(row, parsed.body);
+    const { spend, ...patched } = parsed.body;
+    Object.assign(row, patched);
+    // Rev 23: `spend` is replaced, and `null` removes it. The defect ignores the removal.
+    if (isObj(spend)) row.spend = spend;
+    else if (spend === null && !broken('spend_removal_ignored')) delete row.spend;
     // Rev 16: `facts` replaces the whole map, and `null` removes every fact.
     if (parsed.body.facts === null) delete row.facts;
-    // Turning the setting off clears what is held; turning it on later restores nothing.
+    // Turning the setting off clears what an open approval holds; turning it on later restores nothing. Rev 23: one past
+    // its time has ended, so it keeps what it showed; what a finished one kept stays. The defect clears that too.
+    for (const o of state.obligations.values())
+      if (o.org === row.org && o.toolRef === row.tool_ref) {
+        expireIfDue(o);
+        if (
+          parsed.body.show_arguments_to_approvers === false &&
+          broken('kept_arguments_follow_the_setting')
+        )
+          delete o.kept;
+      }
     if (
       parsed.body.show_arguments_to_approvers === false &&
       !broken('arguments_kept_when_setting_off')
@@ -7034,6 +8162,15 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(viewsServed() ? [ARGUMENT_VIEWS_FEATURE] : []),
       ...(openerServed() ? [OPENER_VIEW_FEATURE] : []),
       ...(wildcardServed() ? [FACTS_WILDCARD_FEATURE] : []),
+      // Rev 23: what a finished approval showed, wherever it serves approvals; self policies and availability where it
+      // authors policies; and each user's own link (rev 11), on an edge mock too when it is started so.
+      ...(keptServed() ? [ARGUMENTS_KEPT_FEATURE] : []),
+      ...(selfServed() ? [SELF_TIGHTENING_FEATURE] : []),
+      ...(availabilityServed() ? [AVAILABILITY_FEATURE] : []),
+      ...(callLimitsServed() ? [CALL_LIMITS_FEATURE] : []),
+      ...(spendingServed() ? [SPENDING_LIMITS_FEATURE] : []),
+      ...(builtInServed() ? [BUILT_IN_TOOLS_FEATURE] : []),
+      ...(userLinksServed() ? [USER_LINKS_FEATURE] : []),
     ];
     return ok(c, {
       deployment: config.deployment,
@@ -7049,7 +8186,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       ...(limits.decisions === undefined &&
       limits.records === undefined &&
       limits.resolutions === undefined &&
-      options.approvalArgumentsMaxBytes === undefined
+      options.approvalArgumentsMaxBytes === undefined &&
+      !statesCallCeiling()
         ? {}
         : {
             limits: {
@@ -7063,6 +8201,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
               ...(options.approvalArgumentsMaxBytes === undefined
                 ? {}
                 : { approval_arguments_max_bytes: options.approvalArgumentsMaxBytes }),
+              ...(statesCallCeiling() ? { call_ceiling: CALL_CEILING } : {}),
             },
           }),
       // Each of these is advertised only when the mock is started restricted: absent is the rev 5 behaviour.
@@ -7136,6 +8275,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         jkt?: string;
         exp?: number;
         issuer?: MockIssuer;
+        /** Rev 23: a person known only through the caller that holds the token. */
+        external?: { member?: string };
       } = {}
     ): Promise<string> => {
       const kind = extra.kind ?? 'user';
@@ -7150,6 +8291,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         ...(extra.jkt === undefined ? {} : { cnf: { jkt: extra.jkt } }),
         ...(extra.entitlements === undefined ? {} : { entitlements: extra.entitlements }),
         ...(extra.clientId === undefined ? {} : { client_id: extra.clientId }),
+        ...(extra.external === undefined ? {} : { external: extra.external }),
       });
     };
     return {
@@ -7194,6 +8336,13 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       owned_service: await mint(OWNED_SERVICE_SUB, { kind: 'service' }),
       retired_owned_service: await mint(RETIRED_OWNED_SERVICE_SUB, { kind: 'service' }),
       approver_owned_service: await mint(APPROVER_OWNED_SERVICE_SUB, { kind: 'service' }),
+      // Rev 23: its caller holds no scope for it, as nothing it may do needs one.
+      external_person: await mint(EXTERNAL_PERSON_SUB, { external: {}, scope: '' }),
+      external_approver: await mint(EXTERNAL_APPROVER_SUB, {
+        external: { member: APPROVER_SUB },
+        scope: '',
+      }),
+      approver_from_surface: await mint(APPROVER_SUB, { clientId: config.approverSurfaceClient }),
     };
   };
   if (options.control === true) {
@@ -7238,6 +8387,19 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (deny) return fail('consent_denied');
       const row = state.connections.get(pending.connectionId);
       if (row === undefined) return fail('upstream_error');
+      // Rev 23: whoever started it must still be let connect, with the roles of their latest token here; roles that
+      // cannot be read let nobody. The defect asks only when it starts.
+      const starter = {
+        org: pending.org,
+        sub: pending.startedBy,
+        kind: 'user' as const,
+        scopes: scopesSeen.get(`${pending.org}|${pending.startedBy}`) ?? [],
+      };
+      if (
+        mayConnect(starter, providerRefOf(String(row.serverKey), String(row.id))) !== 'yes' &&
+        !broken('availability_unchecked_on_return')
+      )
+        return fail('exchange_failed');
       const now = state.now().toISOString();
       if (pending.sub === undefined) {
         row.status = 'connected';
@@ -7263,7 +8425,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     // `{ reset: true }` clears everything below. `limits` sets the batch limits the mock advertises and
     // enforces; `fail` makes the next request to an operation answer a server error, once;
     // `eligibility_lookup_down` (boolean) says the deployment cannot determine who is eligible: `waiting_on`
-    // is then left out of the creator's read, which still succeeds. `consent` ({ authorization_url, deny? })
+    // is then left out of the creator's read, which still succeeds. `role_lookup_down` (boolean, rev 23) says it cannot
+    // read the roles a caller holds, which the `availability` policies then answer 503 for. `consent` ({ authorization_url, deny? })
     // completes an authorization as following it to the consent page does, and answers where it returns.
     // `revoke_service_principal` (rev 21; a sub) revokes a service principal until the next reset, and
     // `retire_service_principal` (rev 21; a sub) for the rest of the mock's life.
@@ -7278,6 +8441,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (body.reset === true) {
         armedFailure = undefined;
         eligibilityLookupDown = false;
+        roleLookupDown = false;
         state.outbox.length = 0;
         delete limits.decisions;
         delete limits.records;
@@ -7342,6 +8506,24 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       }
       if (typeof body.eligibility_lookup_down === 'boolean')
         eligibilityLookupDown = body.eligibility_lookup_down;
+      if (typeof body.role_lookup_down === 'boolean') roleLookupDown = body.role_lookup_down;
+      // Rev 23: `gateway_call` ({ tool_ref, arguments }) decides a call of the adapter's service principal as one that
+      // came through a gateway in front of the tool server, where arguments over the bound are dropped and not refused.
+      if (isObj(body.gateway_call)) {
+        c.set('principal', {
+          sub: 'svc_adapter',
+          org: ORG,
+          hasOrg: true,
+          kind: 'service',
+          scopes: [MODULE_API_SCOPE],
+          dpopBound: false,
+          entitlements: [],
+        });
+        const decided = await decide(c, { action: body.gateway_call }, false, 'gateway');
+        return decided instanceof Response
+          ? decided
+          : c.json({ ok: true, decision: decided } as never);
+      }
       if (isObj(body.fail)) {
         const { operation, status, retry_after: retryAfter, reason } = body.fail;
         if (typeof operation !== 'string' || (status !== 500 && status !== 503))
@@ -7396,6 +8578,60 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         return c.json({ ok: true, location: back.toString() });
       }
       return c.json({ ok: true });
+    });
+  }
+
+  // Rev 23: one pending approval of the creator user that is over the seeded refund cap: a refund of $1,920 after
+  // $3,200 of $5,000. It waits a year, so that no clock a run advances expires it.
+  if (spendingServed() && served.has('approvals')) {
+    const at = state.now();
+    const id = crypto.randomUUID();
+    state.obligations.set(id, {
+      id,
+      org: ORG,
+      creatorSub: 'user_creator',
+      creatorKind: 'user',
+      scopeKey: `principal:${ORG}:user_creator`,
+      scopeId: 'principal:user_creator',
+      runId: undefined,
+      runKind: undefined,
+      agentId: undefined,
+      toolRef: BUILT_IN_TOOL_REF,
+      kind: 'tool_invocation',
+      argDigest: await argDigest({ amount: 192_000, currency: 'USD' }),
+      arguments: undefined,
+      state: 'pending',
+      resolution: undefined,
+      continuation: { kind: 'mcp_held', delivery: 'held' },
+      executor: 'proxy',
+      resumeToken: undefined,
+      createdAt: at,
+      expiresAt: new Date(at.getTime() + 365 * 24 * 3600 * 1000),
+      resolvedAt: undefined,
+      consumedAt: undefined,
+      approver: undefined,
+      history: [],
+      sideEffect: 'external',
+      policy: undefined,
+      onDeny: undefined,
+      priorRejections: undefined,
+      identityKey: `seeded-over-limit|${id}`,
+      outcomeRecordId: undefined,
+      resumption: undefined,
+      proposal: undefined,
+      preview: undefined,
+      applying: false,
+      tags: [],
+      overLimits: [
+        {
+          policy: { id: REFUND_CAP_ID, name: 'Refund cap' },
+          limit: { amount: 5000, currency: 'USD' },
+          per: 'day',
+          total: 'together',
+          over_by: 120,
+          resets_at: periodOf(at, 'day', 'UTC').resets_at,
+        },
+      ],
     });
   }
 

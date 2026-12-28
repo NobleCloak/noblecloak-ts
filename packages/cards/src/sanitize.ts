@@ -24,6 +24,37 @@ export function escapeInvisible(text: string): string {
   return out;
 }
 
+const SLACK_ESCAPES: Readonly<Record<string, string>> = { '&': '&amp;', '<': '&lt;', '>': '&gt;' };
+
+/** `&`, `<` and `>` are Slack's control characters: every one of a server string is escaped, in every object. */
+export function slackChar(char: string): string {
+  return SLACK_ESCAPES[char] ?? char;
+}
+
+/** Characters that start markdown in a Teams text block, and the angle brackets of `<at>`; each gets a backslash. */
+const MARKDOWN = new Set([
+  '\\',
+  '`',
+  '*',
+  '_',
+  '~',
+  '[',
+  ']',
+  '(',
+  ')',
+  '<',
+  '>',
+  '#',
+  '|',
+  '&',
+  '!',
+]);
+
+/** One character as a Teams text block takes it. */
+export function markdownChar(char: string): string {
+  return MARKDOWN.has(char) ? `\\${char}` : char;
+}
+
 /**
  * Escapes one string for a platform and cuts it to `limit` characters, ending in "…" when it was cut. Invisible
  * and control characters, line breaks included, become escapes first, so the result has no line break at all;
@@ -76,7 +107,7 @@ function cutString(text: string, max: number): { readonly text: string; readonly
 /** The call, printed. `text` is raw (a renderer escapes it); `tooLarge` and `unreadable` each mean nothing usable was built. */
 export interface FormattedCall {
   readonly text: string;
-  /** True when a string was cut or a deep container was shown as a count. */
+  /** True when a string was cut, a deep container was shown as a count or a value could not be printed. */
   readonly shortened: boolean;
   /** True when the output grew past the build cap: no text is returned. */
   readonly tooLarge: boolean;
@@ -108,6 +139,10 @@ export function formatCall(value: Readonly<Record<string, unknown>>): FormattedC
     if (used > BUILD_CAP) throw new Overflow();
     return text;
   };
+  const unsupported = (): string => {
+    shortened = true;
+    return '"[unsupported value]"';
+  };
   const scalar = (item: unknown): string => {
     if (item === null) return 'null';
     switch (typeof item) {
@@ -117,13 +152,15 @@ export function formatCall(value: Readonly<Record<string, unknown>>): FormattedC
         return JSON.stringify(cut.text);
       }
       case 'number':
+        // JSON has no such number: `1e400` parses to one, and would print as `null`.
+        if (!Number.isFinite(item)) return unsupported();
         return JSON.stringify(item);
       case 'boolean':
         return item ? 'true' : 'false';
       case 'bigint':
         return item.toString();
       default:
-        return '"[unsupported value]"';
+        return unsupported();
     }
   };
   const key = (name: string): string => {

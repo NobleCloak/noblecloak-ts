@@ -10,6 +10,7 @@
  */
 
 import type { ToolFacts } from './connections-facts.js';
+import type { ToolSpend } from './tool-spend.js';
 
 /** Who owns a registration: the organisation, or one principal (by id; never a name). */
 export interface ConnectionOwner {
@@ -68,6 +69,12 @@ export interface ConnectionToolInfo {
   readonly facts?: ToolFacts;
   /** True when the tool carries a `facts` member this module cannot read; it is then never edited, since a write would replace it. */
   readonly factsUnreadable?: true;
+  /** Rev 23: how a call to the tool spends money. Absent: it declares none, or the member could not be read. */
+  readonly spend?: ToolSpend;
+  /** True when the tool carries a `spend` member this module cannot read; it is then never edited or removed. */
+  readonly spendUnreadable?: true;
+  /** Rev 23: the service knows the tool can move money, and it declares no `spend`. */
+  readonly spendMissing?: true;
 }
 
 /** The members of `GET /v1/capabilities` this module reads. Never the deployment: only what is advertised. */
@@ -87,6 +94,8 @@ export interface ConnectionsCapabilityFacts {
   readonly transports: readonly string[];
   /** `tools.facts` (rev 16): the service accepts fact bindings on a tool. Absent: it does not say so. */
   readonly toolFacts?: true;
+  /** `policies.spending_limits` (rev 23): the service takes `spend` on a tool. Absent: it does not say so. */
+  readonly toolSpend?: true;
 }
 
 /** The codes of a refusal the store gives without a request. */
@@ -113,7 +122,9 @@ export type ConnectionsPreconditionCode =
   /** There is no page to return to or no way to leave it (no browser and no `onNavigate`). */
   | 'cannot_navigate'
   /** The service does not advertise `tools.facts`, or the tool's facts could not be read, so they are not replaced. */
-  | 'facts_not_offered';
+  | 'facts_not_offered'
+  /** The service does not advertise `policies.spending_limits`, or the tool's `spend` could not be read. */
+  | 'spend_not_offered';
 
 /**
  * What went wrong, derived from the status and the problem code and never from prose. API problems are returned, never
@@ -369,6 +380,13 @@ export interface ConnectionsStore {
    * as a `ConnectionsError` with its `member`.
    */
   updateToolFacts(toolId: string, facts: ToolFacts | null): Promise<ToolFactsWriteResult>;
+  /**
+   * Declares how a call to a registered tool spends money (`PATCH /v1/tools/{id}` with `{ spend }` alone); `null`
+   * removes it. An administrator's write on every tool. Refused without a request unless the service advertises
+   * `policies.spending_limits`, the tool is in a list the store holds and its `spend` was read, and the caller is not
+   * known to be no administrator. A refused member comes back as a `ConnectionsError` with its `member`.
+   */
+  updateToolSpend(toolId: string, spend: ToolSpend | null): Promise<ToolFactsWriteResult>;
   /** Rotates the organisation credential of an `org_shared` bearer registration. */
   rotateOrgCredential(id: string, token: string): Promise<ConnectionWriteResult>;
   /** Links the caller's own credential, with consent. */
@@ -399,6 +417,7 @@ export interface ConnectionsController extends ConnectionsSnapshot {
   remove: ConnectionsStore['remove'];
   refresh: ConnectionsStore['refresh'];
   updateToolFacts: ConnectionsStore['updateToolFacts'];
+  updateToolSpend: ConnectionsStore['updateToolSpend'];
   rotateOrgCredential: ConnectionsStore['rotateOrgCredential'];
   link: ConnectionsStore['link'];
   unlink: ConnectionsStore['unlink'];
