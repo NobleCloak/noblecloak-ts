@@ -370,9 +370,9 @@ type Decision = components['schemas']['Decision'];
 
 ## Versioning
 
-This version implements **contract revision 21** (release `contract-v1-rev21` of `@noblecloak/spec`, which
-it pairs with). The revision is the contract's, not the OpenAPI document's `info.version`. The
-CHANGELOG names the revision each release was regenerated from. Members added in a revision are optional, so
+This version implements **contract revision 23**, the revision of `@noblecloak/spec` its types are generated
+from. The revision is the contract's, not the OpenAPI document's `info.version`. The CHANGELOG names the
+release that first shipped each revision. Members added in a revision are optional, so
 against a service of an older revision they are absent.
 
 ## License

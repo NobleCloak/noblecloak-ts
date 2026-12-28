@@ -292,7 +292,7 @@ describe('unsupported_policy_form covers a config member (noblecloak-ui#60)', ()
   });
 
   it('the problem title and the 422 response name a config member', () => {
-    expect(str(registry.unsupported_policy_form?.title as never)).toContain(
+    expect(str(registry.unsupported_policy_form?.title)).toContain(
       'kind, subject type, target form, mode or config member this deployment cannot enforce'
     );
     expect(flat(responses.UnprocessablePolicyForm?.description)).toContain(

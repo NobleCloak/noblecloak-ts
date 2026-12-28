@@ -69,7 +69,9 @@ visibility of the repository its `repository.url` names. It never publishes to n
 
 ## Local gate
 
-CI runs the same five tasks. Run them before you open a pull request:
+CI runs the same five tasks, with `test` in parts that run side by side (`test / <part>` in
+`ci.yml`) and one `gate / test` check that fails unless every part succeeded and the spec's coverage,
+summed over its parts, meets the thresholds. Run the tasks before you open a pull request:
 
 ```sh
 bun install --frozen-lockfile
@@ -134,8 +136,14 @@ moving with it.
   move `typescript` to 7.x and delete the `typescript` entry from `ignore:` in
   `.github/dependabot.yml`. Upstream tracking issue:
   [typescript-eslint#10940](https://github.com/typescript-eslint/typescript-eslint/issues/10940).
-- **`@types/node` 24.x** tracks the Node line in `.node-version` (24, the current LTS), so the
+- **`@types/node` 26.x** tracks the Node line in `.node-version` (26, the newest LTS), so the
   types describe the runtime CI uses. A newer major describes APIs the pinned Node does not have.
   **Lift when** `.node-version` moves to a new LTS line (the weekly toolchain-currency workflow
-  fails when one exists): bump both in the same pull request and delete the `@types/node` entry
-  from `ignore:` in `.github/dependabot.yml`.
+  fails when one exists): bump both in the same pull request and update this entry. The
+  `@types/node` entry in `ignore:` in `.github/dependabot.yml` stays.
+- **`@hono/node-server` 2.1.x** in `packages/spec`. 2.2.0 needs Node 22.12 or later, and the mock
+  server installs and runs on Node 20 today. It has no `ignore:` entry, so Dependabot will offer
+  2.2.0: do not merge that as a patch release. **Lift when** the mock drops Node 20, with a
+  changeset that says so.
+- **`typescript-eslint` 8.77.0**. 8.78.0 adds rules to the presets this repository enables, and the
+  tree does not pass them yet. **Lift when** its findings are fixed, in a change of their own.

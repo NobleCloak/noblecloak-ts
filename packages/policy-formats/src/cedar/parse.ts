@@ -17,7 +17,7 @@ export async function loadCedar(option: ImportOptions['cedar']): Promise<CedarPa
   } catch (error) {
     throw new PolicyFormatError(
       'cedar_unavailable',
-      '@cedar-policy/cedar-wasm 4.14.0 (an optional peer dependency) could not be loaded: install it, or pass opts.cedar; the cause says why it failed',
+      '@cedar-policy/cedar-wasm 4.15.0 (an optional peer dependency) could not be loaded: install it, or pass opts.cedar; the cause says why it failed',
       [],
       { cause: error }
     );

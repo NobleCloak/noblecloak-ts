@@ -559,13 +559,14 @@ describe('the Limits section', { timeout: 30_000 }, () => {
     await o.user.click(
       within(await screen.findByRole('dialog')).getByRole('button', { name: 'Discard' })
     );
+    // On a slow machine the sentence can be on screen a moment before the row leaves.
     await waitFor(() => {
       expect(o.section.textContent).toContain('deleted');
+      expect(
+        [...o.section.querySelectorAll('li strong')].map((name) => name.textContent)
+      ).not.toContain('Only a plan');
+      expect(seen?.limitDrafts).toEqual([]);
     });
-    expect(
-      [...o.section.querySelectorAll('li strong')].map((name) => name.textContent)
-    ).not.toContain('Only a plan');
-    expect(seen?.limitDrafts).toEqual([]);
   });
 
   it('reads further callers of an each limit page by page', async () => {

@@ -158,7 +158,7 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
 
   const loadOthers = useCallback((): Promise<void> => {
     const current = creator.current;
-    if (current !== null && current.key === key) {
+    if (current?.key === key) {
       expiredLatch.current = false;
       return current.store.refresh();
     }

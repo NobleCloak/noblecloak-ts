@@ -1,5 +1,5 @@
 # Module and theme previews (Storybook): built and uploaded as an artifact on every pull request and main push. The deploy job
-# runs only when PUBLIC_RELEASE_ENABLED is 'true'.
+# runs only on a push when PUBLIC_RELEASE_ENABLED is 'true', and deploys nothing until a hosting target exists.
 name: preview
 
 on:
@@ -26,7 +26,7 @@ jobs:
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version-file: package.json
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version-file: .node-version
       - run: bun install --frozen-lockfile
@@ -49,8 +49,15 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Deploy
-        # No hosting target is provisioned yet. This step fails rather
-        # than silently skipping if the repository is flipped before a target exists.
+        # No preview hosting exists, so an unset target is the normal state: the job passes and says
+        # nothing was deployed. A target with no deploy step for it fails the job. A real deploy step
+        # replaces the last two lines and must fail when its upload fails.
+        env:
+          PREVIEW_HOSTING_TARGET: ${{ vars.PREVIEW_HOSTING_TARGET }}
         run: |
-          echo '::error::No preview hosting target is provisioned. Provision one before the repository is flipped.'
+          if [ -z "$PREVIEW_HOSTING_TARGET" ]; then
+            echo '::notice::Preview not deployed: the repository variable PREVIEW_HOSTING_TARGET is not set. The built previews are attached to this run as artifacts.'
+            exit 0
+          fi
+          echo '::error::PREVIEW_HOSTING_TARGET is set, but this workflow has no deploy step for it. Add one, or unset the variable.'
           exit 1

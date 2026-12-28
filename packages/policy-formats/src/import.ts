@@ -1,6 +1,6 @@
 /**
  * `@noblecloak/policy-formats/import`: Cedar and AGT files → NobleCloak policies, with a report of what was
- * not imported. Parsing uses `@cedar-policy/cedar-wasm` 4.14.0, an optional peer dependency loaded with a
+ * not imported. Parsing uses `@cedar-policy/cedar-wasm` 4.15.0, an optional peer dependency loaded with a
  * dynamic `import()` on the first call (or passed as `opts.cedar`).
  */
 export { importAgt } from './agt/import.js';

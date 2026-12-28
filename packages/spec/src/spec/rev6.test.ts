@@ -66,7 +66,7 @@ describe('who is named on an approval', () => {
     expect(obj((waiting.properties as JsonObject).principals).maxItems).toBe(5);
     const agent = obj(props('Approval').agent) as { properties: Record<string, JsonObject> };
     expect(agent.properties.name).toMatchObject({ type: 'string' });
-    expect(obj(agent as unknown as JsonObject).required).toEqual(['id']);
+    expect(obj(agent).required).toEqual(['id']);
   });
 
   it('says who sees the requester, the names and waiting_on, and what arguments_state discloses', () => {

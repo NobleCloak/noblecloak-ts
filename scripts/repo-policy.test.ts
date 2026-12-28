@@ -207,9 +207,9 @@ describe('license and holder', () => {
       expect(read(`${dir}/NOTICE`), 'NOTICE').toBe(noticeFor(String(manifest.name)));
       expect(manifest.files).toEqual(expect.arrayContaining(['LICENSE', 'NOTICE']));
       // Every third-party runtime dependency is named, and nothing a package does not install is.
-      const dependencies = Object.keys(
-        (manifest.dependencies ?? {}) as Record<string, string>
-      ).filter((name) => !name.startsWith('@noblecloak/'));
+      const dependencies = Object.keys(manifest.dependencies ?? {}).filter(
+        (name) => !name.startsWith('@noblecloak/')
+      );
       for (const name of dependencies) expect(read(`${dir}/NOTICE`), name).toContain(name);
     }
   );
@@ -222,12 +222,7 @@ describe('license and holder', () => {
       );
       const runtime = new Set(
         packages.flatMap((p) =>
-          Object.keys(
-            (readJson(`${p.dir.slice(ROOT.length + 1)}/package.json`).dependencies ?? {}) as Record<
-              string,
-              string
-            >
-          )
+          Object.keys(readJson(`${p.dir.slice(ROOT.length + 1)}/package.json`).dependencies ?? {})
         )
       );
       // An entry names a package and its version (`name 1.2.3`); a URL that contains the name is no entry.
@@ -916,22 +911,117 @@ describe('workflows', () => {
     );
   });
 
+  // No preview hosting exists, so an unset target is the normal state and must not fail a push to
+  // main. A target set without a deploy step for it must fail: nothing was deployed there.
+  it('preview deploy passes with a notice without a hosting target and fails with one', () => {
+    const step = loadWorkflow('preview.yml').jobs.deploy?.steps?.find((s) => s.name === 'Deploy');
+    expect(step?.env?.PREVIEW_HOSTING_TARGET).toBe('${{ vars.PREVIEW_HOSTING_TARGET }}');
+    const run = (target: string) =>
+      spawnSync('bash', ['-eo', 'pipefail', '-c', step?.run ?? 'exit 2'], {
+        env: { PATH: process.env.PATH, PREVIEW_HOSTING_TARGET: target },
+        encoding: 'utf8',
+      });
+    const unset = run('');
+    expect(unset.status).toBe(0);
+    expect(unset.stdout).toContain('::notice::');
+    expect(unset.stdout).not.toContain('::error::');
+    const set = run('somewhere');
+    expect(set.status).toBe(1);
+    expect(set.stdout).toContain('::error::');
+  });
+
   it('ci runs the five gate tasks, the guard and actionlint', () => {
     const jobs = loadWorkflow('ci.yml').jobs as Record<
       string,
       Job & { strategy?: { matrix?: { task?: string[] } } }
     >;
+    // The fifth task, test, runs in parts (below).
     expect(jobs.gate?.strategy?.matrix?.task).toEqual([
       'format:check',
       'lint',
       'typecheck',
-      'test',
       'build',
     ]);
     expect(jobs.guard?.steps?.some((s) => s.run === 'bun run guard')).toBe(true);
     expect(
       jobs.actionlint?.steps?.some((s) => s.uses?.startsWith('docker://rhysd/actionlint'))
     ).toBe(true);
+  });
+
+  interface TestPart {
+    part: string;
+    filter: string;
+    vitest?: string;
+  }
+  const testMatrix = (): { part: string[]; include: TestPart[] } =>
+    loadWorkflow('ci.yml').jobs.test?.strategy?.matrix as { part: string[]; include: TestPart[] };
+  const SPEC = '@noblecloak/spec';
+
+  // Branch protection requires the check `gate / test`. It has to fail, not be skipped (a skipped
+  // required check counts as passed), when any part did not succeed.
+  it('gate / test waits for every test part and fails unless all succeeded', () => {
+    const job = loadWorkflow('ci.yml').jobs['gate-test'];
+    expect(job?.name).toBe('gate / test');
+    expect(job?.needs).toBe('test');
+    expect(job?.if).toBe('always()');
+    const first = job?.steps?.[0];
+    expect(first?.env?.RESULT).toBe('${{ needs.test.result }}');
+    for (const [result, status] of [
+      ['success', 0],
+      ['failure', 1],
+      ['cancelled', 1],
+      ['skipped', 1],
+      ['', 1],
+    ] as const) {
+      const run = spawnSync('bash', ['-eo', 'pipefail', '-c', first?.run ?? 'exit 2'], {
+        env: { PATH: process.env.PATH, RESULT: result },
+      });
+      expect(run.status, result).toBe(status);
+    }
+    expect(job?.steps?.some((s) => 'continue-on-error' in s)).toBe(false);
+  });
+
+  it('the test parts together run every workspace test task', () => {
+    const { part, include } = testMatrix();
+    expect(include.map((p) => p.part)).toEqual(part);
+    // Every package a part names is excluded from the one part that runs the rest, and only those.
+    const rest = include.filter((p) => p.filter.includes("'!"));
+    expect(rest).toHaveLength(1);
+    const excluded = [...(rest[0]?.filter.matchAll(/--filter='!([^']+)'/g) ?? [])].map((m) => m[1]);
+    const named = include
+      .filter((p) => !p.filter.includes("'!"))
+      .map((p) => /^--filter=(\S+)$/.exec(p.filter)?.[1]);
+    expect([...excluded].sort()).toEqual([...new Set(named)].sort());
+    const workspace = listWorkspacePackages(ROOT).map((p) => p.name);
+    for (const name of excluded) expect(workspace).toContain(name);
+    // Only the spec is divided by file; every other part runs a package whole.
+    for (const p of include) {
+      if (p.filter !== `--filter=${SPEC}`) expect(p.vitest, p.part).toBeUndefined();
+    }
+  });
+
+  it('the spec parts together run every spec test file, and coverage is checked on their sum', () => {
+    const spec = testMatrix().include.filter((p) => p.filter === `--filter=${SPEC}`);
+    for (const p of spec) expect(p.part).toMatch(/^spec-/);
+    const remainder = spec.filter((p) => p.vitest?.startsWith('--exclude='));
+    expect(remainder).toHaveLength(1);
+    const excluded = (remainder[0]?.vitest ?? '')
+      .split(' ')
+      .map((a) => a.replace('--exclude=', ''));
+    const single = spec.filter((p) => p !== remainder[0]).map((p) => p.vitest ?? '');
+    expect([...excluded].sort()).toEqual([...single].sort());
+    for (const file of single) expect(read(`packages/spec/${file}`)).not.toBe('');
+
+    const jobs = loadWorkflow('ci.yml').jobs;
+    const shard = jobs.test?.steps?.find((s) => s.run?.includes('--reporter=blob'))?.run ?? '';
+    for (const metric of ['lines', 'functions', 'branches', 'statements']) {
+      expect(shard).toContain(`--coverage.thresholds.${metric}=0`);
+    }
+    // The merge applies the thresholds of packages/spec/vitest.config.ts: it overrides none.
+    const merge =
+      jobs['gate-test']?.steps?.find((s) => s.run?.includes('--merge-reports'))?.run ?? '';
+    expect(merge).toContain('packages/spec');
+    expect(merge).not.toContain('thresholds');
   });
 
   it('every package and example README passes the README check', () => {

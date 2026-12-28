@@ -19,7 +19,7 @@ const flat = (text: unknown): string => str(text as never).replace(/\s+/g, ' ');
 const op = (path: string, method: string): JsonObject =>
   obj((paths[path] as JsonObject)[method], `${method} ${path}`);
 const parameterRefs = (operation: JsonObject): string[] =>
-  ((operation.parameters ?? []) as JsonObject[]).map((p) => str((p.$ref ?? p.name) as never));
+  ((operation.parameters ?? []) as JsonObject[]).map((p) => str(p.$ref ?? p.name));
 
 describe('approval visibility', () => {
   it('gives Approval an optional continuation that is the Continuation schema, and states who sees it', () => {
