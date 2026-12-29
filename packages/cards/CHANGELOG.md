@@ -1,5 +1,12 @@
 # @noblecloak/cards
 
+## 0.5.1
+
+### Patch Changes
+
+- Updated dependencies [78843ac]
+  - @noblecloak/client@0.20.1
+
 ## 0.5.0
 
 ### Minor Changes
