@@ -84,17 +84,6 @@ export interface MockRun {
   readonly only?: readonly string[];
 }
 
-/**
- * Serialises mock start-up. `startMock` asks the OS for a free port, releases it and starts the server on it later,
- * so two starts at once could be handed the same port. Each start waits for the one before it to be listening.
- */
-let startQueue: Promise<unknown> = Promise.resolve();
-function serialisedStart<T>(start: () => Promise<T>): Promise<T> {
-  const next = startQueue.then(start, start);
-  startQueue = next.catch(() => undefined);
-  return next;
-}
-
 /** The fixtures the mock exposes. */
 export const MOCK_FIXTURES = {
   proxied_tool: 'mcp:tracker:create_issue',
@@ -269,19 +258,17 @@ export async function seedRevokedOwnedApproval(mock: RunningMock): Promise<strin
 /** Starts a mock with `run.breaks` flipped, runs the suite against it and stops it. */
 export async function runAgainstMock(run: MockRun): Promise<Report> {
   const spec = run.spec ?? loadSpec(PUBLIC_SOURCE());
-  const mock = await serialisedStart(() =>
-    startMock({
-      deployment: run.deployment,
-      spec,
-      ...(run.mock?.extendHandle === undefined ? {} : { extendHandle: run.mock.extendHandle }),
-      breaks: new Set(run.breaks ?? []),
-      ...(run.advertise === undefined ? {} : { advertise: run.advertise }),
-      ...(run.limits === undefined ? {} : { limits: run.limits }),
-      ...(run.restrictions ?? {}),
-      ...(run.reorderContinuation === true ? { reorderContinuation: true } : {}),
-      control: true,
-    })
-  );
+  const mock = await startMock({
+    deployment: run.deployment,
+    spec,
+    ...(run.mock?.extendHandle === undefined ? {} : { extendHandle: run.mock.extendHandle }),
+    breaks: new Set(run.breaks ?? []),
+    ...(run.advertise === undefined ? {} : { advertise: run.advertise }),
+    ...(run.limits === undefined ? {} : { limits: run.limits }),
+    ...(run.restrictions ?? {}),
+    ...(run.reorderContinuation === true ? { reorderContinuation: true } : {}),
+    control: true,
+  });
   try {
     const tokens = await mock.tokens();
     const ownedFixtures = await seedOwnedFixtures(mock);
