@@ -1,5 +1,13 @@
 # @noblecloak/react
 
+## 0.15.1
+
+### Patch Changes
+
+- 78843ac: A small internal tidy-up after a linter update. No change in behaviour.
+- Updated dependencies [78843ac]
+  - @noblecloak/client@0.20.1
+
 ## 0.15.0
 
 ### Minor Changes

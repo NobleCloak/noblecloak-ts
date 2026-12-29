@@ -1,5 +1,11 @@
 # @noblecloak/client
 
+## 0.20.1
+
+### Patch Changes
+
+- 78843ac: The README now states the contract revision this package implements, 23. No code change.
+
 ## 0.20.0
 
 ### Minor Changes

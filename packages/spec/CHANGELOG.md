@@ -1,5 +1,14 @@
 # @noblecloak/spec
 
+## 0.17.1
+
+### Patch Changes
+
+- dffc840: `startMock` no longer loses its port to another process while it starts: it listens first and keeps the port it is given. When the port asked for is taken, it now rejects with the listen error instead of never settling.
+- 78843ac: The mock server now uses hono 4.13.28 and `@hono/node-server` 2.1.13, which carry upstream security fixes. The README now states the current contract revision. The mock behaves as before.
+- Updated dependencies [78843ac]
+  - @noblecloak/client@0.20.1
+
 ## 0.17.0
 
 ### Minor Changes

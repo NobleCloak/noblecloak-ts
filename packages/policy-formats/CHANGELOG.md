@@ -1,5 +1,13 @@
 # @noblecloak/policy-formats
 
+## 0.6.1
+
+### Patch Changes
+
+- 78843ac: The README and the error for a missing `@cedar-policy/cedar-wasm` now name the version this package asks for, 4.15.0. They named 4.14.0, which does not satisfy it.
+- Updated dependencies [78843ac]
+  - @noblecloak/client@0.20.1
+
 ## 0.6.0
 
 ### Minor Changes
