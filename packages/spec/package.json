@@ -47,10 +47,10 @@
     "generate:fixtures": "bun src/cli/generate-fixtures.ts"
   },
   "dependencies": {
-    "@hono/node-server": "2.1.13",
+    "@hono/node-server": "2.2.0",
     "@noblecloak/client": "workspace:*",
     "@rocksolidknowledge/authzen-client": "1.0.0",
-    "ajv": "8.20.0",
+    "ajv": "8.21.0",
     "ajv-formats": "3.0.1",
     "hono": "4.13.28",
     "yaml": "2.9.1"
