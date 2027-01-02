@@ -71,7 +71,7 @@
     "react": "^19.0.0"
   },
   "devDependencies": {
-    "@cedar-policy/cedar-wasm": "4.15.0",
+    "@cedar-policy/cedar-wasm": "4.16.0",
     "@noblecloak/policy-formats": "workspace:*",
     "@noblecloak/spec": "workspace:*",
     "@playwright/test": "1.66.1",
