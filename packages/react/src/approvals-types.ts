@@ -180,6 +180,20 @@ export type ResolveResult =
   | { readonly ok: true; readonly approval: ApprovalSummary }
   | { readonly ok: false; readonly error: ApprovalsError };
 
+/**
+ * How the call of a used approval went, as far as this reader can tell. `made`: the approval was used and no
+ * result is known to this reader (no record yet, one it may not see, or one that could not be read). The record's
+ * summary and error are never taken.
+ */
+export type ApprovalOutcome =
+  | { readonly status: 'made' }
+  | {
+      readonly status: 'recorded';
+      readonly result: 'succeeded' | 'failed' | 'unknown';
+      /** The record's `ts`, as the service sent it. */
+      readonly recordedAt: string;
+    };
+
 export interface UseApprovalsOptions {
   readonly baseUrl: string;
   /** Called per request; `forceRefresh` asks for a new token after a 401. */
@@ -291,6 +305,27 @@ export interface ApprovalsController extends ApprovalsSnapshot {
   releaseCard?(id: string): void;
   /** Reads a card again now, when its read failed (`unavailable`, `error`, `forbidden`, `unauthorized`). */
   retryCard?(id: string): void;
+  /**
+   * Takes back a request the caller created, while it is pending, or approved and not used. A second call while one
+   * is on its way gets the same answer and sends nothing. A refusal the service gives (409: answered, used or
+   * expired) reads the card again. Without it a card has no Withdraw button.
+   */
+  withdraw?(id: string): Promise<ResolveResult>;
+  /**
+   * Reads the outcome record a used approval names. It never rejects: anything but a readable result is `made`.
+   * The store reads again, twice at most, after a failure that may pass. Without it a History card says no more
+   * than that the call was made.
+   */
+  readOutcome?(
+    approval: Pick<ApprovalSummary, 'id' | 'outcome_record_id'>
+  ): Promise<ApprovalOutcome>;
+  /**
+   * After a yes: reads the approval until it was used and its record is read, for at most 30 seconds or until
+   * `signal` aborts. `made` when it was used and no result is known by then; `undefined` when it was not used in
+   * that time or never will be, when `signal` or the end of the store stopped the wait, and when the approval
+   * cannot be read. Without it the message about a decision stands alone.
+   */
+  followOutcome?(id: string, signal?: AbortSignal): Promise<ApprovalOutcome | undefined>;
 }
 
 /**
@@ -321,6 +356,11 @@ export interface ApprovalsStore {
   loadRecent(): Promise<void>;
   loadMoreRecent(): Promise<void>;
   approveMany(ids: readonly string[], shown: ReadonlyMap<string, string>): Promise<ManyResult>;
+  withdraw(id: string): Promise<ResolveResult>;
+  readOutcome(
+    approval: Pick<ApprovalSummary, 'id' | 'outcome_record_id'>
+  ): Promise<ApprovalOutcome>;
+  followOutcome(id: string, signal?: AbortSignal): Promise<ApprovalOutcome | undefined>;
   resolve(
     id: string,
     options: ResolveOptions & {

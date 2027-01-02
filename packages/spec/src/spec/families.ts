@@ -80,6 +80,8 @@ export const FEATURES = [
   'policies.spending_limits',
   // Rev 23: the tools a deployment provides itself, listed with `include=built_in`.
   'tools.built_in',
+  // Rev 24: an approval names the call it undoes (`undo_of`).
+  'approvals.undo_of',
 ] as const;
 
 export type Feature = (typeof FEATURES)[number];

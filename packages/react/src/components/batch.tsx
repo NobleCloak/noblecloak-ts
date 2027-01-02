@@ -16,8 +16,11 @@ export interface BatchBarProps {
   readonly digests: ReadonlyMap<string, string>;
   /** The chosen requests that would pass a spending limit: the confirmation says which, as their own pages do. */
   readonly overLimit: readonly ApprovalSummary[];
-  /** Called once the call has ended, with what to say in the live region; the chosen ids are then dropped. */
-  readonly onDone: (message: string) => void;
+  /**
+   * Called once the call has ended, with what to say in the live region and the ids that were approved; the chosen
+   * ids are then dropped.
+   */
+  readonly onDone: (message: string, approved: readonly string[]) => void;
   readonly onSignIn: () => void;
 }
 
@@ -75,7 +78,8 @@ export function BatchBar({
       setSending(false);
       setConfirming(false);
       if (!result.ok) setFailure(result.error);
-      onDone(batchMessage(result, t));
+      const approved = result.ok ? result.results.filter((r) => r.ok).map((r) => r.id) : [];
+      onDone(batchMessage(result, t), approved);
     });
   };
 

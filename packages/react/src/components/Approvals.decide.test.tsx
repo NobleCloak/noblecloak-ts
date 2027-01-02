@@ -182,7 +182,7 @@ describe('T21: the confirm step', () => {
       const dialog = screen.getByRole('dialog', { name: 'Approve this request?' });
       // It says what is being approved (the request, in words) and why it asks (the level).
       expect(dialog.textContent).toContain('You are about to approve this request: “');
-      expect(dialog.textContent).toContain(someoneWants('issue refund', 'ext:billing'));
+      expect(dialog.textContent).toContain(someoneWants('issue refund', 'billing'));
       // ...and the reference it was cut from, whole.
       expect(dialog.textContent).toContain(`Exact reference: ${iso('ext:billing:issue_refund')}.`);
       expect(dialog.textContent).toContain(
@@ -190,7 +190,7 @@ describe('T21: the confirm step', () => {
       );
       // The three sentences are joined by one space each, with nothing run together.
       expect(dialog.querySelector('p')?.textContent).toBe(
-        `You are about to approve this request: “${iso(someoneWants('issue refund', 'ext:billing'))}”. ` +
+        `You are about to approve this request: “${iso(someoneWants('issue refund', 'billing'))}”. ` +
           `Exact reference: ${iso('ext:billing:issue_refund')}. ` +
           `This request has the ${level} level. Confirm that you want to approve it.`
       );
@@ -255,7 +255,7 @@ describe('T21: the confirm step', () => {
     const [i, j] = [String.fromCodePoint(0x2068), String.fromCodePoint(0x2069)];
     const text = screen.getByRole('dialog').textContent;
     expect(text).toContain(
-      `“${i}${i}Ann${j} wants to ${i}issue refund${j} using ${i}ext:billing${j}${j}”.`
+      `“${i}${i}Ann${j} wants to ${i}issue refund${j} using ${i}billing${j}${j}”.`
     );
     expect(text).not.toContain('Trusted Finance Agent');
   });

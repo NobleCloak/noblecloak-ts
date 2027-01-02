@@ -70,7 +70,7 @@ describe('T40: every state of a card renders its text', () => {
   it('refreshing: still shows the request and its call, and turns the actions off', () => {
     renderController(controllerFor('refreshing', true));
     expect(screen.getByRole('heading', { level: 3 }).textContent).toBe(
-      someoneWants('issue refund', 'ext:billing')
+      someoneWants('issue refund', 'billing')
     );
     expect(document.body.textContent).toContain(MARKER);
     expect(decisionButtons().map((button) => button.disabled)).toEqual([true, true]);

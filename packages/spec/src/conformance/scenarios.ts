@@ -206,6 +206,21 @@ export function assertGate(step: unknown, where: string): void {
     );
 }
 
+/** A step's `within_seconds`: a positive number, on a `GET` alone, since a write sent again is another write. */
+export function assertWithin(step: unknown, where: string): void {
+  if (typeof step !== 'object' || step === null) return;
+  const { request, expect } = step as {
+    request?: { method?: unknown };
+    expect?: { within_seconds?: unknown };
+  };
+  const seconds = expect?.within_seconds;
+  if (seconds === undefined) return;
+  if (typeof seconds !== 'number' || !(seconds > 0) || request?.method !== 'GET')
+    throw new Error(
+      `${where}: within_seconds ${JSON.stringify(seconds)}; it must be a positive number, on a GET step`
+    );
+}
+
 /** Throws when `advertises`, `tool_registration`, `self_approval_from_approver_surface` or `unserved_delivery` names something the capabilities do not have. */
 export function assertRestrictions(scenario: Scenario, file: string): void {
   const advertises: unknown = scenario.advertises;
@@ -272,8 +287,10 @@ export function assertRestrictions(scenario: Scenario, file: string): void {
     throw new Error(
       `${file}: ${scenario.id} serves_policy_subject_type ${JSON.stringify(subjectTypes)}; it must be one or more of ${POLICY_SUBJECT_TYPES.join(', ')}`
     );
-  for (const [i, step] of scenario.steps.entries())
+  for (const [i, step] of scenario.steps.entries()) {
     assertGate(step, `${file}: ${scenario.id} step ${String(i + 1)}`);
+    assertWithin(step, `${file}: ${scenario.id} step ${String(i + 1)}`);
+  }
   const cleanup: unknown = scenario.cleanup;
   if (
     cleanup !== undefined &&
@@ -290,6 +307,8 @@ export function assertRestrictions(scenario: Scenario, file: string): void {
     throw new Error(
       `${file}: ${scenario.id} cleanup must be a list of request steps with no gate and no save`
     );
+  for (const [i, step] of (scenario.cleanup ?? []).entries())
+    assertWithin(step, `${file}: ${scenario.id} cleanup ${String(i + 1)}`);
   // A gated run stops at the gate, so a variable saved at or after the first gate step may never be saved, and a
   // cleanup step that names it could not run.
   const firstGate = scenario.steps.findIndex((step) => 'gate' in step);

@@ -28,6 +28,7 @@ import { SLACK_LIMITS, TEAMS_LIMITS } from './limits.js';
 import type { Approval } from './model.js';
 import { toApprovalCard } from './model.js';
 import { utf16Length, utf8Length } from './sanitize.js';
+import { CARD_TEXT } from './text.js';
 
 const person = (id: string, name: string) => ({ id, kind: 'user' as const, display_name: name });
 
@@ -139,6 +140,17 @@ describe('the size fallback is signalled to the caller', () => {
   it('lists nothing for a card under the cap', () => {
     expect(renderBlockKit(card(full()), sent).degraded).toEqual([]);
     expect(renderAdaptiveCard(card(full()), sent).degraded).toEqual([]);
+  });
+});
+
+describe('the minimal card of an undo (rev 24)', () => {
+  it('keeps the line that says so and its link, on both surfaces', () => {
+    const made = card(heavy({ undo_of: { approval_id: 'apr_original' } }));
+    for (const rendered of [renderBlockKit(made, sent), renderAdaptiveCard(made, sent)]) {
+      expect(rendered.degraded).toContain('minimal');
+      expect(JSON.stringify(rendered)).toContain(CARD_TEXT.undoesCall);
+      expect(JSON.stringify(rendered)).toContain('/approvals/apr_original');
+    }
   });
 });
 

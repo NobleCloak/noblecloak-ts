@@ -16,6 +16,11 @@ interface ApprovalRequestCommonProps {
   /** Called by "Sign in again" when the session has expired. Without it, that control reads the request again. */
   readonly onSignIn?: () => void;
   /**
+   * Called with the id of another approval the person asks to open: the original of an undo (contract rev 24).
+   * Without it the original is named by its id.
+   */
+  readonly onOpenApproval?: (id: string) => void;
+  /**
    * Replaces any of the primitives the component renders, by role (`Button`, `Alert`, `Card`), over any
    * `NcProvider` around it. Shaped like `labels`: give only the roles to replace.
    */
@@ -59,7 +64,7 @@ export function ApprovalRequest({ components, ...props }: ApprovalRequestProps) 
 
 /** `<ApprovalRequest id baseUrl getToken />`: the hook is called here so the choice above never changes the hooks a component runs. */
 function OwnedRequest(props: Omit<ApprovalRequestWithIdProps, 'components'>) {
-  const { id, className, labels, onSignIn, ...options } = props;
+  const { id, className, labels, onSignIn, onOpenApproval, ...options } = props;
   const request = useApprovalRequest(id, options);
   return (
     <RequestView
@@ -67,6 +72,7 @@ function OwnedRequest(props: Omit<ApprovalRequestWithIdProps, 'components'>) {
       {...(className === undefined ? {} : { className })}
       {...(labels === undefined ? {} : { labels })}
       {...(onSignIn === undefined ? {} : { onSignIn })}
+      {...(onOpenApproval === undefined ? {} : { onOpenApproval })}
     />
   );
 }
@@ -76,6 +82,7 @@ function RequestView({
   className,
   labels,
   onSignIn,
+  onOpenApproval,
 }: Omit<ApprovalRequestWithRequestProps, 'components'>) {
   const t = createTranslate(labels);
   const headingId = useId();
@@ -106,6 +113,7 @@ function RequestView({
             setMessage(t(copied ? 'callCopied' : 'callCopyFailed'));
           }}
           onResolved={() => undefined}
+          onOpenApproval={onOpenApproval}
         />
         <div role="status" className="nc-live">
           <p>{message}</p>

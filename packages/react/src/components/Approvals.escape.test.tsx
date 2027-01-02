@@ -82,7 +82,7 @@ describe('c1-2 every server-controlled string is escaped and isolated', () => {
     expect(container.textContent).not.toContain(`by${ESC}someone`);
     // The heading says the request in words; the tool name in it is escaped like any other.
     expect(screen.getByRole('heading', { level: 3 }).querySelector('bdi')?.textContent).toBe(
-      `Someone wants to use ${FSI}“${ESC}tpircs”${PDI} (${FSI}ext:evil${PDI})`
+      `Someone wants to use ${FSI}“${ESC}tpircs”${PDI} (${FSI}evil${PDI})`
     );
   });
 

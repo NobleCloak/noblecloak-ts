@@ -171,8 +171,8 @@ describe("waiting_on is the single read's alone", () => {
     const other = await openAction(h);
     const rec = recorder();
     const w = creator(mine.id, { fetch: rec.fetch });
-    await untilStatus(w.store, (x) => x.status === 'ready');
-    await untilStatus(w.store, () => rec.calls.some((c) => c.path === '/v1/approvals/stream'));
+    // Open, not only requested: an event sent before the stream opens is missed, and the store reads again for it.
+    await untilStatus(w.store, (x) => x.status === 'ready' && x.connection === 'live');
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(rec.count('GET', `/v1/approvals/${mine.id}`)).toBe(1);
 
@@ -212,8 +212,8 @@ describe("waiting_on is the single read's alone", () => {
     const a = await openAction(h);
     const rec = recorder();
     const w = creator(a.id, { fetch: rec.fetch });
-    await untilStatus(w.store, (x) => x.status === 'ready');
-    await untilStatus(w.store, () => rec.calls.some((c) => c.path === '/v1/approvals/stream'));
+    // Open, not only requested: an event sent before the stream opens is missed, and the store reads again for it.
+    await untilStatus(w.store, (x) => x.status === 'ready' && x.connection === 'live');
     await decide(h, a, 'deny');
     await untilStatus(w.store, (x) => x.status === 'ready' && x.state === 'rejected');
     expect(rec.count('GET', `/v1/approvals/${a.id}`)).toBe(1);

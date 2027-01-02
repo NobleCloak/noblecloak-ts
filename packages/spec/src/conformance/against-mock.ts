@@ -1,6 +1,7 @@
 /** Runs the suite against an in-process mock: the `conformance:mock` verification. */
 import {
   MOCK_MODULE_ORIGIN,
+  MOCK_REVERSIBLE_TOOL_REF,
   RESERVED_TOOL_PREFIX,
   RETIRED_OWNED_SERVICE_SUB,
   SYSTEM_TOOL_REFS,
@@ -44,7 +45,7 @@ export interface MockRun {
    * `--deliveries`, `--restrict-tool-registration`, `--max-body-bytes`, `--resolutions`; `restrictPolicyTargets`, rev 18's
    * `proposals`, rev 19's `quorum`, rev 20's `conflictApprovalId`, rev 21's `tags`, `owned` and `names`, rev 22's
    * `argumentViews`, `openerView` and `factsWildcard` and rev 23's `argumentsKept`, `selfTightening`, `availability`,
-   * `callLimits`, `spendingLimits`, `builtInTools`, `rev23Members` and `edgeUserLinks` have no flag). Every
+   * `callLimits`, `spendingLimits`, `builtInTools`, `rev23Members`, `edgeUserLinks` and rev 24's `undoOf` have no flag). Every
    * run is given the administrator's token, as a real run is by `--admin-token`.
    */
   readonly restrictions?: Pick<
@@ -66,6 +67,7 @@ export interface MockRun {
     | 'names'
     | 'argumentViews'
     | 'openerView'
+    | 'undoOf'
     | 'factsWildcard'
     | 'argumentsKept'
     | 'selfTightening'
@@ -255,6 +257,42 @@ export async function seedRevokedOwnedApproval(mock: RunningMock): Promise<strin
   return id;
 }
 
+/**
+ * Rev 24: what an operator does before passing `--reversible-approval-id`, done against the mock: the `creator_user`
+ * user's approval of the tool whose reversal the mock knows (`MockOptions.reversals`) is approved and used. Returns its
+ * id, or undefined where the mock serves no approvals.
+ */
+export async function seedReversibleApproval(mock: RunningMock): Promise<string | undefined> {
+  const tokens = await mock.tokens();
+  const id = await openSeededApproval(mock, tokens.creator_user, MOCK_REVERSIBLE_TOOL_REF);
+  if (id === undefined) return undefined;
+  const headers = (token: string): Record<string, string> => ({
+    authorization: `Bearer ${token}`,
+    'content-type': 'application/json',
+  });
+  const read = async (token: string, path: string): Promise<Record<string, unknown>> => {
+    const response = await fetch(`${mock.baseUrl}${path}`, { headers: headers(token) });
+    return ((await response.json()) as { data?: Record<string, unknown> }).data ?? {};
+  };
+  const post = (token: string, path: string, body: unknown): Promise<Response> =>
+    fetch(`${mock.baseUrl}${path}`, {
+      method: 'POST',
+      headers: headers(token),
+      body: JSON.stringify(body),
+    });
+  const approval = await read(tokens.approver, `/v1/approvals/${id}`);
+  await post(tokens.approver, `/v1/approvals/${id}/approve`, {
+    expected_action_digest: approval.action_digest,
+  });
+  const resumption = await read(tokens.creator_user, `/v1/approvals/${id}/resumption`);
+  const consumed = await post(tokens.creator_user, `/v1/approvals/${id}/consume`, {
+    resume_token: resumption.resume_token,
+    action: { tool_ref: MOCK_REVERSIBLE_TOOL_REF, arguments: { seeded: true } },
+  });
+  // A broken mock may refuse a step: the fixture is then left unset, and its scenario skipped.
+  return consumed.ok ? id : undefined;
+}
+
 /** Starts a mock with `run.breaks` flipped, runs the suite against it and stops it. */
 export async function runAgainstMock(run: MockRun): Promise<Report> {
   const spec = run.spec ?? loadSpec(PUBLIC_SOURCE());
@@ -273,6 +311,7 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
     const tokens = await mock.tokens();
     const ownedFixtures = await seedOwnedFixtures(mock);
     const spendingFixtures = await seededSpendingFixtures(mock);
+    const reversible = await seedReversibleApproval(mock);
     const target: Target = {
       baseUrl: mock.baseUrl,
       deployment: run.deployment,
@@ -306,6 +345,7 @@ export async function runAgainstMock(run: MockRun): Promise<Report> {
         ...MOCK_FIXTURES,
         ...ownedFixtures,
         ...spendingFixtures,
+        ...(reversible === undefined ? {} : { reversible_approval_id: reversible }),
       },
       clockControl: `${mock.baseUrl}/__mock/advance`,
       mockControl: `${mock.baseUrl}/__mock/control`,

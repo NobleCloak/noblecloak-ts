@@ -46,12 +46,16 @@ export interface ToolWords {
   readonly providerSource?: boolean;
 }
 
-/** Whether `text` reads as a provider this version names (a key or a friendly name), in any letter case. */
+/** A name as its letters and digits alone, lower-cased: `Google_Calendar` and `google calendar` are one name. */
+const bare = (text: string): string => text.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, '');
+
+/**
+ * Whether `text` reads as a provider this version names (a key or a friendly name): letter case and whatever is
+ * neither a letter nor a digit are left out of the comparison, so `GitHub.`, `git-hub` and `google_calendar` do too.
+ */
 export function isProviderName(text: string): boolean {
-  const lower = text.toLowerCase();
-  return Object.entries(KNOWN_PROVIDERS).some(
-    ([key, name]) => key === lower || name.toLowerCase() === lower
-  );
+  const read = bare(text);
+  return Object.entries(KNOWN_PROVIDERS).some(([key, name]) => key === read || bare(name) === read);
 }
 
 const words = (segment: string): string => segment.replace(/[_-]+/g, ' ').trim();

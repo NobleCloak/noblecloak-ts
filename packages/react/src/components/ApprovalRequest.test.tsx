@@ -37,7 +37,7 @@ describe('ApprovalRequest renders one request on its own', () => {
     render(<ApprovalRequest request={requestFor('loaded')} />);
     expect(
       screen.getByRole('heading', {
-        name: someoneWants('issue refund', 'ext:billing'),
+        name: someoneWants('issue refund', 'billing'),
       })
     ).toBeDefined();
     const text = document.body.textContent;
@@ -75,7 +75,7 @@ describe('ApprovalRequest renders one request on its own', () => {
     render(<ApprovalRequest request={request} />);
     expect(
       screen.getByRole('heading', {
-        name: someoneWants('issue refund', 'ext:billing'),
+        name: someoneWants('issue refund', 'billing'),
       })
     ).toBeDefined();
     expect(document.body.textContent).not.toContain('agent_refunds');

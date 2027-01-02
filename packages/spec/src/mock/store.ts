@@ -140,7 +140,9 @@ export interface Obligation {
   /** Rev 23: the `spending` limits with `over: ask` that were full when it was opened (`Approval.over_limits`). */
   overLimits?: Obj[];
   /** Rev 23: the creating principal is known only through its caller (`Principal.external`), as it was when it opened this. */
-  external?: { readonly member?: string };
+  external?: { readonly member?: string; readonly caller?: string };
+  /** Rev 24: set on an undo. `of` is the approval of the call it reverses. */
+  undo?: { readonly of: string };
 }
 
 /** A resolver's rejection of an identity (rev 10): the rejected approval and when it was resolved. */

@@ -110,7 +110,9 @@ info:
     counts only the creating principal. Rev 23: the member an external person who opened the approval is
     matched to (`Approval.requester_match` `member` or `email`) is never eligible to resolve it either, and
     for that member the approver surface makes no exception, whatever `self_approval_from_approver_surface`
-    says: the surface lets a person answer for their own agent, and this link only restricts.
+    says: the surface lets a person answer for their own agent, and this link only restricts. Rev 24: on an
+    undo, `exclude: requester` also bars the original's requester; the rest here applies to an undo as to any
+    other approval (see Undoing a call).
 
     **Terminal states free the identity.** `consumed`, `expired` and `withdrawn` close the obligation, so
     the next identical call (the same tool and arguments, in the same scope) opens a fresh one. Nothing is
@@ -131,7 +133,8 @@ info:
     a person who said no is not asked the same question again at once; it is not a security control, and
     changed arguments are a different call. It applies to calls whose identity is scoped to a run or to a
     user principal. A service principal's calls that name no run share one identity across every end user
-    behind that principal, so they are not subject to it. It covers the decisions this API answers and
+    behind that principal, so they are not subject to it. Rev 24: nor is an undo (see Undoing a call). It
+    covers the decisions this API answers and
     `POST /v1/approvals`; whether calls a deployment governs through another channel (a gateway in front
     of a tool server) are subject to it is the deployment's to say.
 
@@ -399,7 +402,8 @@ info:
     (corrected in rev 23). A version named that is not the policy's published one is 409 `policy_changed`,
     whose `policy_id` names the policy; nothing is opened, and the opener refreshes its policy and decides
     again. A policy named twice, one that does not exist, is not a `tool_invocation` policy or does not
-    match the call, a `rule` the version lacks or whose `then` does not ask, a `stopped_at` the version
+    match the call (rev 24: on an undo, for the caller or for the original's requester, see Undoing a call), a
+    `rule` the version lacks or whose `then` does not ask, a `stopped_at` the version
     lacks, a `stopped_at` beside `rule`, and neither of the two for a policy whose `mode` is `always_allow`
     (which then cannot have asked), is 400 `invalid_request` with `member`. Neither of the two for a policy
     whose `mode` is `deny` or `not_granted` says that its mode decided: the call is denied.
@@ -415,6 +419,70 @@ info:
     as before. An external person is not a member of the organisation, holds no administrator's right, is
     given no member's email address and never resolves an approval. `Approval.requester_match` says whether they are also a member; that member
     does not resolve what the person asks for, from any surface (see Who may resolve).
+
+    **Undoing a call (rev 24, the feature `approvals.undo_of`).** When reversing a call needs an approval,
+    that approval names the call it reverses. The caller opens it with `POST /v1/approvals`: `action` is the
+    call that reverses it, made to the *restoring tool*, and `undo_of.approval_id` is the approval the
+    original call ran under. `Approval.undo_of` names that approval on every representation. A deployment
+    that does not list the feature answers the member 400 `invalid_request`.
+    *The requester's roles.* `undo_of.requester_roles` are the role keys the original's requester held when
+    the call was made. The deployment's own rule says which callers may state people's roles; any other is 403
+    `forbidden`. Without it the deployment uses what it knows of that person. No response carries it.
+    *Which original.* One of the caller's organisation, that the caller may see (see Who sees an approval),
+    and that is `consumed`. A caller that acts for people the deployment does not know itself (see People
+    known only through a caller) may name only an original that was opened through that same caller. Anything
+    else is 422 `undo_refused`, with a `code`:
+    - `original_not_found`: there is no such approval, it is another organisation's, the caller may not see
+      it, or the caller acts for such people and it was not opened through that same caller. These are not
+      told apart.
+    - `original_not_used`: it was never approved, or it was approved and not used.
+    - `original_is_undo`: it is itself an undo.
+    - `already_undone`: an undo of it was already used, unless the outcome reported for that undo is
+      `failed`. With no outcome reported, or `unknown`, it may have run, so it counts as used.
+    - `undo_pending`: an undo of it that this call does not join is waiting for an answer, or is approved and
+      not used yet. The answer does not name that approval.
+    - `denied`: see below.
+    - `not_a_reversal`: the deployment knows how a call to the original's tool is undone, and this call is
+      not it.
+
+    *What must be met.* The requirements the original was approved under, with the same approvers,
+    `exclude` and `needed`, unmet, plus what today's policies ask of this call, with its own arguments, also
+    where the restoring tool is the original's own tool. A requirement identical to one already there counts
+    once. An original whose approval carried no `requirements` gives the undo none, and no exclusion with
+    them: where no requirement of the undo holds `exclude: requester`, nothing here keeps the original's
+    requester from approving it. Whoever starts the undo is its creator (see Who may resolve). An
+    undo of a deployment-applied change is approved by an administrator only, as the change itself
+    was. A policy that denies the call of the restoring tool (`deny` or `not_granted`), for the caller or
+    for the original's requester, refuses the undo with `code` `denied`. That includes a deny only `opener`
+    can show: a policy that `opener.evaluated` names with neither `rule` nor `stopped_at` was decided by its
+    `mode` (see A view the opener applies), so a `mode` of `deny` or `not_granted` refuses the undo too. On an
+    undo, `opener.evaluated` may therefore also name a policy that matches the call for the original's
+    requester alone, by `requester_roles` where they are sent. Such a policy counts for this refusal only and
+    adds no requirement. A deny that a rule of a policy gave cannot be named there, for either person: an
+    opener that evaluated one opens no undo. None of this changes how an ordinary call to a denied tool is
+    answered.
+    *Never without an approval.* An undo that is not refused opens or joins an approval, also where the
+    policies would allow its call without one. A caller that needs no approval to reverse a call opens none.
+    *The opener's statement.* `undo_of` is what the caller says of its call. The deployment checks the rules
+    above; where it never saw the original's values it cannot check that the call restores them. An approver
+    sees the call itself as they would without `undo_of`.
+    *Who may not approve it.* Where a requirement excludes the requester, the original's requester and
+    whoever starts the undo (see `ApprovalRequirement.exclude`). Eligibility is judged as for any approval: by
+    the roles a person holds when they answer, and by the organisation's break-glass setting as it was when
+    the undo opened.
+    *Its own call.* `undo_of.approval_id` is part of the call identity. An undo joins only an open undo of the
+    same original for the same tool, arguments and scope; it never joins an ordinary call's approval, and an
+    ordinary call never joins it. While an undo of an original is open, no other is opened, so one original
+    has at most one open undo. The duplicate-requests rule does not apply to an undo: after a rejection a
+    person may ask again.
+    *How it is used.* Where `resume_token_will_issue` is `true`, its caller uses the approved undo with
+    `POST /v1/approvals/{id}/consume` and runs the call. Where it is `false`, the deployment executes the
+    restoring tool: once the undo is approved it runs the call itself, with nothing more from the caller, and
+    the approval is `consumed`. The caller does not run it. While the approval carries `blocked_on` the call
+    waits, and the undo is still open. For a tool the deployment executes the caller therefore sends the
+    call's `arguments`: with `arg_digest` in their place the deployment would have nothing to run, and the
+    answer is 400 `invalid_request` with `member` `undo_of`. In neither case does a decision
+    (`POST /v1/decisions`) of the same call use the undo.
 
     **Rules a person sets for themselves (rev 23, the feature `policies.self_tightening`).** A user of the
     organisation who is not one of its administrators may write a `tool_invocation` policy whose one subject
@@ -824,6 +892,9 @@ info:
     proposal_refused:
       status: 422
       title: The deployment refuses to open this deployment-applied proposal (rev 14); code says why and member names the part of the body that caused it, where one does
+    undo_refused:
+      status: 422
+      title: The deployment refuses to open an approval to undo this call (rev 24); code says why
     policy_immutable:
       status: 422
       title: The policy targets a deployment-applied reference, whose policy is fixed and no policy can change (rev 14)
@@ -1179,7 +1250,10 @@ paths:
         `created: false` and the same id. Rev 16: on a deployment that lists `approvals.requirements`, the
         approval carries the requirements a decision of the same call would set, and a match is joined only as
         `Approval.requirements` states (an `approved` match is joined as it is, 200, whatever the call sets: it
-        keeps the requirements it was approved under and no other approval opens). An approval id supplied in the body is an identity assertion and
+        keeps the requirements it was approved under and no other approval opens). Rev 24: with `undo_of`, on a
+        deployment that lists `approvals.undo_of`, the approval is an undo of the call that ran under the approval
+        named: it also carries that approval's requirements, it is its own call identity, and a refusal is 422
+        `undo_refused` with `code` (see Undoing a call). An approval id supplied in the body is an identity assertion and
         is refused with 400 `identity_not_accepted`. `run_id` is an `external` scope from `POST /v1/runs`;
         absent, the principal scope applies. The creating principal can never resolve what it created.
 
@@ -4681,11 +4755,12 @@ components:
             $ref: "#/components/schemas/Problem"
     UnprocessableCreateApproval:
       description: |
-        The Idempotency-Key was used with a different request, the deployment cannot open or route an approval for the tool, or (rev 14) it refuses a deployment-applied proposal (`proposal_refused`, with `code`).
+        The Idempotency-Key was used with a different request, the deployment cannot open or route an approval for the tool, (rev 14) it refuses a deployment-applied proposal (`proposal_refused`, with `code`), or (rev 24) it refuses an undo (`undo_refused`, with `code`).
       x-noblecloak-problem-types:
         - idempotency_key_reuse
         - approval_unroutable
         - proposal_refused
+        - undo_refused
       content:
         application/problem+json:
           schema:
@@ -4885,12 +4960,12 @@ components:
           minLength: 1
           pattern: ^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*|\[[0-9]+\])*$
           description: |
-            Only on `unsupported_policy_form` (rev 13) and on `proposal_refused` (rev 14, where it is present when the refusal has a part of the body to name), and (rev 16) on an `invalid_request` that refuses a fact binding, a condition or (rev 22) an argument view or an `opener`, for example `facts.amount.path`, `config.rules[0].when[1].fact` or `config.approval_view.fields[0].path`: the member of the request body the deployment cannot enforce, as a dotted and bracketed path into the body as sent, for example `subjects[0].type`, `config.mode`, `subject`, on `POST /v1/policies/simulate` `policies[2].subjects[0].type`, or on `proposal_refused` `action.arguments.policies[1].policy.targets.tools[0]`. Keys are the member names as sent; an index is a decimal integer; the first segment is a top-level member of the request body. `detail` stays human prose. A client reads `member`, and falls back to `detail` when a rev 12 deployment omits it.
+            Only on `unsupported_policy_form` (rev 13) and on `proposal_refused` (rev 14, where it is present when the refusal has a part of the body to name), and (rev 16) on an `invalid_request` that refuses a fact binding, a condition or (rev 22) an argument view or an `opener` or (rev 24) `undo_of`, for example `facts.amount.path`, `config.rules[0].when[1].fact` or `config.approval_view.fields[0].path`: the member of the request body the deployment cannot enforce, as a dotted and bracketed path into the body as sent, for example `subjects[0].type`, `config.mode`, `subject`, on `POST /v1/policies/simulate` `policies[2].subjects[0].type`, or on `proposal_refused` `action.arguments.policies[1].policy.targets.tools[0]`. Keys are the member names as sent; an index is a decimal integer; the first segment is a top-level member of the request body. `detail` stays human prose. A client reads `member`, and falls back to `detail` when a rev 12 deployment omits it.
         code:
           type: string
           pattern: ^[a-z][a-z0-9_]{0,63}$
           description: |
-            Only on `proposal_refused` (rev 14), and always present on it: why the proposal was refused. The documented values are `not_a_user`, `shape`, `unknown_agent`, `principal_bound`, `tool_ref_in_use`, `target_unknown`, `baseline_exists`, `tightening_looser` and, rev 18, `not_entitled` (see `PolicySetProposal`). A client treats a well-formed value it does not know as a plain refusal; a client that matches on `type` keeps working.
+            Only on `proposal_refused` (rev 14) and (rev 24) `undo_refused`, and always present on both: why it was refused. The documented values of `proposal_refused` are `not_a_user`, `shape`, `unknown_agent`, `principal_bound`, `tool_ref_in_use`, `target_unknown`, `baseline_exists`, `tightening_looser` and, rev 18, `not_entitled` (see `PolicySetProposal`), and those of `undo_refused` are `original_not_found`, `original_not_used`, `original_is_undo`, `already_undone`, `undo_pending`, `denied` and `not_a_reversal` (see Undoing a call). A client treats a well-formed value it does not know as a plain refusal; a client that matches on `type` keeps working.
     Meta:
       type: object
       required:
@@ -5351,6 +5426,40 @@ components:
           $ref: "#/components/schemas/OpenerStatement"
           description: |
             Rev 22, on a deployment that lists `approvals.opener_view`, and only beside `action.arg_digest`: what a caller that evaluated policy itself and keeps the arguments says about the call (see A view the opener applies). A deployment that does not list the feature answers the member 400 `invalid_request`.
+        undo_of:
+          $ref: "#/components/schemas/UndoOfRequest"
+          description: |
+            Rev 24, on a deployment that lists `approvals.undo_of`: this call reverses the call that ran under the approval named (see Undoing a call). Its `approval_id` is part of the call identity. A deployment that does not list the feature answers the member 400 `invalid_request`.
+    UndoOfRequest:
+      type: object
+      description: |
+        Rev 24: which call an approval opened through `POST /v1/approvals` reverses (see Undoing a call).
+      required:
+        - approval_id
+      additionalProperties: false
+      properties:
+        approval_id:
+          type: string
+          minLength: 1
+          description: |
+            The approval the original call ran under.
+        requester_roles:
+          type: array
+          items:
+            type: string
+            minLength: 1
+          description: |
+            The role keys the original's requester held when the call was made. Only a caller that may state people's roles sends it, by the deployment's own rule; any other is 403 `forbidden`. Without it the deployment uses what it knows of that person.
+    UndoOf:
+      type: object
+      description: |
+        Rev 24: the approval whose call this one reverses.
+      required:
+        - approval_id
+      properties:
+        approval_id:
+          type: string
+          minLength: 1
     OpenerStatement:
       type: object
       description: |
@@ -5386,7 +5495,7 @@ components:
           type: array
           maxItems: 64
           description: |
-            The policies whose result asked, at the versions evaluated. Empty when no policy asked and the opener's default did.
+            The policies whose result asked, at the versions evaluated. Empty when no policy asked and the opener's default did. Rev 24: beside `undo_of`, also a policy whose `mode` denies the call for the caller or for the original's requester (see Undoing a call).
           items:
             type: object
             required:
@@ -5748,6 +5857,10 @@ components:
             $ref: "#/components/schemas/ApprovalOverLimit"
           description: |
             Rev 23: the `spending` limits with `over: ask` that were full when this approval was opened, so that the approver is told which limit would be passed and by how much (see How much may be spent). Present on every representation of the approval to whoever may read it, and absent on every other approval. Set only by a deployment that lists the feature `policies.spending_limits`.
+        undo_of:
+          $ref: "#/components/schemas/UndoOf"
+          description: |
+            Rev 24: present on an approval opened to reverse the call that ran under the approval named (see Undoing a call), on every representation to every reader who can see it, and absent on every other approval. The requester's roles are not shown. Set only by a deployment that lists the feature `approvals.undo_of`. A client that does not know it shows an ordinary approval.
         agent:
           type: object
           description: |
@@ -5824,11 +5937,11 @@ components:
           items:
             $ref: "#/components/schemas/ApprovalRequirement"
           description: |
-            Rev 16: what must be met before the approval is approved, one entry per requirement. Each policy whose result asked and that contributed to the step-up that opened the approval (for one opened through `POST /v1/approvals`, the step-up a decision of the same call would give) contributes one requirement, and two policies whose approver entries in force, `exclude` and (rev 19) `needed` are the same (an entry listed twice counts once) contribute one requirement between them, which lists both. Present on every representation of the approval to every reader who can see it, on a deployment that lists the feature `approvals.requirements`, and only there: a deployment that does not list it never sets the member. Where the feature is listed, an approval without the member has one requirement, satisfied as before rev 16.
+            Rev 16: what must be met before the approval is approved, one entry per requirement. Each policy whose result asked and that contributed to the step-up that opened the approval (for one opened through `POST /v1/approvals`, the step-up a decision of the same call would give; rev 24: an undo also carries its original's, see Undoing a call) contributes one requirement, and two policies whose approver entries in force, `exclude` and (rev 19) `needed` are the same (an entry listed twice counts once) contribute one requirement between them, which lists both. Present on every representation of the approval to every reader who can see it, on a deployment that lists the feature `approvals.requirements`, and only there: a deployment that does not list it never sets the member. Where the feature is listed, an approval without the member has one requirement, satisfied as before rev 16.
 
             Joining: a decision or `POST /v1/approvals` whose call matches an open approval joins it (two requirements are the same when their approver entries and `exclude` are, and, rev 19, their `needed`). A `pending` approval that lacks requirements the call sets gains them, unmet, and emits `approval.updated`, so a joined `pending` approval never carries fewer requirements than the call sets. An `approved` approval that has not been consumed is joined as it is: its requirements are the ones in force when it was approved, and a requirement the call sets later is not added to it and does not open another approval. An approval binds the decision it answered, the same reason `on_deny` and the organisation's break-glass setting are fixed when the approval opens, and there is one approval per call identity at a time. Rev 21: a join also adds its caller tags, up to the cap, where `approvals.tags` is listed, including an `approved` approval not yet consumed: its tags, unlike its requirements, still grow, and `approval.updated` is emitted when they change (see Approval tags).
 
-            Approve: the approver satisfies every unmet requirement they are eligible for, so one person may satisfy several, and the approval is `approved` once every requirement is met. An approve that leaves a requirement unmet answers 200 with the approval still `pending`, no `resolution`, and the requirements it satisfied recording the approver; it emits `approval.updated`. Reject: any principal eligible for at least one unmet requirement rejects the approval, whatever has been met. An approve or reject by a principal eligible for no unmet requirement is 403 `not_eligible` while the approval is `pending`; once it is not, a principal eligible for any of its requirements is answered as before rev 16 (409 `already_resolved` for an approval already resolved). The rules on the creator (see Who may resolve, and `Capabilities.self_approval_from_approver_surface`) apply on top: a requirement whose `exclude` holds `requester` is never satisfied by the creator, from any surface (rev 21: nor by the owner of a creating service principal, where `approvals.created_by_owned` is listed). Rev 19, where `approvals.quorum` is listed: a requirement with `needed` above 1 is met by that many distinct principals, and an approve that gives it fewer leaves it unmet (the approval stays `pending`, as above). A principal that has answered a requirement is not eligible for it again, for approve or for reject, so a second approve from the same principal on a requirement it has answered is not an answer to it, and when no unmet requirement is left for it, is 403 `not_eligible`; a reject by a principal that has answered every unmet requirement it is eligible for is 403 `not_eligible` likewise. Two requirements with the same approver entries and `exclude` but a different `needed` are two requirements, and a decision that sets one an open approval lacks joins it as above. A rev 15 reader never needs it.
+            Approve: the approver satisfies every unmet requirement they are eligible for, so one person may satisfy several, and the approval is `approved` once every requirement is met. An approve that leaves a requirement unmet answers 200 with the approval still `pending`, no `resolution`, and the requirements it satisfied recording the approver; it emits `approval.updated`. Reject: any principal eligible for at least one unmet requirement rejects the approval, whatever has been met. An approve or reject by a principal eligible for no unmet requirement is 403 `not_eligible` while the approval is `pending`; once it is not, a principal eligible for any of its requirements is answered as before rev 16 (409 `already_resolved` for an approval already resolved). The rules on the creator (see Who may resolve, and `Capabilities.self_approval_from_approver_surface`) apply on top: a requirement whose `exclude` holds `requester` is never satisfied by the creator, from any surface (rev 21: nor by the owner of a creating service principal, where `approvals.created_by_owned` is listed; rev 24: nor, on an undo, by the requester of the original, see `ApprovalRequirement.exclude`). Rev 19, where `approvals.quorum` is listed: a requirement with `needed` above 1 is met by that many distinct principals, and an approve that gives it fewer leaves it unmet (the approval stays `pending`, as above). A principal that has answered a requirement is not eligible for it again, for approve or for reject, so a second approve from the same principal on a requirement it has answered is not an answer to it, and when no unmet requirement is left for it, is 403 `not_eligible`; a reject by a principal that has answered every unmet requirement it is eligible for is 403 `not_eligible` likewise. Two requirements with the same approver entries and `exclude` but a different `needed` are two requirements, and a decision that sets one an open approval lacks joins it as above. A rev 15 reader never needs it.
     ApprovalRequirement:
       type: object
       description: |
@@ -5864,6 +5977,8 @@ components:
         exclude:
           type: array
           uniqueItems: true
+          description: |
+            `requester` keeps the requester from meeting it (see `Approval.requirements`). Rev 24: on an approval with `undo_of`, it bars the requester of the original call and also the person who starts the undo, whether the requirement was copied from the original or added by the undo's own call, from any surface and as an organisation administrator under break-glass too. With each of the two it bars everyone who counts as the requester there: the owner of a service principal that opened the approval (rev 21, where `approvals.created_by_owned` is listed) and the member an external person who opened it is matched to (rev 23, `Approval.requester_match` `member` or `email`). Nothing lifts this on an undo opened through `POST /v1/approvals`; a deployment that works out the undo itself, from what it kept of the original call, may let the person who starts it meet a requirement of the original that they could have met there, and `available_actions` tells what a reader may do.
           items:
             type: string
             enum:
@@ -8520,7 +8635,7 @@ components:
           items:
             type: string
           description: |
-            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent) was hosted only until rev 23; an edge deployment may list it since. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. Rev 21: `approvals.created_by_owned` says the deployment takes `created_by=owned` on the list and the stream (the caller's own approvals and those of the service principals it created, revoked or expired ones included; a user principal only) and treats the user who created a service principal as the creator of that principal's approvals for `waiting_on`, the arguments rule and `on_deny`, never for `continuation` (see Who is named on an approval), and counts that user as the requester for every self-approval rule (see Who may resolve). A deployment that does not list it answers `created_by=owned` 400 `invalid_request` and treats only the creating principal as the creator and the requester. Rev 22: `approvals.argument_views` says the deployment enforces `ToolInvocationConfig.approval_view`, lists `approval_view` in `policy_forms`, sets `Approval.arguments_view` and sets `approver_arguments` on a simulation (see Argument views); a deployment that does not list it refuses `approval_view` with 422 `unsupported_policy_form`. `approvals.opener_view` says it takes `opener` when an approval is opened (see A view the opener applies). `tools.facts_wildcard` says it takes `[*]` in `FactBinding.path`. Rev 23: `approvals.arguments_kept` says a final approval keeps the arguments it showed (see What a finished approval keeps); a deployment that does not list it clears them. `policies.self_tightening` says the deployment applies the policies a person wrote for their own calls and, where it authors policies, takes them and the `authority` parameter of `GET /v1/policies` (see Rules a person sets for themselves); one that does not list it applies none. `policies.availability` says it takes policies of kind `availability`, enforces them and sets `Connection.provider_ref` (see Who may connect or attach); one that does not list it refuses the kind with 422 `unsupported_policy_form`. `policies.call_limits` says it takes policies of kind `call_limit`, holds the calls it carries to them and has a built-in ceiling, stated in `limits.call_ceiling` (see How often a caller may call); one that does not list it refuses the kind with 422 `unsupported_policy_form`. `policies.spending_limits` says it takes policies of kind `spending`, holds the calls it carries to them, takes `Tool.spend`, sets `spend_missing` and `Approval.over_limits` and serves `GET /v1/policies/{id}/spending` (see How much may be spent); one that does not list it refuses the kind with 422 `unsupported_policy_form`, never sets those members and refuses `spend` with that 422 or, where it predates the member, 400 `invalid_request`. `tools.built_in` says `GET /v1/tools` takes `include=built_in` and lists the tools the deployment provides itself with `built_in: true`, read-only. An edge deployment omits the hosted-only features and the families that are hosted-only.
+            The route families served here (every family except `approvals`, which `resolutions` advertises: `runs`, `webhooks`, `origins`, `policies`, `agents`, `principals`, `connections`, `records.checkpoints`, `records.chain`, `evidence`), the hosted-only features (`policies.author`, `policies.publish`, `policies.import_export`, `policies.retire` (rev 11: retiring a policy and discarding its draft), `connections.oauth` (rev 11: the OAuth authorize step of a connection), `records.verify` and `evidence.export`) and the features a deployment of either kind may have. `connections.user_links` (rev 11: each user's own credential link to a `per_user` registration, with consent) was hosted only until rev 23; an edge deployment may list it since. `approvals.rejected_duplicate` (rev 10) says the deployment applies the rejected-duplicate rule (see Terminal states free the identity), and a deployment that does not list it keeps the rev 9 behaviour, where a rejection frees the identity. `approvals.available_actions` (rev 15) says the deployment sets `Approval.available_actions` on the single read of a pending approval, and a deployment that does not list it never sets the member. `policies.tightest_wins` (rev 11) states how the deployment composes `tool_invocation` policies: across every entry that matched a call the tightest mode wins, `deny` over needs approval (`ask`, `escalate`) over `always_allow`, and `not_granted` composes as `deny` (provisional, as `not_granted` is); a mode is loosened only through an exemption the deployment defines. Its default is a fallback, listed in `considered` only when no policy of its kind matched. A decision's `policy` names one of the entries that contributed, the deployment's choice, and the `considered` of a simulation gives the set (`contributed`). A deployment that does not list `policies.tightest_wins` states no rule. Rev 16: `tools.facts` says the deployment reads the facts of a call through `Tool.facts`; `policies.rules` says it evaluates `ToolInvocationConfig.rules`, lists `rule` and `missing_facts` in `considered`, and sets `Decision.missing_facts`; `approvals.requirements` says it enforces `ToolInvocationConfig.approvers` and `exclude`, serves `approval_routing` policies, and sets `Approval.requirements`. A deployment that does not list one of them refuses its members (422 `unsupported_policy_form`) and never sets the members it serves, so it behaves as rev 15. Rev 19: `approvals.quorum` says the deployment enforces `ToolInvocationConfig.approvals_needed` (and the one of a rule), so that a requirement is met by that many distinct approvers, and lists `approvals_needed` in `policy_forms`; it is listed only with `approvals.requirements`. A deployment that does not list it refuses `approvals_needed` (422 `unsupported_policy_form`) and keeps every requirement at `needed` 1, as in rev 16, and never sets `ApprovalRequirement.eligible_count`. Rev 20: `continuations.conflict_approval_id` says the deployment sets `approval_id` on a `continuation_conflict` with a stored obligation the caller may read (see `ConflictContinuation`), on either route; a deployment that does not list it never sets the member, and a client treats the conflict as a refusal. Rev 21: `approvals.tags` says the deployment keeps `Approval.tags` on every representation, takes caller tags (`tags` on `POST /v1/approvals`, on a decision and on each element of a batch, `context.noblecloak.tags` on AuthZEN) and policy tags (`ToolInvocationConfig.tags`, `PolicyRule.tags`, listed in `policy_forms` as `tags`), and filters the list and the stream by `tag` (see Approval tags). Policy tags are taken where `policy_forms` lists `tags` (a deployment that composes `tool_invocation` policies); a deployment that lists `approvals.tags` but does not compose policies refuses the member 422 `unsupported_policy_form`, as it refuses `rules`. A deployment that does not list it rejects a `tags` member and the `tag` parameter with 400 `invalid_request`, refuses a policy `tags` member with 422 `unsupported_policy_form`, ignores `context.noblecloak.tags` on AuthZEN and never sets `Approval.tags`. Rev 21: `approvals.created_by_owned` says the deployment takes `created_by=owned` on the list and the stream (the caller's own approvals and those of the service principals it created, revoked or expired ones included; a user principal only) and treats the user who created a service principal as the creator of that principal's approvals for `waiting_on`, the arguments rule and `on_deny`, never for `continuation` (see Who is named on an approval), and counts that user as the requester for every self-approval rule (see Who may resolve). A deployment that does not list it answers `created_by=owned` 400 `invalid_request` and treats only the creating principal as the creator and the requester. Rev 22: `approvals.argument_views` says the deployment enforces `ToolInvocationConfig.approval_view`, lists `approval_view` in `policy_forms`, sets `Approval.arguments_view` and sets `approver_arguments` on a simulation (see Argument views); a deployment that does not list it refuses `approval_view` with 422 `unsupported_policy_form`. `approvals.opener_view` says it takes `opener` when an approval is opened (see A view the opener applies). `tools.facts_wildcard` says it takes `[*]` in `FactBinding.path`. Rev 23: `approvals.arguments_kept` says a final approval keeps the arguments it showed (see What a finished approval keeps); a deployment that does not list it clears them. `policies.self_tightening` says the deployment applies the policies a person wrote for their own calls and, where it authors policies, takes them and the `authority` parameter of `GET /v1/policies` (see Rules a person sets for themselves); one that does not list it applies none. `policies.availability` says it takes policies of kind `availability`, enforces them and sets `Connection.provider_ref` (see Who may connect or attach); one that does not list it refuses the kind with 422 `unsupported_policy_form`. `policies.call_limits` says it takes policies of kind `call_limit`, holds the calls it carries to them and has a built-in ceiling, stated in `limits.call_ceiling` (see How often a caller may call); one that does not list it refuses the kind with 422 `unsupported_policy_form`. `policies.spending_limits` says it takes policies of kind `spending`, holds the calls it carries to them, takes `Tool.spend`, sets `spend_missing` and `Approval.over_limits` and serves `GET /v1/policies/{id}/spending` (see How much may be spent); one that does not list it refuses the kind with 422 `unsupported_policy_form`, never sets those members and refuses `spend` with that 422 or, where it predates the member, 400 `invalid_request`. `tools.built_in` says `GET /v1/tools` takes `include=built_in` and lists the tools the deployment provides itself with `built_in: true`, read-only. Rev 24: `approvals.undo_of` says `POST /v1/approvals` takes `undo_of` and the approval it opens carries `Approval.undo_of` (see Undoing a call); a deployment that does not list it answers the member 400 `invalid_request` and never sets `Approval.undo_of`. An edge deployment omits the hosted-only features and the families that are hosted-only.
         authzen_configuration:
           type: string
           format: uri

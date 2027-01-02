@@ -87,7 +87,7 @@ describe('a card says what is asked and by whom', () => {
     const refund = at(screen.getAllByRole('article'), 1);
     expect(setup.textContent).toContain(`Policy setup from ${I}Planes CRM${J}`);
     expect(refund.textContent).toContain(
-      `${I}Ann${J} wants to ${I}issue refund${J} using ${I}ext:billing${J}`
+      `${I}Ann${J} wants to ${I}issue refund${J} using ${I}billing${J}`
     );
     // The agent is the caller's hint: secondary, and never the asker.
     expect(refund.textContent).toContain(`via ${I}Refund bot${J}`);
@@ -135,7 +135,7 @@ describe('a card says what is asked and by whom', () => {
     );
     expect(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'billing')}`,
       })
     ).toBeDefined();
   });

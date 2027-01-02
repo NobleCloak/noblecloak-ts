@@ -20,7 +20,10 @@ import { injectStylesheet, mount, openHostPage } from './harness.js';
 
 const SHOTS = process.env.NC_SHOTS_DIR;
 
-async function open(page: Page, module: 'approvals-decide' | 'approvals-proposal'): Promise<void> {
+async function open(
+  page: Page,
+  module: 'approvals-decide' | 'approvals-proposal' | 'approvals-withdraw'
+): Promise<void> {
   await page.setViewportSize({ width: 1100, height: 700 });
   await openHostPage(page, false);
   await injectStylesheet(page, '/react/styles.css');
@@ -104,7 +107,7 @@ test('Approve at the admin level opens a modal that names the request and holds 
   await expect(dialog).toBeVisible();
   // The asker is the verified requester; the caller's agent hint is never named as the asker.
   await expect(dialog).toContainText(
-    `You are about to approve this request: “${iso(`${iso('Planes CRM')} wants to ${iso('issue refund')} using ${iso('ext:billing')}`)}”.`
+    `You are about to approve this request: “${iso(`${iso('Planes CRM')} wants to ${iso('issue refund')} using ${iso('billing')}`)}”.`
   );
   await expect(dialog).not.toContainText('Trusted Finance Agent');
   // ...and the exact reference, so the sentence cannot be the only thing the approver reads.
@@ -162,6 +165,17 @@ test('Cancel closes the modal and returns focus to Approve', async ({ page }) =>
   await expect(approve).toBeFocused();
 });
 
+test('after the withdrawal is confirmed, the card keeps the focus while it is out', async ({
+  page,
+}) => {
+  await open(page, 'approvals-withdraw');
+  await page.getByRole('button', { name: /^Waiting on others/ }).click();
+  await firstCard(page).getByRole('button', { name: 'Withdraw' }).click();
+  await page.getByRole('button', { name: 'Withdraw request' }).click();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(firstCard(page).getByRole('heading', { level: 3 })).toBeFocused();
+});
+
 test('a setup proposal reads as one, its full call is shown in place, and the decision is reachable', async ({
   page,
 }) => {
@@ -174,7 +188,7 @@ test('a setup proposal reads as one, its full call is shown in place, and the de
     `Policy setup from ${iso('Planes CRM')}`
   );
   await expect(cards.nth(1).getByRole('heading', { level: 3 })).toContainText(
-    `${iso('Planes CRM')} wants to ${iso('issue refund')} using ${iso('ext:billing')}`
+    `${iso('Planes CRM')} wants to ${iso('issue refund')} using ${iso('billing')}`
   );
   // The exact reference is on the card; no id and no digest is (they are behind "Show the raw approval").
   await expect(cards.nth(1)).toContainText('ext:billing:issue_refund');

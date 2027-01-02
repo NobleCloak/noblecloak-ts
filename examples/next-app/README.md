@@ -60,7 +60,10 @@ from the mock and says so in a **Mock token** banner. Then:
 2. The card reads the request by itself. Until the call has been read it says **Loading what it wants to
    do...** and offers nothing to decide with; then the call's arguments (order `A-7`) are shown on the card,
    with **Approve** and **Deny** under them.
-3. Click **Approve**. The page says **Approved. The request has left your queue.**
+3. Click **Approve**. The page says **Approved. The request has left your queue.** The agent then consumes the
+   approval and records what it did, and the outcome follows the message: **The call was made and worked.**
+   **History** says the same on the request's card. Under **Waiting on others**, a request you made yourself
+   has **Withdraw** on its card (the mock's approver has made none here).
 4. In the first terminal `start:demo` prints its events, including `worker_resumed`, and exits 0. It exits 0
    only when the outcome matches the decision: after an Approve, the approval was consumed and exactly one
    refund was issued; with `NC_DECISION=deny`, the approval ended rejected and no refund was issued.

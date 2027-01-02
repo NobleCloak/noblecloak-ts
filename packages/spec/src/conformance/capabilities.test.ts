@@ -53,8 +53,10 @@ describe('a deployment that does not advertise a feature (rev 10)', () => {
       deployment: 'hosted',
       capabilities: { features },
       // Its absence from the list is a promise too: a deployment that does not list it clears the arguments, and one
-      // that does not list call limits or spending limits refuses their kinds, nor built-in tools lists none (rev 23).
+      // that does not list call limits or spending limits refuses their kinds, nor built-in tools lists none (rev 23),
+      // and one that does not list `approvals.undo_of` refuses the member (rev 24).
       restrictions: {
+        undoOf: false,
         argumentsKept: false,
         callLimits: false,
         spendingLimits: false,

@@ -242,7 +242,9 @@ cursor, { tags })` (sent as `tag=a,b`, any of), on a deployment whose capabiliti
   `policies.spending_limits`, `createPolicy` of kind `spending`, `registerTool` or `updateTool` with `spend` (`null`
   included) and `getPolicySpending`, which reads what a limit has used: `spent`, or a page of `callers` with `next`.
   `PolicySpending` types the two by `total`, and a read without the one its `total` names is a `ModuleApiError`
-  `unreachable`.
+  `unreachable`. Rev 24: `createApproval` with `undo_of` (`{ approval_id, requester_roles? }`: the call reverses the one
+  that ran under that approval) throws `FeatureNotServedError` the same way on a deployment that does not list
+  `approvals.undo_of`.
 - `isTransient(answer | problem | error)` is true for a `ModuleApiError` with code `unreachable` and for a
   refused answer (or bare `Problem`) with status 5xx, 408 or 429. It is false for success, other statuses
   such as 400, 403, 404 and 409, and any other error (an `Error` that carries a numeric `status`, as an SDK
@@ -370,7 +372,7 @@ type Decision = components['schemas']['Decision'];
 
 ## Versioning
 
-This version implements **contract revision 23**, the revision of `@noblecloak/spec` its types are generated
+This version implements **contract revision 24**, the revision of `@noblecloak/spec` its types are generated
 from. The revision is the contract's, not the OpenAPI document's `info.version`. The CHANGELOG names the
 release that first shipped each revision. Members added in a revision are optional, so
 against a service of an older revision they are absent.

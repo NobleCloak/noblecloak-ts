@@ -169,6 +169,16 @@ test.describe('across two origins, against the mock', () => {
 
     await approve.click();
     await expect(page.getByText('Approved. The request has left your queue.')).toBeVisible();
+    // The agent consumes the approval and records what it did: the outcome follows the message.
+    await expect(page.getByText(/: The call was made and worked\./)).toBeVisible({
+      timeout: 15_000,
+    });
+    await page.getByRole('button', { name: 'History', exact: true }).click();
+    await expect(
+      cardOf(page)
+        .getByText(/The call was made and worked\./)
+        .first()
+    ).toBeVisible();
 
     // Read before afterEach stops the mock: a stream cut by a stopped server is the browser's own message.
     expect(await problems()).toEqual([]);

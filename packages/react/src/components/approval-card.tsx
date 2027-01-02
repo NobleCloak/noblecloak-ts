@@ -5,6 +5,8 @@ import type {
   ApprovalDetailState,
   ApprovalSummary,
   ApprovalsController,
+  ApprovalsError,
+  ResolveResult,
 } from '../approvals-types.js';
 import { malformed } from '../approvals-errors.js';
 import { readProposal } from '../approvals-proposal.js';
@@ -18,12 +20,15 @@ import { clipText, formatAge } from './format.js';
 import type { Translate } from './labels.js';
 import { ProposalSection } from './proposal.js';
 import { RawApproval } from './raw-approval.js';
+import { OutcomeLine } from './outcome-line.js';
 import { OverLimits } from './over-limits.js';
 import { ViewNotes, hasArgumentsView } from './view-notes.js';
 import { escapeInvisible } from './format-json.js';
 import { principalName, requestTitle, requestVia } from './request-title.js';
 import { Safe } from './safe.js';
 import { useNc } from './slots.js';
+import { UndoLine } from './undo-line.js';
+import { Withdraw } from './withdraw.js';
 import { levelWord } from './words.js';
 
 /** `decide`: the person may approve or deny on the card. `watch` and `history`: the card shows, and decides nothing. */
@@ -46,6 +51,17 @@ export interface ApprovalCardProps {
   readonly onClose?: () => void;
   readonly onSignIn?: () => void;
   readonly onResolved?: (id: string, decision: 'approved' | 'denied') => void;
+  /** Opens the original of an undo, by its id. Without it the original is named by its id. */
+  readonly onOpenOriginal?: (id: string) => void;
+  /**
+   * Given, a pending `watch` card of a controller that has `withdraw` offers Withdraw. Called as the request is
+   * sent, with the card's title; what it returns hears the answer.
+   */
+  readonly onWithdraw?: (id: string, title: string) => (result: ResolveResult) => void;
+  /** Why this request's last withdrawal did not get through, where it can be tried again. */
+  readonly withdrawFailure?: ApprovalsError | undefined;
+  /** Whether the card has come into view: a History card reads its outcome record only then. */
+  readonly inView?: boolean;
 }
 
 const noop = (): void => undefined;
@@ -85,6 +101,10 @@ export function ApprovalCard({
   onClose,
   onSignIn = noop,
   onResolved = noop,
+  onOpenOriginal,
+  onWithdraw,
+  withdrawFailure,
+  inView = false,
 }: ApprovalCardProps) {
   const { Alert, Button, Card } = useNc();
   const headingId = useId();
@@ -123,6 +143,15 @@ export function ApprovalCard({
   const via = requestVia(shown, t);
   const level = shown.side_effect_level;
   const deciding = mode === 'decide';
+  // A list row and the card's read can be of different ages: a use seen by either has happened.
+  const used = [readApproval, row].find((a) => a?.state === 'consumed');
+  const called =
+    used === undefined
+      ? shown
+      : {
+          ...used,
+          outcome_record_id: used.outcome_record_id ?? row.outcome_record_id ?? null,
+        };
   // A retry asks again where the read shown came from: the card's own read, or the open detail it fell back to.
   const readIsCards =
     controller.readCard !== undefined && controller.details?.get(row.id) !== undefined;
@@ -302,7 +331,7 @@ export function ApprovalCard({
   return (
     <Card className="nc-approval-card" role="article" aria-labelledby={headingId}>
       {/* Focus target: after a decision, `Approvals` moves focus to the next card's heading. */}
-      <h3 id={headingId} ref={headingRef} tabIndex={-1}>
+      <h3 id={headingId} ref={headingRef} tabIndex={-1} data-nc-approval={row.id}>
         <bdi>{title}</bdi>
       </h3>
       {/* The whole reference, so two tools that read alike (`issue_refund`, `issue-refund`) are told apart on the card
@@ -323,12 +352,35 @@ export function ApprovalCard({
           {t('pillLevel', { level: levelWord(level, t) })}
         </span>
       </p>
+      <UndoLine approval={shown} t={t} onOpen={onOpenOriginal} />
       {mode === 'history' ? (
-        <p className="nc-card-outcome">
-          <bdi>{outcomeText(shown, t)}</bdi>
-        </p>
+        <>
+          <p className="nc-card-outcome">
+            <bdi>{outcomeText(shown, t)}</bdi>
+          </p>
+          <OutcomeLine approval={called} controller={controller} t={t} inView={inView} />
+        </>
       ) : null}
       {body}
+      {mode === 'watch' &&
+      controller.withdraw !== undefined &&
+      onWithdraw !== undefined &&
+      shown.state === 'pending' &&
+      row.state === 'pending' ? (
+        <Withdraw
+          controller={controller}
+          id={row.id}
+          title={title}
+          t={t}
+          onSignIn={onSignIn}
+          onSend={() => onWithdraw(row.id, title)}
+          failure={withdrawFailure}
+          // The buttons are off: the card's heading holds the focus while the request is out.
+          onAway={() => {
+            headingRef.current?.focus();
+          }}
+        />
+      ) : null}
       {onClose === undefined ? null : (
         <Button
           type="button"

@@ -5,6 +5,9 @@
  */
 export const CARD_TEXT = {
   title: 'Approval request',
+  undoesCall: 'This request undoes another call.',
+  openUndone: 'Open the original request',
+  undoneId: 'Original request: {id}',
   approve: 'Approve',
   deny: 'Deny',
   noteLabel: 'Note (optional)',

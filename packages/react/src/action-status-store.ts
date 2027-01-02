@@ -12,7 +12,6 @@
  */
 import type {
   ActionOutcome,
-  ActionOutcomeResult,
   ActionState,
   ActionStatusState,
   ActionStatusStore,
@@ -24,6 +23,7 @@ import type {
 import { createApprovalsStoreFor } from './approvals-store.js';
 import { malformed } from './approvals-errors.js';
 import { createExec, jsonOf } from './approvals-exec.js';
+import { recordedOf } from './approvals-outcome.js';
 import type {
   Approval,
   ApprovalDetailState,
@@ -47,11 +47,6 @@ const FINAL_STATES: ReadonlySet<ActionState> = new Set([
 /** A function, so the check after an `await` is not narrowed away by the one before it. */
 const isAborted = (signal: AbortSignal): boolean => signal.aborted;
 
-const RESULTS: ReadonlySet<string> = new Set(['succeeded', 'failed', 'unknown']);
-
-const isObject = (value: unknown): value is Record<string, unknown> =>
-  typeof value === 'object' && value !== null && !Array.isArray(value);
-
 /** What the service said a denial does; anything but the two words it defines is not a statement. */
 export function onDenyOf(approval: Pick<Approval, 'on_deny'>): OnDeny {
   const value: unknown = approval.on_deny;
@@ -67,29 +62,6 @@ export function pendingOnOf(approval: Pick<Approval, 'waiting_on'>): PendingOn {
     return { kind: 'principals', count: waiting.count, principals };
   }
   return { kind: 'count', count: waiting.count };
-}
-
-/** The part of a record this module reads: `undefined` when the value is not a record for `recordId`. */
-function recordedOf(
-  value: unknown,
-  recordId: string,
-  approvalId: string
-): Extract<ActionOutcome, { status: 'recorded' | 'unavailable' }> | undefined {
-  const body = isObject(value) && isObject(value.data) ? value.data : value;
-  if (!isObject(body) || body.id !== recordId || typeof body.ts !== 'string') return undefined;
-  // A record that names another approval is not this approval's outcome.
-  if (body.approval_id !== undefined && body.approval_id !== approvalId) return undefined;
-  // A record with no `outcome` (optional on a Record) states nothing: not an `unknown` result, which is a stated one.
-  if (body.outcome === undefined) return { status: 'unavailable', reason: 'no_outcome', recordId };
-  if (!isObject(body.outcome)) return undefined;
-  const status = body.outcome.status;
-  if (typeof status !== 'string' || !RESULTS.has(status)) return undefined;
-  return {
-    status: 'recorded',
-    recordId,
-    result: status as ActionOutcomeResult,
-    recordedAt: body.ts,
-  };
 }
 
 type ReadyView = Extract<ActionStatusState, { status: 'ready' }>;

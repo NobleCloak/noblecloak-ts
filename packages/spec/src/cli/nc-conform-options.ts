@@ -72,6 +72,7 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
       'approver-owned-approval-id': { type: 'string' },
       'built-in-tool-id': { type: 'string' },
       'over-limit-approval-id': { type: 'string' },
+      'reversible-approval-id': { type: 'string' },
       'no-on-deny': { type: 'boolean', default: false },
       'clock-control': { type: 'string' },
       'mock-control': { type: 'string' },
@@ -191,6 +192,9 @@ export function parseConformArgs(argv: readonly string[]): ConformArgs {
         ...(values['over-limit-approval-id'] === undefined
           ? {}
           : { over_limit_approval_id: values['over-limit-approval-id'] }),
+        ...(values['reversible-approval-id'] === undefined
+          ? {}
+          : { reversible_approval_id: values['reversible-approval-id'] }),
       },
       ...(values['no-on-deny'] ? { noOnDeny: true as const } : {}),
       ...(rejectUndeclared ? { rejectUndeclared: true } : {}),

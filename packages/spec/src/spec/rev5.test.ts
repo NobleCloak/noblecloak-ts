@@ -101,6 +101,7 @@ describe('the two named refusals', () => {
       'approval_unroutable',
       // Rev 14: a deployment-applied proposal it refuses.
       'proposal_refused',
+      'undo_refused',
     ]);
     const post = flat(op('/v1/tools', 'post').description);
     expect(post).toContain(

@@ -4,6 +4,7 @@ import {
   MAX_NAME_LENGTH,
   NOTE_MAX_LENGTH,
   OPEN_ACTION_ID,
+  OPEN_UNDONE_ACTION_ID,
   RESERVED_INPUT_NAMES,
   SLACK_LIMITS,
 } from './limits.js';
@@ -21,7 +22,7 @@ export type JsonObject = NonNullable<Approval['arguments']>;
  * what a card shows: a field, a fixed string in `CARD_TEXT`, a rule that decides whether the call or an action
  * appears.
  */
-export const CARD_MODEL_VERSION = 7 as const;
+export const CARD_MODEL_VERSION = 8 as const;
 
 /**
  * The resolutions a chat card may offer. An allowlist: every other value (any the contract adds later, and any
@@ -170,6 +171,17 @@ export interface CardLinks {
   readonly open: string;
 }
 
+/** The call an undo reverses, as a card names it. */
+export interface CardUndoes {
+  /** The approval the original call ran under; absent when the read's member cannot be read. */
+  readonly approvalId?: string;
+  /**
+   * The link to that approval, made from `approvalsUrl`: this approval's id, where the URL holds it once as a whole
+   * path segment or query value, replaced by the original's. Absent for any other URL.
+   */
+  readonly url?: string;
+}
+
 /**
  * Every way a card or a rendered message can be less than the read offered, for a caller that records the
  * message as clickable. A card carries the ones the model knows (`actions_dropped`, `actions_withheld`,
@@ -181,7 +193,7 @@ export interface CardLinks {
  * - `inputs_capped`: the resolve actions the card renders take more distinct inputs than the surface renders
  *   (`inputs`, 5), so some input, a required one included, is not on the message while its button is. A click on
  *   that button can fail for want of the input.
- * - `minimal`: the card is the minimal one (title, headline, status, link), with no resolve buttons: either the
+ * - `minimal`: the card is the minimal one (title, headline, status, link and, on a rendered undo, its line), with no resolve buttons: either the
  *   full message was over the platform's size cap, or `toApprovalCard` could not read the approval.
  * - `actions_dropped`: the read lists an action that the model skipped as invalid (not an object, an id that is
  *   not a string, empty, too long, `nc.open` or a duplicate, inputs that are not an array, or an input of an unknown type, a
@@ -232,6 +244,11 @@ interface CardBase {
   readonly references?: never;
   readonly status: CardStatus;
   readonly links: CardLinks;
+  /**
+   * Rev 24: present where the read says the request undoes another call (`Approval.undo_of`). A renderer says so in a
+   * line under the headline, with a link to `url` when there is one.
+   */
+  readonly undoes?: CardUndoes;
   readonly selfApproval: boolean;
   /** Rev 22: the lines shown beside the call (see `cardNotes`); absent when there are none. */
   readonly notes?: readonly string[];
@@ -446,6 +463,7 @@ function listedActions(listed: readonly unknown[]): { actions: CardAction[]; dro
       id === '' ||
       id.length > MAX_NAME_LENGTH ||
       id === OPEN_ACTION_ID ||
+      id === OPEN_UNDONE_ACTION_ID ||
       seen.has(id)
     ) {
       dropped = true;
@@ -605,6 +623,28 @@ function headlineOf(
 
 /** The feature a deployment lists in `Capabilities.features` when it sets `Approval.available_actions` (rev 15). */
 const AVAILABLE_ACTIONS_FEATURE = 'approvals.available_actions';
+
+/** `open`, the link to the approval `own`, turned into the link to `other` (see `CardUndoes.url`). */
+function linkToOther(open: unknown, own: string, other: string): string | undefined {
+  if (typeof open !== 'string' || own === '' || other === '.' || other === '..') return undefined;
+  const at = open.indexOf(own);
+  if (at === -1 || at !== open.lastIndexOf(own)) return undefined;
+  const before = open.charAt(at - 1);
+  const after = open.charAt(at + own.length);
+  if ((before !== '/' && before !== '=') || !(after === '' || '/?#&'.includes(after)))
+    return undefined;
+  return open.slice(0, at) + encodeURIComponent(other) + open.slice(at + own.length);
+}
+
+/** The `undoes` member of a card: there for any `undo_of` of the read, readable or not. */
+function undoesOf(approval: Approval, open: unknown): { undoes?: CardUndoes } {
+  const member: unknown = approval.undo_of;
+  if (member === undefined || member === null) return {};
+  const id = isRecord(member) ? nonEmptyString(member.approval_id) : undefined;
+  if (id === undefined) return { undoes: {} };
+  const url = linkToOther(open, textOf(approval.id), id);
+  return { undoes: { approvalId: id, ...(url === undefined ? {} : { url }) } };
+}
 
 /** Marks an object as a card. The cast is the one place a card is made: `toApprovalCard` calls it, nothing else does. */
 function seal<T extends ApprovalCard>(card: Omit<T, typeof CARD_BRAND>): T {
@@ -821,6 +861,7 @@ function buildCard(
       line,
     },
     links: { open: options.approvalsUrl },
+    ...undoesOf(approval, options.approvalsUrl),
     selfApproval,
     ...(options.notice === 'already_handled' ? { notice: 'already_handled' as const } : {}),
     degraded,

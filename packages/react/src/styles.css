@@ -255,6 +255,41 @@
   margin-block: 0.5rem;
 }
 
+/*
+ * The count on a tab: a pill set off from the tab's name. The tab lays its parts out in a row, which drops the space
+ * before it, so the gap is a margin. Its colours are the theme's, the other way round on the chosen tab.
+ */
+.nc-root .nc-tab-count {
+  display: inline-block;
+  min-width: 1.75em;
+  margin-inline-start: 0.5em;
+  padding: 0 0.45em;
+  border: 1px solid var(--nc-i-border);
+  border-radius: 999px;
+  background: var(--nc-i-surface);
+  color: var(--nc-i-fg);
+  font-size: 0.85em;
+  line-height: 1.5;
+  text-align: center;
+}
+
+/* By the pressed state, not by the tab's class: that class is the theme's. */
+.nc-root [aria-pressed='true'] .nc-tab-count {
+  border-color: var(--nc-i-accent-fg);
+  background: var(--nc-i-accent-fg);
+  color: var(--nc-i-accent);
+}
+
+/* The chosen tab takes the system's highlight colours there (the theme's rule): the count keeps its shape in them. */
+@media (forced-colors: active) {
+  .nc-root .nc-tab-count,
+  .nc-root [aria-pressed='true'] .nc-tab-count {
+    border-color: currentColor;
+    background: transparent;
+    color: inherit;
+  }
+}
+
 .nc-root .nc-batch {
   display: flex;
   flex-wrap: wrap;
