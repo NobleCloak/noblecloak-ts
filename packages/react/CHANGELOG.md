@@ -1,5 +1,35 @@
 # @noblecloak/react
 
+## 0.16.0
+
+### Minor Changes
+
+- ef9763a: `<Approvals />` can take a request back and says how an approved call went.
+
+  - **Withdraw** on the cards under "Waiting on others", after a second question. `ApprovalsController` gets the optional `withdraw(id)`; without it there is no button. `ApprovalsStore` has it too.
+  - **History** says whether an approved call was not made yet, or was made, and whether it worked, from the outcome record the approval names. Never the record's summary or error. After you approve, the outcome follows the message when it is known within 30 seconds. New optional members `readOutcome` and `followOutcome`, and the type `ApprovalOutcome`.
+  - A title names an `ext:` tool's namespace without `ext:` ("using billing"). A namespace or server that reads as a provider the module names stays in quotes.
+  - The count on a tab (`.nc-tab-count`) has a style of its own.
+
+  If you implement `ApprovalsStore` yourself, add `withdraw`, `readOutcome` and `followOutcome`.
+
+- ef9763a: Contract rev 24: **an approval can say which call it undoes.** One feature, `approvals.undo_of`. A rev 23 deployment does not list it, refuses the new member and never sets the new one.
+
+  **The contract.** `POST /v1/approvals` takes `undo_of: { approval_id, requester_roles? }`, and `Approval.undo_of` names the original on every read. An undo asks what its original was approved under, plus what is asked of its own call; `exclude: requester` bars the original's requester, and also whoever starts the undo. It is its own call, at most one is open for an original, and the duplicate-requests rule does not apply to it. Its caller consumes it and runs the call, or, where the deployment executes the restoring tool, the deployment runs the call once the undo is approved. A refusal is 422 `undo_refused` with a `code`.
+
+  `@noblecloak/spec`: the mock serves the feature, with scenarios for it and a flip that turns each red. `nc-conform` takes `--reversible-approval-id`; the scenario that needs it is skipped as unconfigured without it. One scenario has the deployment run a call of `--proxied-tool`. A `GET` step of a scenario may say `within_seconds` in its `expect`: it is read again until it passes or the time is over.
+
+  `@noblecloak/client`: the generated types regenerate from rev 24. `createApproval` with `undo_of` throws `FeatureNotServedError` before the request on a deployment that does not list `approvals.undo_of`.
+
+  `@noblecloak/react`: a card and the detail say that a request undoes another call and lead to it (`onOpenApproval` on `<ApprovalRequest />`).
+
+  `@noblecloak/cards`: a card of an undo says so on both surfaces, with a link to the original (`ApprovalCard.undoes`), and `CARD_MODEL_VERSION` is 8.
+
+### Patch Changes
+
+- Updated dependencies [ef9763a]
+  - @noblecloak/client@0.21.0
+
 ## 0.15.1
 
 ### Patch Changes
