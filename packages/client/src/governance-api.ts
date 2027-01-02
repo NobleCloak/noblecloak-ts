@@ -130,6 +130,9 @@ const TAGS_FEATURE = 'approvals.tags';
 /** The capability feature a deployment lists when it takes an `opener` statement (rev 22). */
 const OPENER_VIEW_FEATURE = 'approvals.opener_view';
 
+/** The capability feature a deployment lists when an approval can say which call it undoes (rev 24). */
+const UNDO_OF_FEATURE = 'approvals.undo_of';
+
 /** The capability feature a deployment lists when a person may write policies for their own calls (rev 23). */
 const SELF_TIGHTENING_FEATURE = 'policies.self_tightening';
 
@@ -300,14 +303,15 @@ export class GovernanceApi {
   /**
    * Opens an approval for an action (`POST /v1/approvals`): the data is the handle, `created` telling a new
    * obligation from an open one the same call already had. The idempotency key is optional. A non-empty `tags`
-   * needs `approvals.tags` and an `opener` needs `approvals.opener_view`, as for {@link GovernanceApi.decide}; an
-   * empty `tags` is not sent, and a capabilities read for that check that is a problem is returned as this call's
+   * needs `approvals.tags` and an `opener` needs `approvals.opener_view`, as for {@link GovernanceApi.decide}, and
+   * (rev 24) `undo_of` needs `approvals.undo_of`; an empty `tags` is not sent, and a capabilities read for that check that is a problem is returned as this call's
    * own answer.
    */
   createApproval(
     body: CreateApprovalRequest,
     idempotencyKey?: string
   ): Promise<Answer<ApprovalHandle>> {
+    // Rev 24: `undo_of` needs `approvals.undo_of`, checked here since no other call takes it.
     const sent = this.#withoutEmptyTags(body);
     const send = (): Promise<Answer<ApprovalHandle>> =>
       this.#call(
@@ -320,7 +324,10 @@ export class GovernanceApi {
           }),
         (data) => data as ApprovalHandle
       );
-    return this.#guarded(body, send);
+    return this.#guarded(
+      body,
+      body.undo_of === undefined ? send : () => this.#requiring(UNDO_OF_FEATURE, send)
+    );
   }
 
   /** Declares an agent of the organisation (`POST /v1/agents`). The idempotency key is optional. */

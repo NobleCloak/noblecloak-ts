@@ -9,7 +9,7 @@ import type { Translate } from './labels.js';
 import { useNc } from './slots.js';
 
 export interface FocusedRequestProps {
-  /** The controller's open detail: the request a host opened by id that the tab shown does not list. */
+  /** The controller's open detail: the request opened by id that the tab shown does not list. */
   readonly detail: ApprovalDetailState;
   readonly controller: ApprovalsController;
   readonly t: Translate;
@@ -17,13 +17,15 @@ export interface FocusedRequestProps {
   readonly headingId: string;
   readonly onSignIn: () => void;
   readonly onResolved: (id: string, decision: 'approved' | 'denied') => void;
+  /** Opens the original of an undo (see `CardListProps.onOpenOriginal`). */
+  readonly onOpenOriginal: (id: string) => void;
   /** Called by Close, after `closeDetail`, so focus can go somewhere that stays. */
   readonly onClosed: () => void;
 }
 
 /**
- * The request a host opened by id (`openDetail`, a deep link) that no tab shown lists, above the tabs, in every state
- * of its read. With an approval it is a card like any other, decided there. Without one, the card says what the read
+ * The request opened by id (`openDetail`: a host's deep link, or the original of an undo) that no tab shown lists,
+ * above the tabs, in every state of its read. With an approval it is a card like any other, decided there. Without one, the card says what the read
  * gave, in the detail's own words: loading, gone, not allowed, unavailable or failed (with a retry that calls
  * `retryDetail`), or signed out (with the sign-in button). Close calls `closeDetail` in every state.
  */
@@ -35,6 +37,7 @@ export function FocusedRequest({
   headingId,
   onSignIn,
   onResolved,
+  onOpenOriginal,
   onClosed,
 }: FocusedRequestProps) {
   const { Button, Card } = useNc();
@@ -71,6 +74,7 @@ export function FocusedRequest({
           retryKey="detailRetryNow"
           onSignIn={onSignIn}
           onResolved={onResolved}
+          onOpenOriginal={onOpenOriginal}
         />
         {close}
       </div>

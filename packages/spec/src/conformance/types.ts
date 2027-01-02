@@ -301,6 +301,13 @@ export interface HttpStep {
      * at 50 pages, and that is a failure.
      */
     readonly follow_pages?: true;
+    /**
+     * Rev 24: the deployment has this many seconds to come to the expected answer: the read is sent again, once a
+     * second, until the step passes, and the last read decides. For what a deployment does by itself after an answer
+     * (running an approved undo). On a `GET` step only. Where the target offers mock control one read decides, since
+     * the mock does nothing between two requests.
+     */
+    readonly within_seconds?: number;
   };
   /** Variables to save from the body: name -> dotted path, or `$` for the whole body. */
   readonly save?: Readonly<Record<string, string>>;
@@ -607,6 +614,7 @@ export const OPTIONAL_FIXTURES = [
   'approver_owned_approval_id',
   'built_in_tool_id',
   'over_limit_approval_id',
+  'reversible_approval_id',
 ] as const;
 export type OptionalFixture = (typeof OPTIONAL_FIXTURES)[number];
 
@@ -691,6 +699,13 @@ export interface Target {
      * `${over_limit_approval_id}`; without it the scenario that reads it is skipped as unconfigured.
      */
     readonly over_limit_approval_id?: string;
+    /**
+     * Rev 24 (`nc-conform --reversible-approval-id`): the id of a used (`consumed`) approval that the `creator_user`
+     * user opened, of a tool whose way of being undone the deployment knows, and which no call of `proxied_tool`
+     * undoes. Bound as `${reversible_approval_id}`; without it the scenario of `not_a_reversal` is skipped as
+     * unconfigured.
+     */
+    readonly reversible_approval_id?: string;
   };
   /**
    * The deployment implements no `on_deny` on its policies (`nc-conform --no-on-deny`). The scenario that expects

@@ -1837,6 +1837,97 @@ describe('following pages (rev 13)', () => {
   });
 });
 
+describe('waiting for what a deployment does by itself (rev 24, within_seconds)', () => {
+  const scenario = (method = 'GET', within: unknown = 5): Scenario =>
+    ({
+      id: 's',
+      title: 't',
+      tags: ['both'],
+      steps: [
+        {
+          request: { method, path: '/v1/principals?type=role' },
+          expect: {
+            status: 200,
+            within_seconds: within,
+            body: [{ path: 'data.0.id', equals: 'done' }],
+          },
+        },
+      ],
+    }) as unknown as Scenario;
+
+  /** Runs the scenario where read number `doneAt` is the first to answer `done`, on a clock of its own. */
+  const run = async (doneAt: number, target: object = {}) => {
+    let reads = 0;
+    let at = 0;
+    const sleeps: number[] = [];
+    const result = await runScenario(scenario(), {
+      target: {
+        baseUrl: 'http://x',
+        deployment: 'hosted',
+        tokens: { creator: 't' },
+        fetch: () => {
+          reads += 1;
+          const id = reads >= doneAt ? 'done' : 'not yet';
+          return Promise.resolve(
+            new Response(
+              JSON.stringify({
+                data: [{ id, kind: 'role', display_name: id }],
+                meta: { request_id: 'req_1', deployment: 'hosted', next: null },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } }
+            )
+          );
+        },
+        ...target,
+      } as unknown as Target,
+      index: new SpecIndex(loadCommittedDocument()),
+      advertised: new Set<Family>(['principals']),
+      exercised: new Set<string>(),
+      corpus: [],
+      clock: {
+        now: () => at,
+        sleep: (ms) => {
+          sleeps.push(ms);
+          at += ms;
+          return Promise.resolve();
+        },
+      },
+    });
+    return { result, reads, sleeps };
+  };
+
+  it('reads again until the step passes, and keeps no failure of the reads before', async () => {
+    const { result, reads, sleeps } = await run(3);
+    expect([result.outcome, result.failures]).toEqual(['passed', []]);
+    expect([reads, sleeps]).toEqual([3, [1000, 1000]]);
+  });
+
+  it('fails on what the last read said once the time is over', async () => {
+    const { result, reads } = await run(100);
+    expect(result.outcome).toBe('failed');
+    expect(result.failures).toHaveLength(1);
+    expect(reads).toBe(6);
+  });
+
+  it('reads once where the target offers mock control', async () => {
+    const { result, reads } = await run(2, { mockControl: 'http://x/control' });
+    expect([result.outcome, reads]).toEqual(['failed', 1]);
+  });
+
+  it('is refused at load on a write, in a cleanup too, and with no positive number', () => {
+    const load = (s: Scenario) => () => {
+      assertRestrictions(s, 'f');
+    };
+    expect(load(scenario())).not.toThrow();
+    expect(load(scenario('POST'))).toThrow(/within_seconds 5/);
+    expect(load(scenario('GET', 0))).toThrow(/within_seconds 0/);
+    expect(load(scenario('GET', '5'))).toThrow(/within_seconds "5"/);
+    expect(
+      load({ ...scenario(), cleanup: scenario('DELETE').steps as Scenario['cleanup'] } as Scenario)
+    ).toThrow(/cleanup 1: within_seconds/);
+  });
+});
+
 describe('the problem types of rev 3', () => {
   // The scenario files, plus the generated every-route scenario for header_identity_rejected.
   const expected = (): string[] =>

@@ -175,6 +175,18 @@ export interface MockOptions {
    */
   readonly openerView?: boolean;
   /**
+   * Rev 24: whether the mock serves `approvals.undo_of`, where it serves approvals. `false` starts it as a rev 23
+   * deployment: an `undo_of` member is 400 `invalid_request` and the feature is not advertised. Where it is served, the
+   * callers that may send `opener` are the ones that may state `requester_roles`. Absent: served.
+   */
+  readonly undoOf?: boolean;
+  /**
+   * Rev 24: what the mock knows about how calls are undone, the restoring tool by the original's tool: an undo of a
+   * call of a tool listed here that is a call of another is 422 `undo_refused` `not_a_reversal`. Absent: it knows one,
+   * `MOCK_REVERSIBLE_TOOL_REF`, undone by `MOCK_REVERSAL_TOOL_REF`; neither is seeded, so a caller registers them.
+   */
+  readonly reversals?: Readonly<Record<string, string>>;
+  /**
    * Rev 23: whether the mock serves `approvals.arguments_kept`, where it serves approvals. `false` starts it as a rev 22
    * deployment: the arguments are cleared in every final state and the feature is not advertised. Absent: served.
    */
@@ -394,12 +406,17 @@ export interface MockTokens {
    * resolve what this person asks for. As `external_person` in everything else.
    */
   readonly external_approver: string;
+  /** Rev 24: a person as `external_person`, acting through another caller. */
+  readonly external_elsewhere: string;
   /** Rev 23: the `approver`'s own user (same `sub`), with a token issued to the approver surface. */
   readonly approver_from_surface: string;
 }
 
 /** The default `client_id` of the mock's approver surface. */
 export const APPROVER_SURFACE_CLIENT = 'noblecloak-approvals-module';
+/** Rev 24: the tool whose reversal the mock knows by default, and that reversal (see `MockOptions.reversals`). */
+export const MOCK_REVERSIBLE_TOOL_REF = 'ext:mock:reversible';
+export const MOCK_REVERSAL_TOOL_REF = 'ext:mock:reverse';
 
 /** The reference of a tool the mock dispatches under another identity: `POST /v1/tools` for it is `tool_ref_in_use`. */
 export const TOOL_REF_IN_USE = 'mcp:gateway:aliased_tool';
@@ -716,6 +733,9 @@ const ARGUMENT_VIEWS_FEATURE = 'approvals.argument_views';
 const OPENER_VIEW_FEATURE = 'approvals.opener_view';
 /** Rev 22: the feature that says a fact path may hold `[*]`. */
 const FACTS_WILDCARD_FEATURE = 'tools.facts_wildcard';
+const UNDO_OF_FEATURE = 'approvals.undo_of';
+/** Rev 24: the caller an external person acts through where their token names none. */
+const USUAL_CALLER = 'edge';
 /** Rev 23: the feature that says a final approval keeps the arguments it showed. */
 const ARGUMENTS_KEPT_FEATURE = 'approvals.arguments_kept';
 /** Rev 23: the feature that says a person may write policies that tighten their own calls. */
@@ -855,6 +875,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   const viewsServed = (): boolean => requirementsServed() && options.argumentViews !== false;
   /** Rev 22: `approvals.opener_view` is served where approvals are, unless `MockOptions.openerView` is `false`. */
   const openerServed = (): boolean => served.has('approvals') && options.openerView !== false;
+  /** Rev 24: `approvals.undo_of` is served where approvals are, unless `MockOptions.undoOf` is `false`. */
+  const undoServed = (): boolean => served.has('approvals') && options.undoOf !== false;
+  const reversals: Readonly<Record<string, string>> = options.reversals ?? {
+    [MOCK_REVERSIBLE_TOOL_REF]: MOCK_REVERSAL_TOOL_REF,
+  };
   /** Rev 22: `tools.facts_wildcard` is served unless `MockOptions.factsWildcard` is `false`. */
   const wildcardServed = (): boolean => options.factsWildcard !== false;
   /** Rev 23: `approvals.arguments_kept` is served where approvals are, unless `MockOptions.argumentsKept` is `false`. */
@@ -1789,6 +1814,25 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     }
     return best?.config.org_admin_break_glass !== false;
   };
+  /** Rev 24: the approval of the call an undo reverses; undefined on every other approval. */
+  const originalOf = (o: Obligation): Obligation | undefined =>
+    o.undo === undefined ? undefined : state.obligations.get(o.undo.of);
+  /**
+   * The subs that `exclude: [requester]` bars on `o`: its requester side (see `requesterSubs`) and, rev 24, on an undo,
+   * the requester side of the original as well.
+   */
+  const excludedSubs = (o: Obligation): readonly string[] => {
+    const original = originalOf(o);
+    if (original === undefined) return requesterSubs(o);
+    return [
+      ...(broken('undo_starter_not_barred') ? [] : requesterSubs(o)),
+      ...(broken('undo_original_requester_not_barred')
+        ? []
+        : broken('undo_bars_only_the_originals_creator')
+          ? [original.creatorSub]
+          : requesterSubs(original)),
+    ];
+  };
   /**
    * Rev 16: how `reader` may satisfy requirement `r` of `o`, or undefined when it may not: `listed` when it holds a
    * role or is the user `r` lists (with none listed, when it is an administrator of the organisation), `break_glass`
@@ -1802,7 +1846,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
   ): 'listed' | 'break_glass' | undefined => {
     if (
       r.exclude.includes('requester') &&
-      isRequesterSide(reader, o) &&
+      reader.org === o.org &&
+      excludedSubs(o).includes(reader.sub) &&
       !broken('exclude_requester_ignored')
     )
       return undefined;
@@ -1836,7 +1881,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       if (!('user' in a)) return undefined;
       holders.add(a.user);
     }
-    if (r.exclude.includes('requester')) for (const sub of requesterSubs(o)) holders.delete(sub);
+    if (r.exclude.includes('requester')) for (const sub of excludedSubs(o)) holders.delete(sub);
     for (const answered of r.approvals) holders.delete(answered.by.id);
     return holders.size < r.needed - r.approvals.length ? holders.size : undefined;
   };
@@ -1894,8 +1939,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     // its service principal's approvals it reads as their owner, never as an approver.
     reader.sub !== OWNER_SUB &&
     // Rev 14: a deployment-applied approval changes the organisation's policies, so only an administrator
-    // approves it. The defect lets any user who is eligible for an ordinary approval approve it.
-    (!isDeploymentApplied(o.toolRef) ||
+    // approves it. The defect lets any user who is eligible for an ordinary approval approve it. Rev 24: nor does
+    // anyone else approve an undo of one.
+    (!(isDeploymentApplied(o.toolRef) || isDeploymentApplied(originalOf(o)?.toolRef ?? '')) ||
       isOrganisationAdmin(reader) ||
       broken('proposal_approved_by_non_admin'));
   /** Rev 14: the approvers of a deployment-applied approval, an administrator user of the organisation. */
@@ -1940,12 +1986,34 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     for (const wake of state.waiters.get(o.id) ?? []) wake();
   };
 
+  /**
+   * Rev 24: an approved undo whose restoring tool the deployment executes is run by the deployment, once its creator's
+   * link does not block it, and is then consumed. The mock executes nothing and reports no outcome for it. True when
+   * this call consumed it.
+   */
+  const runUndo = (o: Obligation): boolean => {
+    if (
+      o.undo === undefined ||
+      o.state !== 'approved' ||
+      o.executor !== 'proxy' ||
+      blockedOn(o) !== undefined ||
+      broken('undo_left_to_its_caller')
+    )
+      return false;
+    o.state = 'consumed';
+    o.consumedAt = state.now();
+    state.lastConsumed.set(o.identityKey, o.consumedAt);
+    clearArguments(o);
+    return true;
+  };
+
+  /** What time and links have changed of `o` since it was last read: it expired, or (rev 24) `runUndo` can run it. */
   const expireIfDue = (o: Obligation): void => {
     if (isOpenState(o) && state.now().getTime() >= o.expiresAt.getTime()) {
       o.state = 'expired';
       clearArguments(o);
       notify(o);
-    }
+    } else if (runUndo(o)) notify(o);
   };
 
   const findOpen = (identity: string): Obligation | undefined => {
@@ -2354,6 +2422,11 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     readonly stopped_at?: number;
     readonly approvers?: readonly number[];
   }
+  /** `undo_of` of a request the schema accepted (rev 24). */
+  interface UndoOfRequest {
+    readonly approval_id: string;
+    readonly requester_roles?: readonly string[];
+  }
   const evaluatedOf = (body: Obj): readonly Evaluated[] =>
     isObj(body.opener) && Array.isArray(body.opener.evaluated)
       ? (body.opener.evaluated as Evaluated[])
@@ -2384,7 +2457,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
    * twice, one that does not exist, is no `tool_invocation` policy or does not match the call; a `rule` its version
    * lacks or that does not ask; a `stopped_at` its version lacks or beside `rule`; neither of the two where the mode
    * is `always_allow`; an approver index past the list that applies. A version that is not the published one is 409
-   * `policy_changed`.
+   * `policy_changed`. Rev 24: on an undo, a policy that matches the call for the original's requester may be named too;
+   * with an original the caller may not name, any policy that covers the tool, since `undoOf` then refuses the call.
    */
   const evaluatedRefused = (c: Ctx, body: Obj, at = ''): Response | undefined => {
     const items = evaluatedOf(body);
@@ -2393,7 +2467,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     const tool = callableToolOf(c, String(action.tool_ref));
     if (tool === undefined) return undefined;
     const p = principalOf(c);
-    const holder = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
+    const caller = callerHolder(p, isObj(body.actor) ? body.actor : {}, false);
+    const undone = body.undo_of as UndoOfRequest | undefined;
+    const original = undone === undefined ? undefined : undoableOriginal(c, undone.approval_id);
+    const requester: Holder =
+      undone === undefined || broken('undo_opener_names_only_the_starters')
+        ? () => false
+        : original === undefined
+          ? () => true
+          : originalRequester(original, undone.requester_roles);
+    const holder: Holder = (subject) => caller(subject) || requester(subject);
     const named = new Set<string>();
     for (const [i, item] of items.entries()) {
       const where = `${at}opener.evaluated[${String(i)}]`;
@@ -2443,6 +2526,239 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     return undefined;
   };
 
+  // ---- undo (rev 24) ---------------------------------------------------------------------------
+  type UndoCode =
+    | 'original_not_found'
+    | 'original_not_used'
+    | 'original_is_undo'
+    | 'already_undone'
+    | 'undo_pending'
+    | 'denied'
+    | 'not_a_reversal';
+  const UNDO_DETAIL: Readonly<Record<UndoCode, string>> = {
+    original_not_found: 'There is no approval with that id to undo.',
+    original_not_used: 'The approval named was never approved and used.',
+    original_is_undo: 'The approval named is itself an undo.',
+    already_undone: 'An undo of that call was already used.',
+    undo_pending: 'An undo of that call is already open.',
+    denied: 'The restoring call is denied.',
+    not_a_reversal: 'This call does not undo a call of that tool.',
+  };
+  const undoRefusal = (c: Ctx, code: UndoCode): Response =>
+    problem(c, 422, 'undo_refused', UNDO_DETAIL[code], { code });
+
+  /**
+   * Why `org` opens no undo of `originalId` under `identity`: one was already used, unless the outcome reported for
+   * it is `failed`, or another one is open. The open one of `identity` is joined instead.
+   */
+  const undoTaken = (
+    org: string,
+    originalId: string,
+    identity: string
+  ): 'already_undone' | 'undo_pending' | undefined => {
+    let pending = false;
+    for (const o of state.obligations.values()) {
+      if (o.org !== org || o.undo?.of !== originalId) continue;
+      expireIfDue(o);
+      if (o.state === 'consumed' && !broken('undo_used_again')) {
+        const reported = state.records.find((r) => r.id === o.outcomeRecordId)?.outcome;
+        const status = isObj(reported) ? reported.status : undefined;
+        const ran =
+          status === 'failed'
+            ? broken('undo_failed_outcome_counts')
+            : !(status === 'unknown' && broken('undo_unknown_outcome_ignored'));
+        if (ran) return 'already_undone';
+      }
+      if (isOpenState(o) && o.identityKey !== identity && !broken('undo_second_open'))
+        pending = true;
+    }
+    return pending ? 'undo_pending' : undefined;
+  };
+
+  /**
+   * The approval `id` names, where the caller may undo its call: one of its organisation that it sees and, for a
+   * person known only through a caller, one opened through that same caller.
+   */
+  const undoableOriginal = (c: Ctx, id: string): Obligation | undefined => {
+    const p = principalOf(c);
+    const o = state.obligations.get(id);
+    if (o === undefined) return undefined;
+    if (!seesApproval(p, o) && !broken('undo_original_visibility_unchecked')) return undefined;
+    if (
+      p.external !== undefined &&
+      (o.external === undefined ||
+        (o.external.caller ?? USUAL_CALLER) !== (p.external.caller ?? USUAL_CALLER)) &&
+      !broken('undo_original_of_another_caller_accepted')
+    )
+      return undefined;
+    expireIfDue(o);
+    return o;
+  };
+
+  /** Who the original's requester is to the policies: the roles the caller states, else the ones the mock knows. */
+  const originalRequester = (
+    original: Obligation,
+    roles: readonly string[] | undefined
+  ): Holder => {
+    const known = subjectHolder(original.org, {
+      type: original.creatorKind,
+      id: original.creatorSub,
+    });
+    if (roles === undefined || broken('undo_requester_roles_ignored')) return known;
+    return (subject) =>
+      subject.type === 'role'
+        ? subject.id === EVERYONE_ROLE || roles.includes(String(subject.id))
+        : known(subject);
+  };
+
+  /**
+   * Whether the call of `tool` with `args` is denied to `holder`: a published `tool_invocation` policy that covers
+   * it, self policies included, says `deny` or `not_granted`. Where none that matches is rule-bearing, the tool's own
+   * mode denies too, as it decides such a call. A policy `evaluated` names with neither `rule` nor `stopped_at` was
+   * decided by its `mode`, so a `deny` or `not_granted` mode denies, whatever its rules say of a call with no facts.
+   */
+  const deniedTo = (
+    org: string,
+    tool: ToolRow,
+    args: Obj | undefined,
+    evaluated: readonly Evaluated[],
+    holder: Holder
+  ): boolean => {
+    const facts = readFacts(args, tool.facts);
+    const ruleBearing = ruleBearingMembers();
+    let decidedByRules = false;
+    for (const row of state.policies.values()) {
+      if (row.org !== org) continue;
+      const version = inForce(String(row.id));
+      if (version?.kind !== 'tool_invocation' || !targetsCover(version.targets, tool.tool_ref))
+        continue;
+      if (
+        personOf(row) === undefined
+          ? !version.subjects.some((subject) => holder(subject))
+          : !selfApplies(version, holder)
+      )
+        continue;
+      if (ruleBearing.some((member) => version.config[member] !== undefined)) decidedByRules = true;
+      const modeDecided =
+        !broken('undo_opener_deny_ignored') &&
+        evaluated.some(
+          (e) =>
+            e.policy.id === String(row.id) && e.rule === undefined && e.stopped_at === undefined
+        );
+      const result = modeDecided
+        ? String(version.config.mode)
+        : evaluatePolicy(version.config, facts).result;
+      if (result === 'deny' || result === 'not_granted') return true;
+    }
+    return !decidedByRules && tool.mode === 'deny';
+  };
+
+  /**
+   * What an undo of `original` must meet: the requirements the original was approved under, unmet, then those
+   * `asked` of this call that are none of them (by `requirementKey`). Undefined where there are none of either.
+   */
+  const undoRequirements = (
+    original: Obligation,
+    asked: readonly Requirement[] | undefined
+  ): Requirement[] | undefined => {
+    const held = broken('undo_drops_original_requirements') ? [] : (original.requirements ?? []);
+    const out: Requirement[] = held.map((r, i) => ({
+      ...r,
+      id: `r${String(i + 1)}`,
+      policies: [...r.policies],
+      met: false,
+      approvals: [],
+    }));
+    for (const r of broken('undo_drops_todays_asks') ? [] : (asked ?? [])) {
+      const same = out.find((x) => requirementKey(x) === requirementKey(r));
+      if (same === undefined) {
+        out.push({ ...r, id: `r${String(out.length + 1)}` });
+        continue;
+      }
+      for (const policy of r.policies)
+        if (!same.policies.some((x) => x.id === policy.id && x.version === policy.version))
+          same.policies.push(policy);
+    }
+    return out.length > 0 ? out : undefined;
+  };
+
+  /** The refusals of an `undo_of` member read before the schema: unserved, and roles from a caller that may not. */
+  const undoMemberRefused = (c: Ctx, body: Obj): Response | undefined => {
+    if (body.undo_of === undefined) return undefined;
+    if (!undoServed() && !broken('undo_of_taken_unlisted'))
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        'undo_of: this deployment does not take it (approvals.undo_of is not listed).',
+        { member: 'undo_of' }
+      );
+    const caller = principalOf(c);
+    if (
+      isObj(body.undo_of) &&
+      body.undo_of.requester_roles !== undefined &&
+      caller.kind !== 'service' &&
+      caller.external === undefined &&
+      !broken('undo_roles_open_to_anyone')
+    )
+      return problem(c, 403, 'forbidden', "This caller may not state people's roles.");
+    return undefined;
+  };
+
+  /**
+   * The undo `body` asks for, of the call of `tool`: what `openObligation` is given, or the refusal of the original
+   * named or of the restoring call, the digest of a call the deployment would have to run included. `ruled` is what
+   * the matching policies ask of this call.
+   */
+  const undoOf = (
+    c: Ctx,
+    body: Obj,
+    tool: ToolRow,
+    ruled: ReturnType<typeof ruledDecision>
+  ):
+    | { undo: NonNullable<Obligation['undo']>; requirements: Requirement[] | undefined }
+    | Response => {
+    const p = principalOf(c);
+    const { approval_id: id, requester_roles: roles } = body.undo_of as UndoOfRequest;
+    const action = body.action as Obj;
+    // The deployment runs the call itself once the undo is approved, so it needs the arguments and not their digest.
+    if (
+      tool.transport !== 'external' &&
+      action.arg_digest !== undefined &&
+      !broken('undo_digest_accepted')
+    )
+      return problem(
+        c,
+        400,
+        'invalid_request',
+        'undo_of: the deployment executes this tool, so the call needs its arguments and not a digest.',
+        { member: 'undo_of' }
+      );
+    const original = undoableOriginal(c, id);
+    if (original === undefined) return undoRefusal(c, 'original_not_found');
+    if (original.undo !== undefined && !broken('undo_of_undo_accepted'))
+      return undoRefusal(c, 'original_is_undo');
+    if (original.state !== 'consumed' && !broken('undo_unused_original_accepted'))
+      return undoRefusal(c, 'original_not_used');
+    const reversal = reversals[original.toolRef];
+    if (reversal !== undefined && reversal !== tool.tool_ref && !broken('undo_reversal_unchecked'))
+      return undoRefusal(c, 'not_a_reversal');
+    const args = isObj(action.arguments) ? action.arguments : undefined;
+    const named = evaluatedOf(body);
+    if (
+      !broken('undo_deny_ignored') &&
+      (deniedTo(p.org, tool, args, named, callerHolder(p, {}, false)) ||
+        (!broken('undo_deny_ignores_requester') &&
+          deniedTo(p.org, tool, args, named, originalRequester(original, roles))))
+    )
+      return undoRefusal(c, 'denied');
+    const own = broken('undo_exempts_own_tool') && tool.tool_ref === original.toolRef;
+    return {
+      undo: { of: original.id },
+      requirements: undoRequirements(original, own ? undefined : ruled?.requirements),
+    };
+  };
+
   /**
    * Opens an obligation, or returns the open one. A Response is a refusal; `rejectedDuplicate` is the
    * rejected-duplicate rule's refusal, which a decision answers `deny` and `POST /v1/approvals` 409.
@@ -2473,6 +2789,8 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       views?: ApprovalView[];
       /** Rev 22: what an opener sent in place of the arguments. */
       opener?: Opener;
+      /** Rev 24: set on an undo (see `Obligation.undo`). */
+      undo?: NonNullable<Obligation['undo']>;
     }
   ):
     | { obligation: Obligation; created: boolean }
@@ -2501,7 +2819,16 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       identityOf(p.org, args.scope.key, args.tool.tool_ref, args.digest, args.door) +
       (broken('tags_in_identity') && callerTags.length > 0
         ? `|tags:${[...callerTags].sort().join(',')}`
-        : '');
+        : '') +
+      // Rev 24: an undo is its own call, apart from the same call that reverses nothing and from an undo of
+      // another original.
+      (args.undo === undefined || broken('undo_joins_ordinary')
+        ? ''
+        : `|undo:${broken('undo_joins_another_original') ? '' : args.undo.of}`);
+    if (args.undo !== undefined) {
+      const taken = undoTaken(p.org, args.undo.of, identity);
+      if (taken !== undefined) return undoRefusal(c, taken);
+    }
     const existing = args.split === true ? undefined : findOpen(identity);
     // Rev 16: a pending approval that lacks requirements this call sets gains them, unmet. An approved one is
     // joined as it is: it keeps the requirements it was approved under.
@@ -2564,9 +2891,12 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
     }
     // Nothing open: an identical call a resolver rejected within the window is refused, or reopened
     // carrying the count, as the organisation's duplicate-requests setting says.
-    const verdict = subjectToDuplicateRule(p, args.scope)
-      ? duplicateVerdict(duplicateSetting(p.org).config, identity)
-      : undefined;
+    // Rev 24: the rule never applies to an undo: a person may ask again after a rejection.
+    const verdict =
+      subjectToDuplicateRule(p, args.scope) &&
+      (args.undo === undefined || broken('undo_duplicate_rule_applied'))
+        ? duplicateVerdict(duplicateSetting(p.org).config, identity)
+        : undefined;
     if (verdict?.kind === 'deny') return { rejectedDuplicate: { approvalId: verdict.approvalId } };
     const now = stamp();
     const o: Obligation & { explicit?: boolean } = {
@@ -2624,6 +2954,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       preview: undefined,
       applying: false,
       explicit: args.continuation !== undefined,
+      ...(args.undo === undefined ? {} : { undo: args.undo }),
       ...(args.requirements === undefined ? {} : { requirements: args.requirements }),
       // Rev 21: policy tags first, then the caller's, the earliest 8 kept. The defect puts the caller's first.
       tags: broken('policy_tags_after_caller')
@@ -3292,6 +3623,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
           (reader.scopes.includes(USER_RESOLVE_SCOPE) || broken('over_by_ignores_resolve_scope')));
       out.over_limits = o.overLimits.map((limit) => (told ? limit : without(limit, 'over_by')));
     }
+    // Rev 24: the call this one reverses, by its approval's id alone, on every representation.
+    if (o.undo !== undefined && !broken('undo_of_missing'))
+      out.undo_of = { approval_id: o.undo.of };
     // Rev 14: what approving would change, on the single read of a pending approval, to a reader who may approve
     // it. The defect shows it to every reader who sees the approval.
     if (
@@ -3513,7 +3847,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
             'identity_not_accepted',
             'An approval id is an identity assertion and is not accepted from a body.'
           )
-        : (bodyTagsRefused(c, body) ?? openerRefused(c, body))
+        : (bodyTagsRefused(c, body) ?? openerRefused(c, body) ?? undoMemberRefused(c, body))
     );
     if ('response' in parsed) return parsed.response;
     const body = parsed.body;
@@ -3548,6 +3882,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         : ruled === undefined
           ? fixturePolicyTags(c, body, tool)
           : ruled.tags;
+    const undone = body.undo_of === undefined ? undefined : undoOf(c, body, tool, ruled);
+    if (undone instanceof Response) return undone;
+    // Rev 24: an undo carries its original's requirements beside what is asked of this call.
+    const requirements = undone === undefined ? ruled?.requirements : undone.requirements;
     const opened = openObligation(c, {
       tool,
       digest: await digestOf(action),
@@ -3557,9 +3895,9 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       agentId: proposed?.proposal.agent?.id,
       arguments: isObj(action.arguments) ? action.arguments : undefined,
       door: 'approvals',
-      ...(ruled?.requirements === undefined
-        ? {}
-        : { policy: ruled.policy, requirements: ruled.requirements }),
+      ...(ruled?.requirements === undefined ? {} : { policy: ruled.policy }),
+      ...(requirements === undefined ? {} : { requirements }),
+      ...(undone === undefined ? {} : { undo: undone.undo }),
       ...(ruled?.views === undefined ? {} : { views: ruled.views }),
       ...(opener === undefined ? {} : { opener }),
       // Rev 21: the policy tags a step-up of the same call would carry, then the caller's.
@@ -4001,6 +4339,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         clearArguments(o);
       }
     }
+    runUndo(o);
     notify(o);
     return ok(c, view(o, p));
   };
@@ -8161,6 +8500,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       // wherever it registers tools.
       ...(viewsServed() ? [ARGUMENT_VIEWS_FEATURE] : []),
       ...(openerServed() ? [OPENER_VIEW_FEATURE] : []),
+      ...(undoServed() ? [UNDO_OF_FEATURE] : []),
       ...(wildcardServed() ? [FACTS_WILDCARD_FEATURE] : []),
       // Rev 23: what a finished approval showed, wherever it serves approvals; self policies and availability where it
       // authors policies; and each user's own link (rev 11), on an edge mock too when it is started so.
@@ -8276,7 +8616,7 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
         exp?: number;
         issuer?: MockIssuer;
         /** Rev 23: a person known only through the caller that holds the token. */
-        external?: { member?: string };
+        external?: { member?: string; caller?: string };
       } = {}
     ): Promise<string> => {
       const kind = extra.kind ?? 'user';
@@ -8340,6 +8680,10 @@ export async function createMock(options: MockOptions = {}): Promise<Mock> {
       external_person: await mint(EXTERNAL_PERSON_SUB, { external: {}, scope: '' }),
       external_approver: await mint(EXTERNAL_APPROVER_SUB, {
         external: { member: APPROVER_SUB },
+        scope: '',
+      }),
+      external_elsewhere: await mint('user_elsewhere_at_an_edge', {
+        external: { caller: 'another' },
         scope: '',
       }),
       approver_from_surface: await mint(APPROVER_SUB, { clientId: config.approverSurfaceClient }),

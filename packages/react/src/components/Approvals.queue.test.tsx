@@ -36,7 +36,7 @@ describe('the queue', () => {
     const cards = within(list).getAllByRole('article');
     expect(cards).toHaveLength(2);
     expect(within(at(cards, 0)).getByRole('heading', { level: 3 }).textContent).toBe(
-      someoneWants('tool 1', 'ext:billing')
+      someoneWants('tool 1', 'billing')
     );
     expect(at(cards, 0).querySelector('.nc-pill')?.textContent).toBe('delete');
     // The whole tool reference stays on the card, so tools that read alike are told apart; the digest is in the raw view.

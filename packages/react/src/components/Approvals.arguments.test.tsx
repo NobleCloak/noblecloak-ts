@@ -178,7 +178,7 @@ describe('T17: a card renders the arguments', () => {
       })
     );
     expect(screen.getByRole('heading', { level: 3 }).textContent).toBe(
-      someoneWants('issue refund', 'ext:billing')
+      someoneWants('issue refund', 'billing')
     );
     expect(screen.getByRole('button', { name: 'Approve' })).toBeDefined();
     fireEvent.click(screen.getByRole('button', { name: 'Show details' }));

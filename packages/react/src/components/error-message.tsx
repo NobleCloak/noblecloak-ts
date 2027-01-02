@@ -9,8 +9,9 @@ import { useNc } from './slots.js';
 /**
  * Where the error arose. `read`: loading the request, which the store retries by itself. `decision`: an
  * Approve or Deny that failed, which nothing re-sends, so the wording must not say it is being retried.
+ * `withdrawal`: a Withdraw that failed, which nothing re-sends either.
  */
-export type ErrorContext = 'read' | 'decision';
+export type ErrorContext = 'read' | 'decision' | 'withdrawal';
 
 /** The sentence for an error, chosen from its kind and code, never from the server's prose. */
 export function errorText(
@@ -39,12 +40,10 @@ export function errorText(
         return seconds === undefined
           ? t('errorEligibilityLookup')
           : t('errorEligibilityLookupAfter', { seconds });
-      // A decision is not re-sent, so a wait the service named is said; a read is retried by the store.
-      if (context === 'decision')
-        return seconds === undefined
-          ? t('errorUnavailableDecision')
-          : t('errorUnavailableAfter', { seconds });
-      return t('errorUnavailable');
+      // A read is retried by the store. A decision or a withdrawal is not re-sent, so a wait the service named is said.
+      if (context === 'read') return t('errorUnavailable');
+      if (seconds !== undefined) return t('errorUnavailableAfter', { seconds });
+      return t(context === 'decision' ? 'errorUnavailableDecision' : 'errorUnavailableWithdrawal');
     }
     case 'network':
       return error.code === 'token_unavailable' ? t('errorTokenUnavailable') : t('errorNetwork');

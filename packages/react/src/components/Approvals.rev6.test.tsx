@@ -336,12 +336,12 @@ describe('approving several at once', () => {
     expect(screen.queryByRole('button', { name: /Approve selected/ })).toBeNull();
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'billing')}`,
       })
     );
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 3', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 3', 'billing')}`,
       })
     );
     await user.click(screen.getByRole('button', { name: 'Approve selected (2)' }));
@@ -371,7 +371,7 @@ describe('approving several at once', () => {
     renderController(fakeController({ approvals: queueRows(2, noArguments), approveMany }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'billing')}`,
       })
     );
     await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
@@ -380,7 +380,7 @@ describe('approving several at once', () => {
     await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 2', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 2', 'billing')}`,
       })
     );
     expect(screen.queryByRole('button', { name: /Confirm approving/ })).toBeNull();
@@ -412,7 +412,7 @@ describe('approving several at once', () => {
     for (const n of [1, 2])
       await user.click(
         screen.getByRole('checkbox', {
-          name: `Select: ${someoneWants(`tool ${String(n)}`, 'ext:billing')}`,
+          name: `Select: ${someoneWants(`tool ${String(n)}`, 'billing')}`,
         })
       );
     await user.click(screen.getByRole('button', { name: 'Approve selected (2)' }));
@@ -424,7 +424,7 @@ describe('approving several at once', () => {
     for (const n of [1, 2])
       await user.click(
         screen.getByRole('checkbox', {
-          name: `Select: ${someoneWants(`tool ${String(n)}`, 'ext:billing')}`,
+          name: `Select: ${someoneWants(`tool ${String(n)}`, 'billing')}`,
         })
       );
     await user.click(screen.getByRole('button', { name: 'Approve selected (2)' }));
@@ -445,7 +445,7 @@ describe('approving several at once', () => {
     );
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'billing')}`,
       })
     );
     expect(screen.getByRole('button', { name: 'Approve selected (1)' })).toBeDefined();
@@ -460,7 +460,7 @@ describe('approving several at once', () => {
     );
     expect(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 2', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 2', 'billing')}`,
       })
     ).toHaveProperty('disabled', true);
   });
@@ -474,12 +474,12 @@ describe('a ticked request that stops being selectable', () => {
     const view = renderController(fakeController({ approvals: rows, approveMany }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'billing')}`,
       })
     );
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 2', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 2', 'billing')}`,
       })
     );
     expect(screen.getByRole('button', { name: 'Approve selected (2)' })).toBeDefined();
@@ -506,12 +506,12 @@ describe('a ticked request that stops being selectable', () => {
     const view = renderController(fakeController({ approvals: rows, approveMany }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'billing')}`,
       })
     );
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 2', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 2', 'billing')}`,
       })
     );
     view.rerender(
@@ -629,7 +629,7 @@ describe('which requests may be approved without opening them', () => {
     const view = renderController(fakeController({ approvals: rows, approveMany: spy }));
     await user.click(
       screen.getByRole('checkbox', {
-        name: `Select: ${someoneWants('tool 1', 'ext:billing')}`,
+        name: `Select: ${someoneWants('tool 1', 'billing')}`,
       })
     );
     await user.click(screen.getByRole('button', { name: 'Approve selected (1)' }));

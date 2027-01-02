@@ -7,7 +7,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
 
 import { createApprovalsStore, createApprovalsStoreFor } from './approvals-store.js';
-import type { Audience } from './approvals-store.js';
+import type { Audience, AudienceStore } from './approvals-store.js';
 import { reportFault } from './fault.js';
 import type {
   ApprovalsController,
@@ -25,6 +25,7 @@ interface Held {
 
 /** The creator store behind `others`, with the subscription `loadOthers` holds so it runs before React subscribes. */
 interface HeldCreator extends Held {
+  readonly store: AudienceStore;
   readonly release: () => void;
 }
 
@@ -169,7 +170,7 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
       current.release();
       current.store.dispose();
     }
-    const built = buildStore('creator');
+    const built = buildStore('creator') as AudienceStore;
     // Subscribed now, so the first read starts before the next render has subscribed React.
     const release = built.subscribe(noop);
     creator.current = { key, store: built, release };
@@ -243,6 +244,29 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
     [store]
   );
 
+  const withdraw = useCallback(
+    async (id: string) => {
+      const result = await store.withdraw(id);
+      // The creator store hears of it from its stream or a list too; told here, the row follows at once. A refusal
+      // says as much as a success: the approval as it is now, or that it is gone.
+      const others = creator.current?.store;
+      if (result.ok) others?.noteApproval(result.approval);
+      else if (result.error.kind === 'conflict' && result.error.current !== undefined)
+        others?.noteApproval(result.error.current);
+      else if (result.error.kind === 'not_found') others?.noteGone(id);
+      return result;
+    },
+    [store]
+  );
+  const readOutcome = useCallback<NonNullable<ApprovalsController['readOutcome']>>(
+    (approval) => store.readOutcome(approval),
+    [store]
+  );
+  const followOutcome = useCallback(
+    (id: string, signal?: AbortSignal) => store.followOutcome(id, signal),
+    [store]
+  );
+
   return useMemo(
     () => ({
       ...snapshot,
@@ -262,6 +286,9 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
       loadRecent,
       loadMoreRecent,
       approveMany,
+      withdraw,
+      readOutcome,
+      followOutcome,
     }),
     [
       snapshot,
@@ -281,6 +308,9 @@ export function useApprovals(options: UseApprovalsOptions): ApprovalsController 
       loadRecent,
       loadMoreRecent,
       approveMany,
+      withdraw,
+      readOutcome,
+      followOutcome,
     ]
   );
 }

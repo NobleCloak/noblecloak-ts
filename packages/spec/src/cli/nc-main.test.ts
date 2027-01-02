@@ -6,6 +6,7 @@ import {
   MOCK_FIXTURES,
   seedOwnedFixtures,
   seededSpendingFixtures,
+  seedReversibleApproval,
 } from '../conformance/against-mock.js';
 import { startMock } from '../mock/serve.js';
 import type { Report, ScenarioResult } from '../conformance/types.js';
@@ -93,7 +94,9 @@ describe('nc-conform against a running mock', () => {
       const t = await mock.tokens();
       const owned = await seedOwnedFixtures(mock);
       const seeded = await seededSpendingFixtures(mock);
+      const reversible = await seedReversibleApproval(mock);
       const flags: Record<string, string> = {
+        ...(reversible === undefined ? {} : { '--reversible-approval-id': reversible }),
         ...(seeded.built_in_tool_id === undefined
           ? {}
           : { '--built-in-tool-id': seeded.built_in_tool_id }),
@@ -197,21 +200,29 @@ describe('nc-conform against a running mock', () => {
     expect(noMember.err).toContain('--member-token');
   }, 240_000);
 
-  it('exits 1 without --external-approver-token, naming the flag and the three scenarios that need it', async () => {
+  it('exits 1 without --external-approver-token, naming the flag and the four scenarios that need it', async () => {
     const without = await run({ omit: ['--external-approver-token'] });
     expect(without.code).toBe(1);
-    expect(without.err).toContain('WARNING: 3 scenario(s) did not run');
+    expect(without.err).toContain('WARNING: 4 scenario(s) did not run');
+    expect(without.err).toContain(
+      'rev24-undo-bars-the-member-its-originals-requester-is-stated-to-be:'
+    );
     expect(without.err).toContain('rev23-stated-member-may-not-resolve:');
     expect(without.err).toContain('rev23-stated-member-may-not-resolve-from-the-approver-surface:');
     expect(without.err).toContain('rev23-self-policy-is-written-by-no-external-person:');
     expect(without.err).toContain('--external-approver-token');
   }, 240_000);
 
-  it('exits 1 without --approver-from-surface-token, naming the flag and the scenario that needs it', async () => {
+  it('exits 1 without --approver-from-surface-token, naming the flag and the four scenarios that need it', async () => {
     const without = await run({ omit: ['--approver-from-surface-token'] });
     expect(without.code).toBe(1);
-    expect(without.err).toContain('WARNING: 1 scenario(s) did not run');
+    expect(without.err).toContain('WARNING: 4 scenario(s) did not run');
+    expect(without.err).toContain(
+      'rev24-undo-bars-the-member-its-originals-requester-is-stated-to-be:'
+    );
     expect(without.err).toContain('rev23-stated-member-may-not-resolve-from-the-approver-surface:');
+    expect(without.err).toContain('rev24-undo-does-not-let-a-person-approve-their-own-call:');
+    expect(without.err).toContain('rev24-undo-bars-the-requesters-its-exclusions-name:');
     expect(without.err).toContain('(pass --approver-from-surface-token)');
   }, 240_000);
 

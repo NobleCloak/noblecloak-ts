@@ -59,6 +59,11 @@ export async function decide(
 /** Approves, reads the Resumption and consumes it, as the creator. */
 export async function consume(h: Harness, opened: Action): Promise<void> {
   await decide(h, opened);
+  await spend(h, opened);
+}
+
+/** Reads the Resumption of an approved action and consumes it, as the creator. */
+export async function spend(h: Harness, opened: Action): Promise<void> {
   const resumption = await call(
     h.baseUrl,
     h.tokens.creator,

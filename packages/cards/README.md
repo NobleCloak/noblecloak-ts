@@ -146,8 +146,20 @@ call's amount it gives away what others have spent, which is why the contract ke
 who may resolve the approval. A message shows it to everyone who can see it, and `blockCallInChat` does not take it out:
 send a card with `over_limits` only where all of them are such readers.
 
+### Undoing a call (contract rev 24)
+
+Where the read has `undo_of`, the card's `undoes` is set and both renderers add a line under the headline, "This request
+undoes another call.", with a button or action that opens the original request. Everything else on the card is as for any
+approval. The minimal card a renderer sends for a message over the platform's size cap keeps the line; the one
+`toApprovalCard` makes for an approval it could not read has none. The link is made from `approvalsUrl`: where that URL holds this approval's
+id once, as a whole path segment or query value, the original's id (`undoes.approvalId`) is put in its place. For any
+other URL, and for a link the platform would not take, the line has no button and names the original by its id instead.
+An `undo_of` that cannot be read leaves the line alone, with neither. The words are `CARD_TEXT.undoesCall`,
+`CARD_TEXT.openUndone` and `CARD_TEXT.undoneId`. A click on the Slack button sends the action id `nc.open_undone`, which
+resolves nothing.
+
 `CARD_MODEL_VERSION` is bumped on any change to what a card shows, so a caller can record which version it sent. It is
-7: a pending card says which spending limits its call is over (6: a card that is no longer pending shows the call its read carries, and a proposal's card says what it loosens, what has no effect and, where the whole call is not shown, outlines what is proposed and offers no approve action; 5 added the rev 22 notes, 4 added the quorum notes of the requirements line,
+8: a card of an undo says so (7: a pending card says which spending limits its call is over; 6: a card that is no longer pending shows the call its read carries, and a proposal's card says what it loosens, what has no effect and, where the whole call is not shown, outlines what is proposed and offers no approve action; 5 added the rev 22 notes, 4 added the quorum notes of the requirements line,
 3 the requirements line).
 
 ## The click payload

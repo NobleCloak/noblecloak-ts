@@ -219,6 +219,86 @@ export const DarkTheme: Story = {
   ),
 };
 
+// Waiting on others (Withdraw) and History (how the call went). Open the tab named in each story.
+
+const MINE = (): ApprovalSummary[] =>
+  rows().map((row) => ({
+    ...row,
+    requester: { id: 'user_me', kind: 'user', display_name: 'Ann' },
+  }));
+
+function Waiting() {
+  const [list, setList] = useState(MINE);
+  const controller = fakeController({
+    others: { status: 'ready', approvals: list, truncated: false, connection: 'live' },
+    withdraw: (id) => {
+      setList((current) => current.filter((row) => row.id !== id));
+      return Promise.resolve({ ok: true, approval: approvalSummary({ id, state: 'withdrawn' }) });
+    },
+  });
+  return <Approvals controller={controller} />;
+}
+
+/** "Waiting on others": each card can be withdrawn, after a second question. */
+export const WaitingOnOthersWithdraw: Story = { render: () => <Waiting /> };
+
+const DECIDED = (['succeeded', 'failed', 'unknown', 'no record', 'approved'] as const).map(
+  (what, index) =>
+    approvalSummary({
+      id: `apr_h${String(index + 1)}`,
+      tool_ref: `ext:billing:${what.replace(' ', '_')}`,
+      state: what === 'approved' ? 'approved' : 'consumed',
+      resolution: 'approved',
+      resolved_at: new Date(Date.now() - index * 60_000).toISOString(),
+      outcome_record_id: what === 'no record' || what === 'approved' ? null : `rec_${what}`,
+    })
+);
+
+/** History: worked, failed, not known, made with no record, and approved but not used yet. */
+export const HistoryOutcomes: Story = withController({
+  recent: { status: 'ready', approvals: DECIDED, more: false, loadingMore: false },
+  loadRecent: () => Promise.resolve(),
+  readOutcome: (approval) =>
+    Promise.resolve({
+      status: 'recorded',
+      result: String(approval.outcome_record_id).slice(4) as 'succeeded' | 'failed' | 'unknown',
+      recordedAt: '2026-10-05T12:30:00Z',
+    }),
+});
+
+// The count on a tab: 2 waiting for me, and 120 or "20+" waiting on others
+
+const many = (count: number): ApprovalSummary[] =>
+  Array.from({ length: count }, (_, index) => approvalSummary({ id: `apr_m${String(index)}` }));
+
+function counts(theme: 'light' | 'dark', waiting: number, truncated: boolean): Story {
+  return {
+    render: () => (
+      <div
+        data-nc-theme={theme}
+        style={{ padding: '1rem', background: theme === 'dark' ? '#121212' : '#ffffff' }}
+      >
+        <Approvals
+          controller={fakeController({
+            approvals: many(2),
+            others: {
+              status: 'ready',
+              approvals: many(waiting),
+              truncated,
+              connection: 'live',
+            },
+          })}
+        />
+      </div>
+    ),
+  };
+}
+
+export const TabCountsLight: Story = counts('light', 120, false);
+export const TabCountsDark: Story = counts('dark', 120, false);
+export const TabCountsMore: Story = counts('light', 20, true);
+export const TabCountsMoreDark: Story = counts('dark', 20, true);
+
 /** A builder's own button: their markup and inline styles, ignoring the theme's variants. */
 function BuilderButton({ variant, size, loading, disabled, style, ...props }: ButtonProps) {
   return (

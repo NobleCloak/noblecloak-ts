@@ -65,6 +65,13 @@ const SINK_POLL_MS = 2000;
 const SINK_READ_TIMEOUT_MS = 10_000;
 /** How long the deciding settle read keeps retrying a transient fault, from the end of the settle sleep. */
 const SINK_SETTLE_RETRY_MS = 20_000;
+/** How often a step with `within_seconds` is sent again while its expectations do not yet hold. */
+const WITHIN_POLL_MS = 1000;
+
+const REAL_CLOCK: NonNullable<EngineDeps['clock']> = {
+  now: () => Date.now(),
+  sleep: (ms) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+};
 
 const TEXT = new TextDecoder();
 
@@ -307,7 +314,7 @@ export interface EngineDeps {
   /** What the deployment advertised beyond its families; the rev 5 behaviour when the deps omit it. */
   readonly restrictions?: AdvertisedRestrictions;
   readonly target: Target;
-  /** Time source for the webhook-sink poll; real time when omitted. Tests inject a virtual one. */
+  /** Time source for the webhook-sink poll and for `within_seconds`; real time when omitted. Tests inject a virtual one. */
   readonly clock?: {
     readonly now: () => number;
     readonly sleep: (ms: number) => Promise<void>;
@@ -843,7 +850,7 @@ async function runStep(
   failures: string[],
   where: string
 ): Promise<void> {
-  if (isHttp(step)) return runHttp(step, vars, deps, failures, where);
+  if (isHttp(step)) return runHttpWithin(step, vars, deps, failures, where);
   if (isClock(step)) return advanceClock(step, deps, failures, where);
   if (isVerify(step)) return runVerify(step, vars, failures, where);
   if (isAuthzen(step)) return runAuthzen(step, vars, deps, failures, where);
@@ -877,6 +884,29 @@ function headersFor(
     headers.set('authorization', `${scheme} ${token}`);
   }
   return headers;
+}
+
+/** An HTTP step, sent again while it fails and its `within_seconds` (see `HttpStep`) has not run out. */
+async function runHttpWithin(
+  step: HttpStep,
+  vars: Vars,
+  deps: EngineDeps,
+  failures: string[],
+  where: string
+): Promise<void> {
+  const seconds = deps.target.mockControl === undefined ? (step.expect.within_seconds ?? 0) : 0;
+  const clock = deps.clock ?? REAL_CLOCK;
+  const deadline = clock.now() + seconds * 1000;
+  for (;;) {
+    const found: string[] = [];
+    await runHttp(step, vars, deps, found, where);
+    const remaining = deadline - clock.now();
+    if (found.length === 0 || remaining <= 0) {
+      failures.push(...found);
+      return;
+    }
+    await clock.sleep(Math.min(WITHIN_POLL_MS, remaining));
+  }
 }
 
 async function runHttp(
@@ -1149,10 +1179,7 @@ async function runSinkDeliveries(
     return;
   }
   const fetchImpl = deps.target.fetch ?? fetch;
-  const clock = deps.clock ?? {
-    now: () => Date.now(),
-    sleep: (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
-  };
+  const clock = deps.clock ?? REAL_CLOCK;
   const validate = deps.index.schema('WebhookDelivery');
   const deadline = clock.now() + sink.waitSeconds * 1000;
   // Interpolated once, here: an unbound ${var} is an authoring error and fails as itself, not as a sink fault.

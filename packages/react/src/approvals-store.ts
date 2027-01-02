@@ -29,9 +29,11 @@ import { createCardSet } from './approvals-cards.js';
 import { createDetailReader, toSummary } from './approvals-detail.js';
 import { after, cancel, clearAll, createBackoff } from './approvals-timing.js';
 import type { Backoff, Timer } from './approvals-timing.js';
+import { recordedOf } from './approvals-outcome.js';
 import type {
   Approval,
   ApprovalDetailState,
+  ApprovalOutcome,
   ApprovalSummary,
   ApprovalsConnection,
   ApprovalsError,
@@ -67,6 +69,23 @@ const PAGE_SIZE = 50;
 const MAX_PAGE = 200;
 /** The batch route takes at most 100 elements; hosted accepts 50, so a larger selection is sent in calls of this size. */
 const BATCH_SIZE = 50;
+/** How long `followOutcome` looks for the outcome of a decision, and the waits between its looks (the last repeats). */
+const FOLLOW_MS = 30_000;
+const FOLLOW_WAITS = [1000, 2000, 3000, 4000, 5000] as const;
+/** The waits before `readOutcome` reads again a record whose read failed for a passing reason. */
+const RECORD_RETRY_WAITS = [1000, 3000] as const;
+
+/** A function, so the check after an `await` is not narrowed away by the one before it. */
+const isAborted = (signal: AbortSignal): boolean => signal.aborted;
+
+/**
+ * The creator store also takes what another store saw, an approval as it is now or an id that is gone, so its row
+ * follows at once. Not exported from any entry.
+ */
+export interface AudienceStore extends ApprovalsStore {
+  noteApproval(approval: ApprovalSummary): void;
+  noteGone(id: string): void;
+}
 
 /** The snapshot of a server render and of a store that is switched off: idle, empty, offline. */
 const IDLE: ApprovalsSnapshot = Object.freeze({
@@ -139,7 +158,7 @@ const hasOutcomeRecord = (approval: Pick<Approval, 'outcome_record_id'>): boolea
 export function createApprovalsStoreFor(
   audience: Audience,
   options: UseApprovalsOptions
-): ApprovalsStore {
+): AudienceStore {
   /**
    * A fault in a subscriber or in event handling goes to `onFault` when the host gave one, and otherwise is
    * reported like an uncaught exception where the runtime has `reportError`. It never ends the stream.
@@ -184,6 +203,7 @@ export function createApprovalsStoreFor(
   let connection: ApprovalsConnection = enabled ? 'connecting' : 'offline';
   let truncated = false;
   const resolving = new Map<string, { resolution: string; promise: Promise<ResolveResult> }>();
+  const withdrawing = new Map<string, Promise<ResolveResult>>();
   /** How many rows the list asks for: `PAGE_SIZE`, grown by `loadMore` up to `MAX_PAGE`. */
   let pageLimit = PAGE_SIZE;
   /** The recently resolved requests, once `loadRecent` has been called; and the cursor of their next page. */
@@ -241,7 +261,7 @@ export function createApprovalsStoreFor(
         expireSession(cause);
       },
     },
-    { keep: (id) => reader.state()?.id === id || resolving.has(id) }
+    { keep: (id) => reader.state()?.id === id || resolving.has(id) || withdrawing.has(id) }
   );
 
   let snapshot: ApprovalsSnapshot = enabled
@@ -1378,6 +1398,190 @@ export function createApprovalsStoreFor(
     };
   }
 
+  // ----------------------------------------------------------------------------------------- withdraw
+
+  /** The withdrawn approval, applied: out of the queue for good, and the detail and card of the id show it. */
+  function applyWithdrawn(summary: ApprovalSummary): void {
+    tombstone(summary.id);
+    if (reader.state()?.id === summary.id) {
+      reader.invalidate();
+      reader.set({ id: summary.id, status: 'resolved', approval: summary });
+    }
+    cards.markResolved(summary.id, summary);
+    commit();
+  }
+
+  async function sendWithdraw(id: string): Promise<ResolveResult> {
+    const lifeAtStart = life;
+    const live = (): boolean => life === lifeAtStart && active();
+    const reply = await exec(neverAborted, (c) =>
+      c.POST('/v1/approvals/{id}/withdraw', { params: { path: { id } }, parseAs: 'text' })
+    );
+    if (reply.kind === 'aborted') return { ok: false, error: networkError() };
+    if (reply.kind === 'ok') {
+      const approval = approvalOf(jsonOf(reply));
+      if (approval?.id !== id) return { ok: false, error: malformed(200, 'a withdrawal') };
+      const summary = toSummary(approval);
+      if (live()) applyWithdrawn(summary);
+      return { ok: true, approval: summary };
+    }
+    const failure = reply.error;
+    if (failure.kind === 'unauthorized') {
+      if (live()) expireSession(failure);
+    } else if (failure.kind === 'not_found') {
+      if (live()) {
+        tombstone(id);
+        cards.markGone(id);
+        commit();
+      }
+    } else if (failure.kind === 'conflict') {
+      const current = live() ? await rereadForConflict(id, live) : undefined;
+      if (live()) commit();
+      if (current !== undefined) {
+        // It is withdrawn already: an earlier attempt whose answer was lost, or another window.
+        if (current.state === 'withdrawn') {
+          if (live()) applyWithdrawn(current);
+          return { ok: true, approval: current };
+        }
+        return { ok: false, error: { ...failure, current } };
+      }
+    }
+    return { ok: false, error: failure };
+  }
+
+  function withdraw(id: string): Promise<ResolveResult> {
+    const running = withdrawing.get(id);
+    if (running !== undefined) return running;
+    if (!active()) return Promise.resolve({ ok: false, error: networkError() });
+    const promise = sendWithdraw(id).finally(() => {
+      withdrawing.delete(id);
+    });
+    withdrawing.set(id, promise);
+    return promise;
+  }
+
+  // ------------------------------------------------------------------------------------------ outcome
+
+  /**
+   * One read of an outcome record. `none`: there is no result to be had from it (refused, gone, not this
+   * approval's, stating no outcome, or the session is over, which is then ended). `retry`: the read failed or was
+   * aborted, and another may succeed.
+   */
+  async function readRecord(
+    recordId: string,
+    approvalId: string,
+    signal: AbortSignal
+  ): Promise<ApprovalOutcome | 'none' | 'retry'> {
+    const reply = await exec(signal, (c) =>
+      c.GET('/v1/records/{id}', { params: { path: { id: recordId } }, parseAs: 'text', signal })
+    );
+    if (reply.kind === 'aborted') return 'retry';
+    if (reply.kind === 'error') {
+      const { kind, status } = reply.error;
+      if (kind === 'unauthorized') {
+        if (!signal.aborted) expireSession(reply.error);
+        return 'none';
+      }
+      return kind === 'forbidden' || kind === 'not_found' || status === 403 || status === 404
+        ? 'none'
+        : 'retry';
+    }
+    const body = jsonOf(reply);
+    if (body === undefined) return 'retry';
+    const read = recordedOf(body, recordId, approvalId);
+    return read?.status === 'recorded'
+      ? { status: 'recorded', result: read.result, recordedAt: read.recordedAt }
+      : 'none';
+  }
+
+  /** Resolves after `ms`, or at once when `signal` aborts. */
+  const pause = (ms: number, signal: AbortSignal): Promise<void> =>
+    new Promise<void>((resolve) => {
+      const done = (): void => {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', done);
+        resolve();
+      };
+      const timer = setTimeout(done, ms);
+      signal.addEventListener('abort', done);
+    });
+
+  async function readOutcome(
+    approval: Pick<ApprovalSummary, 'id' | 'outcome_record_id'>
+  ): Promise<ApprovalOutcome> {
+    const signal = life?.signal;
+    const recordId = approval.outcome_record_id;
+    if (!active() || signal === undefined || typeof recordId !== 'string' || recordId === '')
+      return { status: 'made' };
+    let read = await readRecord(recordId, approval.id, signal);
+    for (const wait of RECORD_RETRY_WAITS) {
+      if (read !== 'retry') break;
+      await pause(wait, signal);
+      if (signal.aborted) break;
+      read = await readRecord(recordId, approval.id, signal);
+    }
+    return typeof read === 'string' ? { status: 'made' } : read;
+  }
+
+  async function followOutcome(
+    id: string,
+    signal?: AbortSignal
+  ): Promise<ApprovalOutcome | undefined> {
+    const lifeSignal = life?.signal;
+    if (!active() || lifeSignal === undefined || signal?.aborted === true) return undefined;
+    // Ends with the 30 seconds, the caller's signal or the store: a read still out then is aborted too.
+    const attempt = new AbortController();
+    const stopFollowing = (): void => {
+      attempt.abort();
+    };
+    const deadline = setTimeout(stopFollowing, FOLLOW_MS);
+    lifeSignal.addEventListener('abort', stopFollowing);
+    signal?.addEventListener('abort', stopFollowing);
+    const over = (): boolean => attempt.signal.aborted;
+    let used = false;
+    try {
+      for (let look = 0; !over(); look += 1) {
+        await pause(FOLLOW_WAITS[Math.min(look, FOLLOW_WAITS.length - 1)] ?? 0, attempt.signal);
+        if (over()) break;
+        const reply = await exec(attempt.signal, (c) =>
+          c.GET('/v1/approvals/{id}', {
+            params: { path: { id } },
+            parseAs: 'text',
+            signal: attempt.signal,
+          })
+        );
+        if (reply.kind === 'aborted') break;
+        if (reply.kind === 'error') {
+          const { kind } = reply.error;
+          if (kind === 'unauthorized') {
+            if (!over()) expireSession(reply.error);
+            return undefined;
+          }
+          if (kind === 'forbidden' || kind === 'not_found') return undefined;
+          continue;
+        }
+        const approval = approvalOf(jsonOf(reply));
+        if (approval?.id !== id) continue;
+        // Pending still: a decision that needs more approvers than this one.
+        if (approval.state === 'pending' || approval.state === 'approved') continue;
+        if (approval.state !== 'consumed') return undefined;
+        used = true;
+        const recordId = approval.outcome_record_id;
+        if (typeof recordId !== 'string' || recordId === '') continue;
+        const read = await readRecord(recordId, id, attempt.signal);
+        if (read === 'none') return { status: 'made' };
+        if (read !== 'retry') return read;
+      }
+    } finally {
+      clearTimeout(deadline);
+      lifeSignal.removeEventListener('abort', stopFollowing);
+      signal?.removeEventListener('abort', stopFollowing);
+    }
+    // The caller gave up, or the store stopped: there is nobody to tell.
+    if ((signal !== undefined && isAborted(signal)) || isAborted(lifeSignal)) return undefined;
+    return used ? { status: 'made' } : undefined;
+  }
+
   // ----------------------------------------------------------------------------------------- lifecycle
 
   function start(): void {
@@ -1424,7 +1628,7 @@ export function createApprovalsStoreFor(
     commit();
   }
 
-  const store: ApprovalsStore = {
+  const store: AudienceStore = {
     subscribe(listener) {
       listeners.add(listener);
       if (listeners.size === 1 && !started && !disposed) start();
@@ -1471,6 +1675,19 @@ export function createApprovalsStoreFor(
     loadRecent,
     loadMoreRecent,
     approveMany,
+    withdraw,
+    readOutcome,
+    followOutcome,
+    noteApproval(approval) {
+      if (!active()) return;
+      reconcileRow(approval);
+      commit();
+    },
+    noteGone(id) {
+      if (!active()) return;
+      tombstone(id);
+      commit();
+    },
     // Only the reason is taken from the caller: `expectedActionDigest` is for `resolve` alone.
     approve: (id, o) => resolve(id, { ...reasonOf(o), resolution: 'approved' }),
     deny: (id, o) => resolve(id, { ...reasonOf(o), resolution: 'rejected' }),

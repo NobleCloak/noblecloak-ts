@@ -28,6 +28,7 @@ export type {
   CardRequirementApproval,
   CardResolveAction,
   CardStatus,
+  CardUndoes,
   CardViewer,
   FinalCard,
   FinalCall,

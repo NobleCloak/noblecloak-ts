@@ -68,6 +68,9 @@ export const PROBLEM_KINDS: Readonly<Record<string, ApprovalsErrorKind>> = {
   // 422s; no module opens a proposal or authors a policy yet, so the codes are here to keep the table the registry.
   proposal_refused: 'invalid_request',
   policy_immutable: 'invalid_request',
+  // Contract rev 24: a refused undo. No module opens an approval with `undo_of`; the code is here to keep the table
+  // the registry.
+  undo_refused: 'invalid_request',
   internal_error: 'unavailable',
   service_unavailable: 'unavailable',
 };

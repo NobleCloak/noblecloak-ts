@@ -2291,6 +2291,193 @@ export const MATRIX: readonly Flip[] = [
     deployment: 'hosted',
     fails: ['rev23-proposed-view-of-a-service-row-counts-the-bound-agent'],
   },
+  {
+    // Rev 24: a deployment without the feature takes `undo_of` all the same.
+    flip: 'undo_of_taken_unlisted',
+    deployment: 'hosted',
+    restrictions: { undoOf: false },
+    fails: ['rev24-undo-of-is-refused-without-the-feature'],
+  },
+  {
+    // Rev 24: no read says which call an undo reverses.
+    flip: 'undo_of_missing',
+    deployment: 'hosted',
+    fails: [
+      'rev24-undo-asks-the-originals-requirements-and-the-restoring-tools',
+      'rev24-undo-roles-are-stated-only-by-a-caller-that-may-and-never-shown',
+    ],
+  },
+  {
+    // Rev 24: an undo asks nothing of what its original was approved under.
+    flip: 'undo_drops_original_requirements',
+    deployment: 'hosted',
+    fails: ['rev24-undo-asks-the-originals-requirements-and-the-restoring-tools'],
+  },
+  {
+    // Rev 24: an undo asks nothing of what today's policies ask of its own call.
+    flip: 'undo_drops_todays_asks',
+    deployment: 'hosted',
+    fails: [
+      'rev24-undo-asks-the-originals-requirements-and-the-restoring-tools',
+      'rev24-undo-is-asked-what-its-own-values-meet',
+    ],
+  },
+  {
+    // Rev 24: an undo on the original's own tool skips what its own values meet.
+    flip: 'undo_exempts_own_tool',
+    deployment: 'hosted',
+    fails: ['rev24-undo-is-asked-what-its-own-values-meet'],
+  },
+  {
+    // Rev 24: an undo names an approval its caller may not see.
+    flip: 'undo_original_visibility_unchecked',
+    deployment: 'hosted',
+    fails: ['rev24-undo-refuses-an-original-it-does-not-accept'],
+  },
+  {
+    // Rev 24: a person known only through a caller names an original that was not opened through it.
+    flip: 'undo_original_of_another_caller_accepted',
+    deployment: 'hosted',
+    fails: ['rev24-undo-roles-are-stated-only-by-a-caller-that-may-and-never-shown'],
+  },
+  {
+    // Rev 24: a call that was never approved and used is undone.
+    flip: 'undo_unused_original_accepted',
+    deployment: 'hosted',
+    fails: ['rev24-undo-refuses-an-original-it-does-not-accept'],
+  },
+  {
+    // Rev 24: an undo is undone.
+    flip: 'undo_of_undo_accepted',
+    deployment: 'hosted',
+    fails: ['rev24-undo-refuses-an-original-it-does-not-accept'],
+  },
+  {
+    // Rev 24: a call is undone again after an undo of it was used.
+    flip: 'undo_used_again',
+    deployment: 'hosted',
+    fails: ['rev24-undo-after-a-rejection-and-after-its-outcome'],
+  },
+  {
+    // Rev 24: an undo reported to have failed still counts.
+    flip: 'undo_failed_outcome_counts',
+    deployment: 'hosted',
+    fails: ['rev24-undo-after-a-rejection-and-after-its-outcome'],
+  },
+  {
+    // Rev 24: an undo with an unknown outcome is taken as not having run.
+    flip: 'undo_unknown_outcome_ignored',
+    deployment: 'hosted',
+    fails: ['rev24-undo-after-a-rejection-and-after-its-outcome'],
+  },
+  {
+    // Rev 24: two undos of one call are open at once.
+    flip: 'undo_second_open',
+    deployment: 'hosted',
+    fails: ['rev24-undo-is-its-own-call'],
+  },
+  {
+    // Rev 24: an undo joins the approval of the same call that reverses nothing.
+    flip: 'undo_joins_ordinary',
+    deployment: 'hosted',
+    fails: ['rev24-undo-is-its-own-call'],
+  },
+  {
+    // Rev 24: an undo joins the undo of another original by the same call.
+    flip: 'undo_joins_another_original',
+    deployment: 'hosted',
+    fails: ['rev24-undo-is-its-own-call'],
+  },
+  {
+    // Rev 24: a rejected undo may not be asked again.
+    flip: 'undo_duplicate_rule_applied',
+    deployment: 'hosted',
+    fails: ['rev24-undo-after-a-rejection-and-after-its-outcome'],
+  },
+  {
+    // Rev 24: an undo is opened for a call that is denied.
+    flip: 'undo_deny_ignored',
+    deployment: 'hosted',
+    fails: [
+      'rev24-undo-is-refused-where-the-restoring-tool-is-denied',
+      'rev24-undo-is-asked-what-its-own-values-meet',
+    ],
+  },
+  {
+    // Rev 24: only the starter's denies are looked at.
+    flip: 'undo_deny_ignores_requester',
+    deployment: 'hosted',
+    fails: ['rev24-undo-is-refused-where-the-restoring-tool-is-denied'],
+  },
+  {
+    // Rev 24: a deny that only the opener can show is read, without the arguments, as an ask.
+    flip: 'undo_opener_deny_ignored',
+    deployment: 'hosted',
+    fails: ['rev24-undo-is-refused-for-a-deny-only-the-opener-shows'],
+  },
+  {
+    // Rev 24: an opener may not name a policy that governs the call for the original's requester alone.
+    flip: 'undo_opener_names_only_the_starters',
+    deployment: 'hosted',
+    fails: ['rev24-undo-is-refused-for-a-deny-only-the-opener-shows'],
+  },
+  {
+    // Rev 24: the roles the caller states of the original's requester are not used.
+    flip: 'undo_requester_roles_ignored',
+    deployment: 'hosted',
+    fails: [
+      'rev24-undo-roles-are-stated-only-by-a-caller-that-may-and-never-shown',
+      'rev24-undo-is-refused-for-a-deny-only-the-opener-shows',
+    ],
+  },
+  {
+    // Rev 24: any caller states people's roles.
+    flip: 'undo_roles_open_to_anyone',
+    deployment: 'hosted',
+    fails: ['rev24-undo-roles-are-stated-only-by-a-caller-that-may-and-never-shown'],
+  },
+  {
+    // Rev 24: a call the deployment knows the reversal of is undone by any other.
+    flip: 'undo_reversal_unchecked',
+    deployment: 'hosted',
+    fails: ['rev24-undo-that-is-not-the-reversal-the-deployment-knows-is-refused'],
+  },
+  {
+    // Rev 24: the deployment leaves an approved undo of a tool it executes approved, and runs nothing.
+    flip: 'undo_left_to_its_caller',
+    deployment: 'hosted',
+    fails: ['rev24-undo-by-a-tool-the-deployment-executes-is-run-by-it'],
+  },
+  {
+    // Rev 24: an undo opens on the digest of a call the deployment would have to run.
+    flip: 'undo_digest_accepted',
+    deployment: 'hosted',
+    fails: ['rev24-undo-by-a-tool-the-deployment-executes-is-run-by-it'],
+  },
+  {
+    // Rev 24: the original's requester approves the undo of their own call.
+    flip: 'undo_original_requester_not_barred',
+    deployment: 'hosted',
+    fails: [
+      'rev24-undo-bars-the-requesters-its-exclusions-name',
+      'rev24-undo-bars-the-member-its-originals-requester-is-stated-to-be',
+    ],
+  },
+  {
+    // Rev 24: an undo bars the principal that opened the original, and nobody else on its requester side.
+    flip: 'undo_bars_only_the_originals_creator',
+    deployment: 'hosted',
+    fails: ['rev24-undo-bars-the-member-its-originals-requester-is-stated-to-be'],
+  },
+  {
+    // Rev 24: whoever starts an undo is barred by none of its exclusions.
+    flip: 'undo_starter_not_barred',
+    deployment: 'hosted',
+    fails: [
+      'rev24-undo-bars-the-requesters-its-exclusions-name',
+      'rev24-undo-does-not-let-a-person-approve-their-own-call',
+    ],
+  },
 ];
 
 export interface FlipResult {

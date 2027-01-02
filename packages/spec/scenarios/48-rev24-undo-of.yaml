@@ -1,0 +1,2011 @@
+# Contract revision 24: an approval can say which call it undoes (approvals.undo_of). Each scenario registers its own
+# organisation-owned external tools, so that its policies meet no other policy's (tool, subject) pair and it can consume
+# what it approves. `orig` is the tool of the call to reverse, `back` the restoring tool. An approver's digest is read as
+# that approver, and the ids of the users are learnt from approvals they open.
+- id: rev24-undo-asks-the-originals-requirements-and-the-restoring-tools
+  title: An undo asks what its original was approved under, with the same approvers and count, plus what the restoring tool asks today, and not what the original's tool asks today
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.undo_of, approvals.requirements, approvals.quorum]
+  serves_policy_subject_type: [organization, role]
+  needs: [admin, creator_user, approver]
+  steps:
+    - name: the approver opens an approval to learn its own id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'undo approver ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approver_approval: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_approval}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the administrator opens one to learn its own id
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'undo admin ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { admin_approval: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${admin_approval}' }
+      expect: { status: 200 }
+      save: { admin_id: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u1o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u1b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the original asks two of them, both
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:u1o:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: '${approver_id}' }, { user: '${admin_id}' }]
+            approvals_needed: 2
+      expect: { status: 201 }
+      save: { orig_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${orig_policy}/publish' }
+      expect: { status: 200 }
+    - name: the restoring tool asks a role of its own
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:u1b:${uniq}'] }
+          config: { mode: ask, approvers: [{ role: 'restore-${uniq}' }] }
+      expect: { status: 201 }
+      save: { back_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${back_policy}/publish' }
+      expect: { status: 200 }
+    - name: the original call is approved by both and used
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u1o:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u1o:${uniq}', arguments: { n: 1 } }
+      expect: { status: 200 }
+    - name: afterwards the original's tool is made to ask someone else too
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:u1o:${uniq}'] }
+          config: { mode: ask, approvers: [{ role: 'late-${uniq}' }] }
+      expect: { status: 201 }
+      save: { late_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${late_policy}/publish' }
+      expect: { status: 200 }
+    - name: the undo is opened
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u1b:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201 }
+      save: { undo: data.id }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.undo_of, equals_canonical: { approval_id: '${original}' } }
+          - { path: data.requirements, length: 2 }
+          - {
+              path: data.requirements,
+              contains_where:
+                { key: approvers, equals: [{ user: '${approver_id}' }, { user: '${admin_id}' }] },
+            }
+          - {
+              path: data.requirements,
+              contains_where: { key: approvers, equals: [{ role: 'restore-${uniq}' }] },
+            }
+          - {
+              path: data.requirements,
+              lacks_where: { key: approvers, equals: [{ role: 'late-${uniq}' }] },
+            }
+          - { path: data.requirements.0.needed, equals: 2 }
+          - { path: data.requirements.0.met, equals: false }
+          - { path: data.requirements.0.approvals, length: 0 }
+    - name: the original is an ordinary approval still
+      as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200, body: [{ path: data.undo_of, exists: false }] }
+
+- id: rev24-undo-is-asked-what-its-own-values-meet
+  title: An undo on the original's own tool carries what today's rules ask of its own values, an identical requirement counts once, and a deny refuses it
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.undo_of, approvals.requirements, policies.rules, tools.facts]
+  serves_policy_subject_type: [organization, role]
+  needs: [admin, creator_user, approver]
+  steps:
+    - name: the approver opens an approval to learn its own id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'undo own approver ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approver_approval: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_approval}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the administrator opens one to learn its own id
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'undo own admin ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { admin_approval: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${admin_approval}' }
+      expect: { status: 200 }
+      save: { admin_id: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u2o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - name: small calls ask the approver, large ones the approver or the administrator as well
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:u2o:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: '${approver_id}' }]
+            exclude: [requester]
+            rules:
+              - when: [{ fact: amount, op: gt, value: 100 }]
+                then: ask
+                approvers: [{ user: '${approver_id}' }, { user: '${admin_id}' }]
+      expect: { status: 201 }
+      save: { orig_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${orig_policy}/publish' }
+      expect: { status: 200 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u2o:${uniq}', arguments: { amount: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200, body: [{ path: data.requirements, length: 1 }] }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u2o:${uniq}', arguments: { amount: 1 } }
+      expect: { status: 200 }
+    - name: an undo of a small value asks the same, once
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u2o:${uniq}', arguments: { amount: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201 }
+      save: { small: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${small}' }
+      expect: { status: 200, body: [{ path: data.requirements, length: 1 }] }
+    - as: approver
+      request: { method: POST, path: '/v1/approvals/${small}/withdraw' }
+      expect: { status: 200 }
+    - name: an undo with a large value carries the rule its own values meet
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u2o:${uniq}', arguments: { amount: 500 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201 }
+      save: { large: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${large}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 2 }
+          - { path: data.requirements.0.approvers, equals: [{ user: '${approver_id}' }] }
+          - {
+              path: data.requirements.1.approvers,
+              equals: [{ user: '${approver_id}' }, { user: '${admin_id}' }],
+            }
+    - name: withdrawn, and the tool then denied
+      as: approver
+      request: { method: POST, path: '/v1/approvals/${large}/withdraw' }
+      expect: { status: 200 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:u2o:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 201 }
+      save: { deny_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${deny_policy}/publish' }
+      expect: { status: 200 }
+    - name: a deny on the original's own tool refuses the undo
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u2o:${uniq}', arguments: { amount: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: denied }] }
+
+- id: rev24-undo-that-is-not-the-reversal-the-deployment-knows-is-refused
+  title: Where the deployment knows how a call to the original's tool is undone, any other call is refused not_a_reversal
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.undo_of]
+  needs: [creator_user]
+  fixtures: [reversible_approval_id]
+  steps:
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'not a reversal ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${reversible_approval_id}' }
+      expect:
+        status: 422
+        problem: undo_refused
+        body: [{ path: code, equals: not_a_reversal }]
+
+- id: rev24-undo-is-its-own-call
+  title: An undo joins no ordinary approval of the same call and none joins it, nor an undo of another original, the same person joins their own, and while it is open nobody opens another
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.undo_of]
+  needs: [admin, creator_user, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u3o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 1 } }
+      expect: { status: 200 }
+    - name: an ordinary approval of the call that will undo it
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { ordinary: data.id }
+    - name: the undo does not join it
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 201
+        body: [{ path: data.id, not_equals: '${ordinary}' }]
+      save: { undo: data.id }
+    - name: the same person asking again joins their own
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.id, equals: '${undo}' }
+          - { path: data.created, equals: false }
+    - name: a second call of the tool is approved and used
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 2 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { second: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${second}' }
+      expect: { status: 200 }
+      save: { second_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${second}/approve
+        body: { expected_action_digest: '${second_digest}' }
+      expect: { status: 200 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${second}/resumption' }
+      expect: { status: 200 }
+      save: { second_token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${second}/consume
+        body:
+          resume_token: '${second_token}'
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 2 } }
+      expect: { status: 200 }
+    - name: its undo, by the same call, does not join the undo of the first
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${second}' }
+      expect:
+        status: 201
+        body: [{ path: data.id, not_equals: '${undo}' }]
+      save: { second_undo: data.id }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${second_undo}' }
+      expect:
+        status: 200
+        body: [{ path: data.undo_of, equals_canonical: { approval_id: '${second}' } }]
+    - name: the ordinary call still joins the ordinary one
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect:
+        status: 200
+        body: [{ path: data.id, equals: '${ordinary}' }]
+    - name: another person is refused, and not told which approval it is
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 422
+        problem: undo_refused
+        body:
+          - { path: code, equals: undo_pending }
+          - { path: approval_id, exists: false }
+    - name: so is the same person with another call
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 9 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: undo_pending }] }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect: { status: 200 }
+      save: { undo_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - name: approved and not used, it is still the one open undo
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: undo_pending }] }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 200
+        body: [{ path: data.id, equals: '${undo}' }]
+
+- id: rev24-undo-after-a-rejection-and-after-its-outcome
+  title: A rejected undo may be asked again; a used one counts unless its reported outcome is a failure, and none reported or an unknown one counts as used
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.undo_of]
+  needs: [admin, creator_user, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u4o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 1 } }
+      expect: { status: 200 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201 }
+      save: { rejected: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${rejected}' }
+      expect: { status: 200 }
+      save: { rejected_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${rejected}/deny
+        body: { expected_action_digest: '${rejected_digest}' }
+      expect: { status: 200 }
+    - name: asked again after the rejection, it opens a new one
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 201
+        body: [{ path: data.id, not_equals: '${rejected}' }]
+      save: { first: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${first}' }
+      expect: { status: 200, body: [{ path: data.prior_rejections, exists: false }] }
+      save: { first_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${first}/approve
+        body: { expected_action_digest: '${first_digest}' }
+      expect: { status: 200 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${first}/resumption' }
+      expect: { status: 200 }
+      save: { first_token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${first}/consume
+        body:
+          resume_token: '${first_token}'
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 0 } }
+      expect: { status: 200 }
+    - name: used with no outcome reported
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: already_undone }] }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/records
+        body:
+          tool_ref: 'ext:u4o:${uniq}'
+          decision: step_up
+          approval_id: '${first}'
+          outcome: { status: failed }
+      expect: { status: 201, body: [{ path: data.approval_link.linked, equals: true }] }
+    - name: after a failure another may be opened
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201 }
+      save: { second: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${second}' }
+      expect: { status: 200 }
+      save: { second_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${second}/approve
+        body: { expected_action_digest: '${second_digest}' }
+      expect: { status: 200 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${second}/resumption' }
+      expect: { status: 200 }
+      save: { second_token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${second}/consume
+        body:
+          resume_token: '${second_token}'
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 0 } }
+      expect: { status: 200 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/records
+        body:
+          tool_ref: 'ext:u4o:${uniq}'
+          decision: step_up
+          approval_id: '${second}'
+          outcome: { status: unknown }
+      expect: { status: 201, body: [{ path: data.approval_link.linked, equals: true }] }
+    - name: an unknown outcome may have run
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u4o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: already_undone }] }
+
+- id: rev24-undo-refuses-an-original-it-does-not-accept
+  title: An undo names a used approval of the organisation that the caller may see and that is no undo itself, or it is refused with a code
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.undo_of]
+  needs: [admin, creator, creator_user, approver, other_org, other_service]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u5o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: other_org
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u5x:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: an approval id nobody holds
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '00000000-0000-4000-8000-${uniq}' }
+      expect:
+        status: 422
+        problem: undo_refused
+        body: [{ path: code, equals: original_not_found }]
+    - name: a call a service principal opened
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - name: waiting for an answer, it was never approved
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 422
+        problem: undo_refused
+        body: [{ path: code, equals: original_not_used }]
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - name: approved and not used
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 422
+        problem: undo_refused
+        body: [{ path: code, equals: original_not_used }]
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 1 } }
+      expect: { status: 200 }
+    - name: another organisation does not learn it exists
+      as: other_org
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u5x:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 422
+        problem: undo_refused
+        body: [{ path: code, equals: original_not_found }]
+    - name: nor does a service principal that may not see it
+      as: other_service
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 422
+        problem: undo_refused
+        body: [{ path: code, equals: original_not_found }]
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201 }
+      save: { undo: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect: { status: 200 }
+      save: { undo_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 200 }
+    - as: creator
+      request: { method: GET, path: '/v1/approvals/${undo}/resumption' }
+      expect: { status: 200 }
+      save: { undo_token: data.resume_token }
+    - as: creator
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/consume
+        body:
+          resume_token: '${undo_token}'
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 0 } }
+      expect: { status: 200 }
+    - name: an undo is not undone
+      as: creator
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u5o:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${undo}' }
+      expect:
+        status: 422
+        problem: undo_refused
+        body: [{ path: code, equals: original_is_undo }]
+
+- id: rev24-undo-is-refused-where-the-restoring-tool-is-denied
+  title: A deny on the restoring tool, for the person who starts the undo or for the original's requester, refuses it, and an ordinary call to that tool is answered as before
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.undo_of]
+  serves_policy_subject_type: user
+  needs: [admin, creator_user, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u6o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u6b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u6o:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest, requester_id: data.requester.id }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u6o:${uniq}', arguments: { n: 1 } }
+      expect: { status: 200 }
+    - name: the restoring tool is denied to the original's requester
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: user, id: '${requester_id}' }]
+          targets: { tools: ['ext:u6b:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 201 }
+      save: { deny_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${deny_policy}/publish' }
+      expect: { status: 200 }
+    - name: so someone else may not undo it for them
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u6b:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: denied }] }
+    - name: nor, being denied it, may the requester start one
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u6b:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: denied }] }
+    - name: an ordinary call through this door is answered as before
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u6b:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+
+- id: rev24-undo-bars-the-requesters-its-exclusions-name
+  title: Where a requirement excludes the requester, copied or added, the original's requester is barred, and so is whoever starts the undo though they approved the original
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.undo_of, approvals.requirements, approvals.available_actions]
+  serves_policy_subject_type: organization
+  self_approval_from_approver_surface: true
+  needs: [admin, creator_user, approver, approver_from_surface]
+  steps:
+    - name: the approver opens an approval to learn its own id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            { tool_ref: '${proxied_tool}', arguments: { title: 'undo excl approver ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approver_approval: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_approval}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the requester of the originals opens one to learn its own id
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'undo excl creator ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { creator_approval: data.id }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${creator_approval}' }
+      expect: { status: 200 }
+      save: { creator_id: data.requester.id }
+    - name: the administrator opens one to learn its own id
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'undo excl admin ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { admin_approval: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${admin_approval}' }
+      expect: { status: 200 }
+      save: { admin_id: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u7o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u7b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the original asks the approver, its requester or the administrator, never the requester themselves
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:u7o:${uniq}'] }
+          config:
+            mode: ask
+            approvers:
+              [{ user: '${approver_id}' }, { user: '${creator_id}' }, { user: '${admin_id}' }]
+            exclude: [requester]
+      expect: { status: 201 }
+      save: { o_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${o_policy}/publish' }
+      expect: { status: 200 }
+    - name: the restoring tool asks the approver or the administrator
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:u7b:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: '${approver_id}' }, { user: '${admin_id}' }]
+            exclude: [requester]
+      expect: { status: 201 }
+      save: { b_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${b_policy}/publish' }
+      expect: { status: 200 }
+    - name: the original, approved by the approver and used
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u7o:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u7o:${uniq}', arguments: { n: 1 } }
+      expect: { status: 200 }
+    - name: the approver, who approved it, starts its undo
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u7b:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201 }
+      save: { undo: data.id }
+    - as: approver_from_surface
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 2 }
+          - { path: data.available_actions, exists: false }
+      save: { undo_digest: data.action_digest }
+    - name: the original's requester is listed and barred
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: as the creator of the undo, the approver is barred away from the approver surface
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: and from it, by the copied requirement and by the one the undo's call adds
+      as: approver_from_surface
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: the administrator, listed on both and neither requester, approves it
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+
+- id: rev24-undo-does-not-let-a-person-approve-their-own-call
+  title: A person barred from approving their own call stays barred, from any surface, when they open it as an undo of another person's used approval that carried the same requirement
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.undo_of, approvals.requirements, approvals.available_actions]
+  serves_policy_subject_type: organization
+  self_approval_from_approver_surface: true
+  needs: [admin, creator_user, approver, approver_from_surface]
+  steps:
+    - name: the approver opens an approval to learn its own id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            { tool_ref: '${proxied_tool}', arguments: { title: 'undo self approver ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approver_approval: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_approval}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the administrator opens one to learn its own id
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'undo self admin ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { admin_approval: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${admin_approval}' }
+      expect: { status: 200 }
+      save: { admin_id: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u12:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: every call of the tool asks the approver or the administrator, never its requester
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:u12:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: '${approver_id}' }, { user: '${admin_id}' }]
+            exclude: [requester]
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: another person's call, approved by the approver and used
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u12:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u12:${uniq}', arguments: { n: 1 } }
+      expect: { status: 200 }
+    - name: the approver opens a call of their own
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u12:${uniq}', arguments: { n: 9 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { own: data.id }
+    - as: approver_from_surface
+      request: { method: GET, path: '/v1/approvals/${own}' }
+      expect: { status: 200 }
+      save: { own_digest: data.action_digest }
+    - name: which they may not approve, from the approver surface either
+      as: approver_from_surface
+      request:
+        method: POST
+        path: /v1/approvals/${own}/approve
+        body: { expected_action_digest: '${own_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: they open the same call as an undo of the other person's
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u12:${uniq}', arguments: { n: 9 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201, body: [{ path: data.created, equals: true }] }
+      save: { undo: data.id }
+    - name: its one requirement is the copied one and what their own call asks
+      as: approver_from_surface
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.requirements, length: 1 }
+          - { path: data.requirements.0.exclude, equals: [requester] }
+          - { path: data.available_actions, exists: false }
+      save: { undo_digest: data.action_digest }
+    - name: they may not approve it
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: from the approver surface either
+      as: approver_from_surface
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: the administrator, neither requester, may
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+
+- id: rev24-undo-bars-the-member-its-originals-requester-is-stated-to-be
+  title: Where a requirement excludes the requester, the member an external requester of the original is stated to be may not approve its undo either, whoever starts it and from any surface
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.undo_of, approvals.requirements, approvals.opener_view]
+  serves_policy_subject_type: organization
+  self_approval_from_approver_surface: true
+  needs: [admin, creator_user, approver, external_approver, approver_from_surface]
+  steps:
+    - name: the approver opens an approval to learn its own id
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            { tool_ref: '${proxied_tool}', arguments: { title: 'undo member approver ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { approver_approval: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${approver_approval}' }
+      expect: { status: 200 }
+      save: { approver_id: data.requester.id }
+    - name: the administrator opens one to learn its own id
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'undo member admin ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { admin_approval: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${admin_approval}' }
+      expect: { status: 200 }
+      save: { admin_id: data.requester.id }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u10o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u10b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the original asks the approver or the administrator, never its requester
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: organization }]
+          targets: { tools: ['ext:u10o:${uniq}'] }
+          config:
+            mode: ask
+            approvers: [{ user: '${approver_id}' }, { user: '${admin_id}' }]
+            exclude: [requester]
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+    - name: a person stated to be the approver opens the original, which the administrator approves
+      as: external_approver
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u10o:${uniq}'
+            arg_digest: '7777777777777777777777777777777777777777777777777777777777777777'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: admin
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+    - as: external_approver
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: external_approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action:
+            tool_ref: 'ext:u10o:${uniq}'
+            arg_digest: '7777777777777777777777777777777777777777777777777777777777777777'
+      expect: { status: 200 }
+    - name: somebody else starts its undo
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u10b:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect: { status: 201 }
+      save: { undo: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect: { status: 200 }
+      save: { undo_digest: data.action_digest }
+    - name: the approver is listed, and barred as the original's requester
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: from the approver surface too
+      as: approver_from_surface
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 403, problem: not_eligible }
+    - name: the administrator may
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect: { status: 200, body: [{ path: data.state, equals: approved }] }
+
+- id: rev24-undo-roles-are-stated-only-by-a-caller-that-may-and-never-shown
+  title: The roles of the original's requester are taken only from a caller that may state them, count for a deny, and appear in no read
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.undo_of, approvals.opener_view]
+  serves_policy_subject_type: role
+  needs: [admin, opener, approver, member]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u8o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u8b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - name: the restoring tool is denied to a role nobody here holds
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: 'gone-${uniq}' }]
+          targets: { tools: ['ext:u8b:${uniq}'] }
+          config: { mode: deny }
+      expect: { status: 201 }
+      save: { deny_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${deny_policy}/publish' }
+      expect: { status: 200 }
+    - name: the caller that may state roles opens the original
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u8o:${uniq}'
+            arg_digest: '1111111111111111111111111111111111111111111111111111111111111111'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - as: opener
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: opener
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action:
+            tool_ref: 'ext:u8o:${uniq}'
+            arg_digest: '1111111111111111111111111111111111111111111111111111111111111111'
+      expect: { status: 200 }
+    - name: another caller may not state anyone's roles
+      as: member
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u8b:${uniq}', arguments: { n: 0 } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}', requester_roles: ['gone-${uniq}'] }
+      expect: { status: 403, problem: forbidden }
+    - name: stated, the role brings its deny with it
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u8b:${uniq}'
+            arg_digest: '2222222222222222222222222222222222222222222222222222222222222222'
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}', requester_roles: ['gone-${uniq}'] }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: denied }] }
+    - name: an original the caller did not open is not one it may name
+      as: admin
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u8o:${uniq}', arguments: { n: 3 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { members: data.id }
+    - as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u8b:${uniq}'
+            arg_digest: '3333333333333333333333333333333333333333333333333333333333333333'
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${members}' }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect:
+        status: 422
+        problem: undo_refused
+        body: [{ path: code, equals: original_not_found }]
+    - name: with roles that bring no deny it opens, and no read shows them
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u8b:${uniq}'
+            arg_digest: '4444444444444444444444444444444444444444444444444444444444444444'
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}', requester_roles: ['kept-${uniq}'] }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+      save: { undo: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect:
+        status: 200
+        body: [{ path: data.undo_of, equals_canonical: { approval_id: '${original}' } }]
+
+- id: rev24-undo-is-refused-for-a-deny-only-the-opener-shows
+  title: Where the opener says a policy's mode decided, a deny of that mode refuses the undo though its rules would ask of a call with no facts
+  tags: [hosted, negative]
+  only: hosted
+  requires: [policies, approvals]
+  features: [approvals.undo_of, approvals.opener_view, policies.rules, tools.facts]
+  serves_policy_subject_type: role
+  needs: [admin, opener, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u9o:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u9b:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - name: the restoring tool is denied unless a rule asks for the amount
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: everyone }]
+          targets: { tools: ['ext:u9b:${uniq}'] }
+          config:
+            mode: deny
+            rules:
+              - when: [{ fact: amount, op: gt, value: 0 }]
+                then: ask
+      expect: { status: 201 }
+      save: { policy_id: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${policy_id}/publish' }
+      expect: { status: 200 }
+      save: { version: data.version }
+    - as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u9o:${uniq}'
+            arg_digest: '5555555555555555555555555555555555555555555555555555555555555555'
+          continuation: { kind: langgraph, delivery: pull }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - as: opener
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: opener
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action:
+            tool_ref: 'ext:u9o:${uniq}'
+            arg_digest: '5555555555555555555555555555555555555555555555555555555555555555'
+      expect: { status: 200 }
+    - name: the opener says the policy's mode decided
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u9b:${uniq}'
+            arg_digest: '8888888888888888888888888888888888888888888888888888888888888888'
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${policy_id}', version: '${version}' } }]
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: denied }] }
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u9c:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+          facts: { amount: { path: .amount, type: number } }
+      expect: { status: 201 }
+    - name: another restoring tool is denied in the same way, to a role nobody here holds
+      as: admin
+      request:
+        method: POST
+        path: /v1/policies
+        body:
+          kind: tool_invocation
+          subjects: [{ type: role, id: 'gone-${uniq}' }]
+          targets: { tools: ['ext:u9c:${uniq}'] }
+          config:
+            mode: deny
+            rules:
+              - when: [{ fact: amount, op: gt, value: 0 }]
+                then: ask
+      expect: { status: 201 }
+      save: { role_policy: data.id }
+    - as: admin
+      request: { method: POST, path: '/v1/policies/${role_policy}/publish' }
+      expect: { status: 200 }
+      save: { role_version: data.version }
+    - name: a policy that governs the call for neither person may not be named
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u9c:${uniq}'
+            arg_digest: '8888888888888888888888888888888888888888888888888888888888888888'
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${role_policy}', version: '${role_version}' } }]
+      expect: { status: 400, problem: invalid_request }
+    - name: where the original's requester held the role it may, and its deny refuses the undo
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u9c:${uniq}'
+            arg_digest: '8888888888888888888888888888888888888888888888888888888888888888'
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}', requester_roles: ['gone-${uniq}'] }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: [{ policy: { id: '${role_policy}', version: '${role_version}' } }]
+      expect: { status: 422, problem: undo_refused, body: [{ path: code, equals: denied }] }
+    - name: saying nothing of it, the walk stops for want of a fact and the undo is asked
+      as: opener
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            tool_ref: 'ext:u9b:${uniq}'
+            arg_digest: '8888888888888888888888888888888888888888888888888888888888888888'
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+          opener:
+            view: { arguments: {}, default: withhold, withheld: [], masked: [] }
+            evaluated: []
+      expect: { status: 201 }
+
+- id: rev24-undo-by-a-tool-the-deployment-executes-is-run-by-it
+  title: Where the deployment executes the restoring tool, it takes the arguments of the call and no digest, runs the call by itself once the undo is approved, and the approval is consumed
+  tags: [both, negative]
+  requires: approvals
+  features: [approvals.undo_of]
+  needs: [admin, creator_user, approver]
+  steps:
+    - as: admin
+      request:
+        method: POST
+        path: /v1/tools
+        body:
+          tool_ref: 'ext:u3x:${uniq}'
+          transport: external
+          input_schema: { type: object }
+          side_effect_level: write
+          owner_kind: org
+      expect: { status: 201 }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: 'ext:u3x:${uniq}', arguments: { n: 1 } }
+          continuation: { kind: langgraph, delivery: pull }
+      expect: { status: 201 }
+      save: { original: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${original}' }
+      expect: { status: 200 }
+      save: { original_digest: data.action_digest }
+    - as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${original}/approve
+        body: { expected_action_digest: '${original_digest}' }
+      expect: { status: 200 }
+    - as: creator_user
+      request: { method: GET, path: '/v1/approvals/${original}/resumption' }
+      expect: { status: 200 }
+      save: { token: data.resume_token }
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals/${original}/consume
+        body:
+          resume_token: '${token}'
+          action: { tool_ref: 'ext:u3x:${uniq}', arguments: { n: 1 } }
+      expect: { status: 200 }
+    - name: with a digest in place of the arguments the deployment would have nothing to run
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arg_digest: '${original_digest}' }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 400
+        problem: invalid_request
+        body: [{ path: member, equals: undo_of }]
+    - name: with the arguments it opens, and its caller will have nothing to use it with
+      as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action:
+            { tool_ref: '${proxied_tool}', arguments: { title: 'run by the deployment ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '${original}' }
+      expect:
+        status: 201
+        body: [{ path: data.resume_token_will_issue, equals: false }]
+      save: { undo: data.id }
+    - as: approver
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect: { status: 200, body: [{ path: data.state, equals: pending }] }
+      save: { undo_digest: data.action_digest }
+    - name: the answer may come before the deployment has run the call
+      as: approver
+      request:
+        method: POST
+        path: /v1/approvals/${undo}/approve
+        body: { expected_action_digest: '${undo_digest}' }
+      expect:
+        status: 200
+        body:
+          - { path: data.state, in: [approved, consumed] }
+          - { path: data.resolution, equals: approved }
+    - name: with nothing more from the caller, it is used
+      as: approver
+      request: { method: GET, path: '/v1/approvals/${undo}' }
+      expect:
+        status: 200
+        within_seconds: 30
+        body: [{ path: data.state, equals: consumed }]
+
+- id: rev24-undo-of-is-refused-without-the-feature
+  title: A deployment that does not list approvals.undo_of answers the member 400 invalid_request
+  tags: [both, negative]
+  requires: approvals
+  without_features: [approvals.undo_of]
+  needs: [creator_user]
+  steps:
+    - as: creator_user
+      request:
+        method: POST
+        path: /v1/approvals
+        body:
+          action: { tool_ref: '${proxied_tool}', arguments: { title: 'no undo ${uniq}' } }
+          continuation: { kind: langgraph, delivery: pull }
+          undo_of: { approval_id: '00000000-0000-4000-8000-${uniq}' }
+      expect:
+        status: 400
+        problem: invalid_request
+        body: [{ path: member, equals: undo_of }]

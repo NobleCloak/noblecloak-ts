@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { ReactNode, Ref } from 'react';
 
 import type {
@@ -6,6 +6,7 @@ import type {
   ApprovalsConnection,
   ApprovalsController,
   ApprovalsError,
+  ResolveResult,
 } from '../approvals-types.js';
 import { ApprovalCard } from './approval-card.js';
 import type { ApprovalCardMode } from './approval-card.js';
@@ -64,18 +65,29 @@ export interface CardListProps {
    * its own beside it (the focused request above the tabs) leaves it out.
    */
   readonly onCloseFocused?: () => void;
+  /** Opens the original of an undo, by its id. Without it the card names the original by id. */
+  readonly onOpenOriginal?: (id: string) => void;
+  /** As `ApprovalCardProps.onWithdraw`. */
+  readonly onWithdraw?: (id: string, title: string) => (result: ResolveResult) => void;
+  /** As `ApprovalCardProps.withdrawFailure`, by id. */
+  readonly withdrawFailures?: ReadonlyMap<string, ApprovalsError>;
 }
 
 /**
  * Starts the read of each card as it nears the view and releases it as it leaves: one `IntersectionObserver` with a
  * 200px margin over the list items. Without one (jsdom, a server render) the first 10 cards are read. A controller
- * without `readCard` (one that predates cards) is read nothing: its cards show the open detail instead.
+ * without `readCard` (one that predates cards) is read no card: its cards show the open detail instead. Also says
+ * which cards have come into view, for what a card reads by itself.
  */
 function useReadsInView(
   controller: ApprovalsController,
   approvals: readonly ApprovalSummary[]
-): (id: string, element: HTMLLIElement | null) => void {
+): {
+  readonly observe: (id: string, element: HTMLLIElement | null) => void;
+  readonly seen: ReadonlySet<string>;
+} {
   const items = useRef(new Map<string, HTMLLIElement>());
+  const [seen, setSeen] = useState<ReadonlySet<string>>(() => new Set());
   // The controller is read at call time, so a new controller object each render neither re-observes nor re-reads. A new
   // `readCard` does: it stands for a new store (`useApprovals` rebuilds it when its options change), which holds no
   // card yet, so the cards in view are read again.
@@ -84,15 +96,20 @@ function useReadsInView(
   // Kept for its identity only (an effect dependency); it is never called through this name.
   // eslint-disable-next-line @typescript-eslint/unbound-method
   const readCard = controller.readCard;
-  const canRead = readCard !== undefined;
+  const canRead = readCard !== undefined || controller.readOutcome !== undefined;
   const ids = approvals.map((approval) => approval.id);
   const key = ids.join('\n');
 
   useEffect(() => {
     if (!canRead) return undefined;
     const listed = key === '' ? [] : key.split('\n');
+    const see = (found: readonly string[]): void => {
+      setSeen((held) => (found.every((id) => held.has(id)) ? held : new Set([...held, ...found])));
+    };
     if (typeof IntersectionObserver === 'undefined') {
-      for (const id of listed.slice(0, READ_WITHOUT_OBSERVER)) current.current.readCard?.(id);
+      const first = listed.slice(0, READ_WITHOUT_OBSERVER);
+      for (const id of first) current.current.readCard?.(id);
+      see(first);
       return undefined;
     }
     const byElement = new Map<Element, string>();
@@ -109,6 +126,7 @@ function useReadsInView(
           if (entry.isIntersecting) {
             inView.add(id);
             current.current.readCard?.(id);
+            see([id]);
           } else if (inView.delete(id)) {
             current.current.releaseCard?.(id);
           }
@@ -122,12 +140,13 @@ function useReadsInView(
       // The cards in view leave it with the list (another tab, a list that changed); a new observer reads them again.
       for (const id of inView) current.current.releaseCard?.(id);
     };
-  }, [key, readCard]);
+  }, [key, readCard, canRead]);
 
-  return (id, element) => {
+  const observe = (id: string, element: HTMLLIElement | null): void => {
     if (element === null) items.current.delete(id);
     else items.current.set(id, element);
   };
+  return { observe, seen };
 }
 
 /**
@@ -161,9 +180,12 @@ export function CardList({
   itemRef,
   before,
   onCloseFocused,
+  onOpenOriginal,
+  onWithdraw,
+  withdrawFailures,
 }: CardListProps) {
   const { Button } = useNc();
-  const observe = useReadsInView(controller, approvals);
+  const { observe, seen } = useReadsInView(controller, approvals);
   // A card expanded, its details shown or a decision started on it becomes the focused card: the controller's open
   // detail, which `ActAsMyself` and hosts read. The card already focused is not opened again (that would read it again).
   const focusedId = controller.detail?.id;
@@ -217,6 +239,10 @@ export function CardList({
                   onFocus={focus}
                   onSignIn={onSignIn}
                   {...(onResolved === undefined ? {} : { onResolved })}
+                  {...(onOpenOriginal === undefined ? {} : { onOpenOriginal })}
+                  {...(onWithdraw === undefined ? {} : { onWithdraw })}
+                  withdrawFailure={withdrawFailures?.get(approval.id)}
+                  inView={seen.has(approval.id)}
                   {...(onCloseFocused === undefined || focusedId !== approval.id
                     ? {}
                     : { onClose: onCloseFocused })}

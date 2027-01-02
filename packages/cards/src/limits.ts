@@ -76,6 +76,8 @@ export const MAX_NAME_LENGTH = 200;
 export const MAX_PAYLOAD_CHARS = SLACK_LIMITS.buttonValue;
 /** The `action_id` of the "Open in Approvals" button. A card action may not use it, so a click on it maps to no action. */
 export const OPEN_ACTION_ID = 'nc.open';
+/** The button that opens the approval of the call an undo reverses. */
+export const OPEN_UNDONE_ACTION_ID = 'nc.open_undone';
 /**
  * Input names no action may use. The keys of the click payload: Teams merges the values of the card's inputs into
  * the action's `data`, so an input with one of these names would share a namespace with the payload and could

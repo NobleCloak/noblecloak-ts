@@ -89,18 +89,37 @@ export function refPartText(
   return shown(`“${quotedBody(cut ? text.slice(0, -1) : text)}${cut ? '…' : ''}”`);
 }
 
+/** The prefix of an external tool's reference (`ext:{namespace}:{tool}`): a title names the namespace alone. */
+const EXT_PREFIX = 'ext:';
+
+/**
+ * Where a tool comes from, for a title: of an `ext:` reference, the source without that prefix (`ext:billing` reads
+ * `billing`; the card shows the whole reference). A source the service wrote that reads as a provider this version
+ * names is quoted, so it cannot pass for the friendly source of an integration tool (`providerSource`).
+ */
+function titleSource(toolRef: string, source: string, providerSource: boolean): string {
+  const name =
+    toolRef.startsWith(EXT_PREFIX) && source.length > EXT_PREFIX.length
+      ? source.slice(EXT_PREFIX.length)
+      : source;
+  return !providerSource && isProviderName(name)
+    ? shown(`“${quotedBody(clipText(name, SOURCE_MAX))}”`)
+    : refPartText(name, SOURCE_MAX);
+}
+
 /**
  * The tool for a sentence: its name, then its source in brackets, each isolated on its own. An empty or malformed
  * reference reads as an unnamed tool, so the sentence is never cut off. The exact reference is in the detail and in
  * the confirm dialog.
  */
 function toolText(toolRef: unknown, t: Translate): string {
-  const parts = toolParts(typeof toolRef === 'string' ? toolRef : '');
+  const ref = typeof toolRef === 'string' ? toolRef : '';
+  const parts = toolParts(ref);
   if (parts.tool === '') return t('rowToolUnknown');
   const tool = refPartText(parts.tool, TOOL_MAX, { tool: true });
   return parts.source === undefined
     ? tool
-    : t('toolWithSource', { tool, source: refPartText(parts.source, SOURCE_MAX) });
+    : t('toolWithSource', { tool, source: titleSource(ref, parts.source, false) });
 }
 
 /**
@@ -182,11 +201,7 @@ export function requestTitle(approval: TitledApproval, t: Translate): string {
   if (words?.humanized === true && !readsAsTemplate(words.action, t)) {
     const action = shown(clipText(words.action, TOOL_MAX));
     if (words.source === undefined) return t('rowTitleActionNoSource', { who: whoText, action });
-    // A source the service wrote that equals a provider name is quoted, so it cannot pass for the friendly source.
-    const source =
-      words.providerSource !== true && isProviderName(words.source)
-        ? shown(`“${quotedBody(words.source)}”`)
-        : refPartText(words.source, SOURCE_MAX);
+    const source = titleSource(approval.tool_ref, words.source, words.providerSource === true);
     return t('rowTitleAction', { who: whoText, action, source });
   }
   return t('rowTitleTool', { who: whoText, tool: toolText(approval.tool_ref, t) });

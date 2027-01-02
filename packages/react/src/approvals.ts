@@ -9,6 +9,7 @@ export type {
   Approval,
   ApprovalDetailState,
   ApprovalDetailStatus,
+  ApprovalOutcome,
   ApprovalRequestController,
   ApprovalSummary,
   AudienceState,

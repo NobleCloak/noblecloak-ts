@@ -205,7 +205,13 @@ To read the request yourself (for example to act on its status), pass the hook's
   who read it. When the service kept nothing (`arguments_state: 'final'`), the digest is shown as before. A decision and
   a stream event carry no arguments, so a card decided in this session is read again when it comes back in History.
   The warning about an unmatched requester is shown only while the request is pending.
-- `<ApprovalRequest />` takes either `id` with the `useApprovalRequest` options, or `request` (a hook result), plus `className`, `labels` and `onSignIn`, as `<Approvals />` does. It is
+- An approval that undoes another call (contract rev 24, `undo_of`): the card and the detail say "This request undoes
+  another call." and otherwise show the call as usual. On a card, "Open the original request" opens it as the
+  controller's open detail, one decided in this session included, and moves focus to it, unless you have moved focus
+  elsewhere while it was being read. Where it cannot be read, focus stays on the heading above what the read gave.
+  `<ApprovalRequest />` calls its `onOpenApproval` with the original's id, and without it names
+  the original by that id. The label keys are `undoOfLine`, `undoOfOpen` and `undoOfId`.
+- `<ApprovalRequest />` takes either `id` with the `useApprovalRequest` options, or `request` (a hook result), plus `className`, `labels`, `onSignIn` and `onOpenApproval`. It is
   read-only: it has no Approve, Deny or Close. To decide a request, open it from `useApprovals`.
 - `useApprovalRequest` alone brings no component and no stylesheet (the build asserts it, as for `useApprovals`).
 
@@ -402,16 +408,22 @@ The person decides on a **fresh read of that one request**, and what the read re
 
 - **The queue** shows each request as one sentence that says what is asked and by whom, the whole tool
   reference, its side-effect level (as a word, never by colour alone), how long ago it was made, and "Review
-  and decide". The sentence is "{requester} wants to use {tool} ({source})" for a call, and "Policy setup from
+  and decide". The sentence is "{requester} wants to {action} using {source}" for a call, and "Policy setup from
   {requester}" for a policy-set proposal (`tool:noblecloak:propose-policy-set`). `{requester}` is the name the
   service gives the principal it verified (`requester.display_name`): it is always the one named as asking. The
   agent (`agent.name`) is the caller's own display hint, not an identity, so it is only ever "via {agent}" on
   the row's detail line, never the asker and never the agent a proposal is "for" (that is read from the proposed
-  policy's own subjects, in the open request). With no requester name the sentence has none ("A request to use {tool}", "A
-  policy setup request") and the id is in the open request, never in the row. `{tool}` and `{source}` are the
-  tool reference split at its last `:` (`ext:billing:issue_refund` is "issue_refund (ext:billing)"; an
-  `mcp:{server}/{surface}/{tool}` reference is the tool and its server), shown as the service wrote them, so
-  `issue_refund` and `issue-refund` stay different; the service sends no display name for a tool. Names,
+  policy's own subjects, in the open request). With no requester name a call's sentence says
+  "Someone" or "A service principal", a proposal reads "A policy setup request", and the id is in the open request,
+  never in the row. The tool and its source are the
+  tool reference split at its last `:`, or the tool and the server of an `mcp:{server}/{surface}/{tool}`
+  reference. `{action}` is the tool in words (`ext:billing:issue_refund` is "wants to issue refund using
+  billing"), so `issue_refund` and `issue-refund` read alike and are told apart by the reference under the
+  sentence; the service sends no display name for a tool. A tool that cannot be put in words, or whose words
+  include a word of the sentence ("using", "via"), reads "wants to use {tool}", with the tool and its source as
+  the service wrote them. Of an `ext:` reference the sentence names the namespace alone, without `ext:`. A
+  source the service wrote that reads as a provider the module names (`ext:github:…`, a server called
+  `gmail`; letter case and punctuation aside) is shown in quotes, so it cannot pass for the integration. Names,
   the tool and the source are cut short and isolated each on its own, so one cannot push the tool out of the
   sentence or reorder it; a tool or source is shown bare only when it is made of letters, digits and
   `_ . : / @ + -`; any other (a space, a bracket, a look-alike, a blank) is shown in quotes, and inside the
@@ -462,6 +474,29 @@ The person decides on a **fresh read of that one request**, and what the read re
   control above the tabs for a request opened by id that no tab lists. `tabPending` and `tabRecent`
   stay, unused, so a host's override still type-checks. The cards read three optional theme
   inputs, `--nc-shadow`, `--nc-card-radius` and `--nc-card-border` (see `@noblecloak/theme`).
+- **Withdraw** is on each card under **Waiting on others**, and nowhere else. It asks once more, naming the
+  request, then sends `POST /v1/approvals/{id}/withdraw`: the card leaves the list and the module says that
+  nobody is asked any more, with focus on the next card or on the heading. If the service refuses because
+  the request was answered, used or ran out meanwhile, the module says which above the cards and reads the card
+  again; `useApprovals` then takes a request that is no longer pending, or gone, off the list at once. A request
+  that did not reach the service stays, and can be tried again. The service lets only the one
+  who created a request withdraw it. It is `withdraw(id)` on the controller, which is optional: without it
+  there is no button.
+- **How the call went** is on a History card. An approval that is approved and not used says "Approved, not
+  used yet." A used one says "The call was made", with "and worked", "and failed" or "It is not known whether
+  it worked" and the time, from the outcome record the approval names (`GET /v1/records/{id}`). The record is
+  read when the card comes into view, never for the whole list. Its summary and error are never shown, since
+  they can hold a value. A read that fails for another reason than a 401, 403 or 404 (the network, a 429 or
+  5xx), or whose reply is not JSON, is tried twice more. A reader who may not see the record, or an approval with no record yet, gets "The
+  call was made." and no error. After you approve here, the outcome follows the message about your decision
+  if it is known within 30 seconds (after "Approve selected", those of up to three of the requests). On the controller these are the
+  optional `readOutcome(approval)` and `followOutcome(id, signal)`. When the controller's `readCard` changes (as
+  `useApprovals`'s does with its `baseUrl`, `scope` or `enabled`), the outcomes and why a withdrawal did not happen
+  are cleared, so a controller of your own should keep `readCard` the same function while its data is the same.
+- The new label keys are `withdraw`, `withdrawHeading`, `withdrawQuestion`, `withdrawConfirm`,
+  `withdrawCancel`, `withdrawSending`, `resultWithdrawn`, `withdrawAnswered`, `withdrawUsed`,
+  `withdrawExpired`, `withdrawForbidden`, `errorUnavailableWithdrawal`, `callNotUsed`, `callMade`, `callSucceeded`, `callFailed`,
+  `callUnknown` and `followedOutcome`. The count on a tab is `.nc-tab-count`, a pill in the theme's colours.
 - **The detail** is read on its own: selecting a row reads that request again, every time, and **Approve and
   Deny are disabled until that read has loaded**. The store enforces this, not only the component: a decision
   for a request whose detail is not open and loaded is refused locally, with no network call. The digest sent

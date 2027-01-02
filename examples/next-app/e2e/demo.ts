@@ -157,6 +157,17 @@ export async function startBrowserDemo(
         if (!consumed.response.ok)
           throw new Error(`consuming the approval answered ${String(consumed.response.status)}`);
         refunds += 1;
+        // What the agent did, recorded: the page's History card and its message after Approve read it.
+        const recorded = await api.POST('/v1/records', {
+          body: {
+            tool_ref: TOOL_REF,
+            decision: 'allow',
+            approval_id: approvalId,
+            outcome: { status: 'succeeded' },
+          },
+        });
+        if (!recorded.response.ok)
+          throw new Error(`recording the outcome answered ${String(recorded.response.status)}`);
       }
       say('worker_resumed', { approval_id: approvalId, status: state });
       const read = await api.GET('/v1/approvals/{id}', { params: { path: { id: approvalId } } });

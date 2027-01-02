@@ -22,6 +22,7 @@ import { ViewNotes, hasArgumentsView } from './view-notes.js';
 import { requestTitle } from './request-title.js';
 import { Safe } from './safe.js';
 import { useNc } from './slots.js';
+import { UndoLine } from './undo-line.js';
 import { principalText } from './words.js';
 
 export interface DetailProps {
@@ -43,6 +44,8 @@ export interface DetailProps {
   readonly onSignIn: () => void;
   readonly onCopyResult: (copied: boolean) => void;
   readonly onResolved: (id: string, decision: 'approved' | 'denied') => void;
+  /** Opens another approval: the original of an undo. Without it that one is named by its id. */
+  readonly onOpenApproval?: ((id: string) => void) | undefined;
 }
 
 /**
@@ -236,6 +239,7 @@ export function Detail({
   onSignIn,
   onCopyResult,
   onResolved,
+  onOpenApproval,
 }: DetailProps) {
   const { Alert, Button, Card } = useNc();
   const approval = 'approval' in detail ? detail.approval : undefined;
@@ -451,6 +455,9 @@ export function Detail({
       <h3 id={headingId} ref={headingRef} tabIndex={-1}>
         <bdi>{heading}</bdi>
       </h3>
+      {approval === undefined ? null : (
+        <UndoLine approval={approval} t={t} onOpen={onOpenApproval} />
+      )}
       {body}
       {onClose === undefined ? null : (
         <Button type="button" variant="secondary" onClick={onClose}>

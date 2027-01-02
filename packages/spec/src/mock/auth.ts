@@ -23,9 +23,10 @@ export interface TokenClaims {
   readonly client_id?: string;
   /**
    * Rev 23, the mock's own claim: the principal is a person the deployment knows only through the caller that holds the
-   * token. `member` is the member of the organisation the caller states they are, when it states one.
+   * token. `member` is the member of the organisation the caller states they are, when it states one. Rev 24: `caller`
+   * names that caller where it is not the mock's usual one.
    */
-  readonly external?: { readonly member?: string };
+  readonly external?: { readonly member?: string; readonly caller?: string };
 }
 
 /** The principal a verified token identifies. */
@@ -47,7 +48,7 @@ export interface Principal {
   /** The `client_id` claim: the client the token was issued to; absent when the token names none. */
   readonly clientId?: string;
   /** The `external` claim (rev 23): a person known only through the caller that holds the token. */
-  readonly external?: { readonly member?: string };
+  readonly external?: { readonly member?: string; readonly caller?: string };
 }
 
 export type TokenFailure = 'unauthorized' | 'invalid_token' | 'wrong_audience';

@@ -3,7 +3,7 @@ import type { ApprovalCard } from './model.js';
 import { payloadFor } from './payload.js';
 import type { ActionPayload } from './payload.js';
 import { formatCall, markdownChar, renderText, utf16Length } from './sanitize.js';
-import { CARD_TEXT } from './text.js';
+import { CARD_TEXT, fill } from './text.js';
 import type { RenderOptions } from './block-kit.js';
 import type { CardDegradation } from './model.js';
 import {
@@ -78,7 +78,7 @@ function block(text: string, extra: Record<string, unknown> = {}): AdaptiveEleme
  *   long names can still take it past `TEAMS_LIMITS.cardBytes`, and then the minimal card below is sent.
  * - A final card has no inputs and no `Action.Execute`.
  * - At most `TEAMS_LIMITS.maxActions` `Action.Execute` actions. A card whose serialized size, counted in UTF-16 bytes as
- *   Teams counts a message, is over `TEAMS_LIMITS.cardBytes` is replaced by the minimal card: title, headline, status and the link.
+ *   Teams counts a message, is over `TEAMS_LIMITS.cardBytes` is replaced by the minimal card: title, headline, the line of an undo, status and the link.
  * It never throws.
  */
 export function toAdaptiveCard(card: ApprovalCard, options: RenderOptions = {}): AdaptiveCardJson {
@@ -122,7 +122,30 @@ export function renderAdaptiveCard(
       };
 }
 
-/** Title, headline, status and the link; no facts, call, history, inputs or resolve actions. */
+/** The line of an undo, and the action that opens the original where the card has its link; none on any other card. */
+function undoElements(card: ApprovalCard): AdaptiveElement[] {
+  if (card.undoes === undefined) return [];
+  const url = card.undoes.url === undefined ? undefined : safeUrl(card.undoes.url);
+  const line = block(md(CARD_TEXT.undoesCall));
+  const id = card.undoes.approvalId;
+  return url === undefined
+    ? [line, ...(id === undefined ? [] : [block(md(fill(CARD_TEXT.undoneId, { id })))])]
+    : [
+        line,
+        {
+          type: 'ActionSet',
+          actions: [
+            {
+              type: 'Action.OpenUrl',
+              title: plainText(CARD_TEXT.openUndone, TEAMS_LIMITS.buttonTitle),
+              url,
+            },
+          ],
+        },
+      ];
+}
+
+/** Title, headline, status, (rev 24) the line of an undo and the link; no facts, call, history, inputs or resolve actions. */
 function buildMinimal(card: ApprovalCard): AdaptiveCardJson {
   const url = safeUrl(card.links.open);
   const final = isFinal(card);
@@ -140,6 +163,7 @@ function buildMinimal(card: ApprovalCard): AdaptiveCardJson {
     open !== undefined && final
       ? { type: 'Container', items: [headline], selectAction: open }
       : headline,
+    ...undoElements(card),
     block(md(card.status.line), { isSubtle: true }),
   ];
   return {
@@ -159,6 +183,7 @@ function build(
   const body: AdaptiveElement[] = [
     block(md(CARD_TEXT.title), { weight: 'Bolder', size: 'Medium' }),
     block(md(card.header.headline)),
+    ...undoElements(card),
   ];
 
   body.push({

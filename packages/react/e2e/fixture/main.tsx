@@ -32,7 +32,8 @@ import { fakeConnectionsController } from '../../src/testing/connections-fake.js
 export interface MountOptions {
   /**
    * `approvals`: the queue (rows with checkboxes, a failed read) and a loaded detail with the reason box and the
-   * decision buttons; `request`: one request on its own, with a resolution history; `status`: an action status
+   * decision buttons; `approvals-withdraw`: requests of the caller's own, whose withdrawal is never answered;
+   * `request`: one request on its own, with a resolution history; `status`: an action status
    * that failed to read; `fallback`: the queue and the detail in their render-failure state (labels that throw);
    * `permissions`: the role × tool table over fixture policies, with its cell controls, drafts and other panels;
    * `connections`: the registrations over fixture ones, with the form's opener, and one registration open (its
@@ -42,6 +43,7 @@ export interface MountOptions {
     | 'approvals'
     | 'approvals-decide'
     | 'approvals-proposal'
+    | 'approvals-withdraw'
     | 'request'
     | 'status'
     | 'fallback'
@@ -184,6 +186,22 @@ function moduleFor(module: MountOptions['module'], slotted: Slotted): ReactEleme
                 Array.from({ length: 120 }, (_, index) => [`field_${String(index)}`, index])
               ),
             }).loaded,
+          })}
+        />
+      );
+    case 'approvals-withdraw':
+      return (
+        <Approvals
+          {...slotted}
+          controller={fakeController({
+            others: {
+              status: 'ready',
+              approvals: queueRows(2),
+              truncated: false,
+              connection: 'live',
+            },
+            loadOthers: () => Promise.resolve(),
+            withdraw: () => new Promise(() => undefined),
           })}
         />
       );

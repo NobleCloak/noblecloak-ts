@@ -1,8 +1,8 @@
-import { OPEN_ACTION_ID, SLACK_LIMITS } from './limits.js';
+import { OPEN_ACTION_ID, OPEN_UNDONE_ACTION_ID, SLACK_LIMITS } from './limits.js';
 import type { ApprovalCard } from './model.js';
 import { payloadFor } from './payload.js';
 import { formatCall, renderText, slackChar, utf8Length } from './sanitize.js';
-import { CARD_TEXT } from './text.js';
+import { CARD_TEXT, fill } from './text.js';
 import type { CardDegradation } from './model.js';
 import {
   actionDegradations,
@@ -68,6 +68,29 @@ function openButton(url: string): Record<string, unknown> {
   };
 }
 
+/**
+ * The line of an undo, with the button that opens the original where the card has its link, and with the original's id
+ * under it where there is no link to draw; none on any other card.
+ */
+function undoBlocks(card: ApprovalCard): SlackBlock[] {
+  if (card.undoes === undefined) return [];
+  const url = card.undoes.url === undefined ? undefined : safeUrl(card.undoes.url);
+  const id = card.undoes.approvalId;
+  const line = section(CARD_TEXT.undoesCall);
+  if (url !== undefined) {
+    const button = {
+      type: 'button',
+      text: plain(CARD_TEXT.openUndone, SLACK_LIMITS.buttonText),
+      action_id: OPEN_UNDONE_ACTION_ID,
+      url,
+    };
+    return [{ ...line, accessory: button }];
+  }
+  if (id === undefined) return [line];
+  const named = plain(fill(CARD_TEXT.undoneId, { id }), SLACK_LIMITS.sectionText);
+  return [line, { type: 'context', elements: [named] }];
+}
+
 /** `lines` joined by line breaks into as few texts of at most `max` characters as keep each line whole. */
 function packLines(lines: readonly string[], max: number): string[] {
   const out: string[] = [];
@@ -103,7 +126,7 @@ function codeSection(escapedBody: string): SlackBlock {
  * - Every resolve button's `value` is the same payload, `encodeActionPayload`'s; its `action_id` is the
  *   `CardAction.id`.
  * - At most `SLACK_LIMITS.maxActions` resolve buttons. A message over `maxBlocks` blocks or over
- *   `SLACK_LIMITS.messageBytes` is replaced by the minimal card: header, headline, status and the link.
+ *   `SLACK_LIMITS.messageBytes` is replaced by the minimal card: header, headline, the line of an undo, status and the link.
  * It never throws.
  */
 export function toBlockKit(
@@ -155,7 +178,7 @@ export function renderBlockKit(
       };
 }
 
-/** Header, headline, status and the link; no facts, call, history, inputs or resolve buttons. */
+/** Header, headline, (rev 24) the line of an undo, status and the link; no facts, call, history, inputs or resolve buttons. */
 function buildMinimal(card: ApprovalCard): { text: string; blocks: readonly SlackBlock[] } {
   const url = safeUrl(card.links.open);
   const headline = section(card.header.headline);
@@ -163,6 +186,7 @@ function buildMinimal(card: ApprovalCard): { text: string; blocks: readonly Slac
   const blocks: SlackBlock[] = [
     { type: 'header', text: plain(CARD_TEXT.title, SLACK_LIMITS.headerText) },
     url !== undefined && final ? { ...headline, accessory: openButton(url) } : headline,
+    ...undoBlocks(card),
     { type: 'context', elements: [plain(card.status.line, SLACK_LIMITS.sectionText)] },
   ];
   if (url !== undefined && !final) blocks.push({ type: 'actions', elements: [openButton(url)] });
@@ -181,6 +205,7 @@ function buildFull(
   const blocks: SlackBlock[] = [
     { type: 'header', text: plain(CARD_TEXT.title, SLACK_LIMITS.headerText) },
     section(card.header.headline),
+    ...undoBlocks(card),
   ];
 
   const rows = factRows(card).map((row) => {
